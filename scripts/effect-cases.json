@@ -1,0 +1,1006 @@
+{
+ "advancedchromakey": [
+  "Four chroma keys with luma weights and separate removal and protection masks",
+  "Protect green while removing red and blue. Check that the mask shows protected green in red and removed red in black."
+ ],
+ "ascii": [
+  "Glyph atlas ordered by average ink",
+  "Check the selected characters and coverage on a grayscale staircase."
+ ],
+ "autoshake": [
+  "Seeded motion along an angle, with optional smoothing and sideways drift",
+  "At 4 Hz, 90 degrees and zero slack, check vertical motion and less than 0.01 pixels of travel from 0.24999 to 0.25 seconds."
+ ],
+ "backdrop": [
+  "Capture lower siblings and composite them through the layer mask before later effects.",
+  "Invert the captured content. Check exact complementary channels inside the matte and unchanged pixels outside."
+ ],
+ "beatblur": [
+  "Beat-controlled kernel support",
+  "Measure impulse radius at the peak and tail of the envelope."
+ ],
+ "beatflash": [
+  "Beat-triggered light mix",
+  "Check the peak tint and return to the input between two triggers."
+ ],
+ "beatglitch": [
+  "Beat-triggered slice offsets",
+  "Verify the requested slice count and deterministic reset after decay."
+ ],
+ "beatglow": [
+  "Beat-controlled highlight diffusion",
+  "Verify only pixels above threshold emit a beat-synchronized halo."
+ ],
+ "beatpulse": [
+  "Beat-triggered pulse envelope",
+  "Check attack and decay at exact marker frames for unequal beat intervals."
+ ],
+ "beatrgbsplit": [
+  "Decaying chromatic displacement",
+  "Measure red and blue edge positions along the selected axis."
+ ],
+ "beatrotate": [
+  "Beat-triggered rotation",
+  "Track a corner through alternate beats and check coverage at maximal angle."
+ ],
+ "beatshake": [
+  "Beat-driven decaying displacement",
+  "Verify offset amplitude decays and is zero before the first beat."
+ ],
+ "beatzoom": [
+  "Beat-triggered zoom envelope",
+  "Measure pivot and scale at a beat and after decay."
+ ],
+ "bend": [
+  "Piecewise arc-length preserving deformation",
+  "Verify pinned origin, unchanged region outside limits and curved free end."
+ ],
+ "blink": [
+  "A half-cycle visibility switch timed from the layer start",
+  "At 2 Hz, check zero opacity 0.25 seconds into the layer and full opacity at 0.5 seconds."
+ ],
+ "blockdissolve": [
+  "A seeded visibility threshold shared by each rectangular cell",
+  "Check a uniform 10 by 10 block at amount 0.25 and verify no pixel gains opacity when the amount rises to 0.75."
+ ],
+ "blocknoise": [
+  "Evaluate a seeded field at block coordinates and apply the same modulation throughout each cell.",
+  "Check intra-cell agreement and test frozen versus advancing time."
+ ],
+ "blur": [
+  "Legacy selectable kernel",
+  "Check impulse shape and the change of spread with iteration count."
+ ],
+ "box": [
+  "Independent width, height and depth of six planes",
+  "Check a non-square front and depth-dependent side width at 45 degrees."
+ ],
+ "boxblur": [
+  "Two sliding averages with radii proportional to canvas width and height",
+  "Compare sampled pixels against direct 11 by 7 and 21 by 13 averages at frames 12 and 24, then seek back to frame 12."
+ ],
+ "brightnesscontrast": [
+  "Brightness offset plus contrast about midgray using luma or individual channels",
+  "With zero contrast and brightness 0.2, check that RGB (64, 100, 144) becomes (115, 151, 195)."
+ ],
+ "brokenglass": [
+  "Seeded fracture polygons",
+  "Fragments must cover the input without gaps before impact and diverge afterward."
+ ],
+ "bulge": [
+  "Signed radial rescaling with a quadratic falloff inside the chosen radius",
+  "At strength -1, check that a point right of center samples farther out on the ramp and the point beyond the radius keeps its original color."
+ ],
+ "bumpmap": [
+  "Directional shading from neighboring luma differences with a power-law highlight",
+  "Reverse the light from 0 to 180 degrees across a gray step. Check that the bright side of the edge gets lighter while a flat sample stays fixed."
+ ],
+ "bumpmap2": [
+  "Diffuse and specular lighting from a layer, backdrop or procedural height field",
+  "Check that half-intensity light on flat RGB (128, 144, 160) yields (64, 72, 80). Reverse the light and compare opposite slopes of the backdrop disc."
+ ],
+ "cartoon": [
+  "Quantized RGB fill with a colored outline from the local luma gradient",
+  "Place a black and white boundary between columns 50 and 51. Check that only those two columns turn magenta on the sampled row."
+ ],
+ "channelmixer": [
+  "Three RGB mixing rows followed by an offset and a gamma curve",
+  "Exchange the red and green rows and check that (120, 150, 85) becomes (150, 120, 85)."
+ ],
+ "channelremap": [
+  "Select independent source components for red, green, blue and alpha.",
+  "Use unequal color channels. Confirm the selected channel is copied and alpha remains premultiplied after reassignment."
+ ],
+ "channelremaphsv": [
+  "Convert to HSV, remap components and convert back while retaining coverage.",
+  "Verify identity on a color wedge and a zero-saturation remap that yields equal output channels."
+ ],
+ "checker": [
+  "Alternate coverage from the parity of the two cell indices.",
+  "Compare neighboring and diagonally opposed cells on an opaque chart."
+ ],
+ "chromakey": [
+  "Feathered RGB distance from a key color with optional removal of edge spill",
+  "Key out the green stripe and check that the center stays opaque, the clear corner stays empty and the translucent patch keeps alpha 128."
+ ],
+ "chromaticvortexblur": [
+  "Channel-specific offsets along arcs that shorten toward the outer radius",
+  "Check for opposing red and blue fringes above and below the outer dot, a fixed center dot and equal RGB values when aberration is zero."
+ ],
+ "chromaticzoomblur": [
+  "Offset radial sampling intervals for red, green and blue with maximum channel coverage",
+  "Compare probes three pixels on either side of the off-center dot. Red should dominate outward and blue inward, with the center dot unchanged."
+ ],
+ "circularripple": [
+  "Sinusoidal radial offsets with a feathered outer limit",
+  "On the 81-pixel chart at frequency 2.025, check that x = 50 samples x = 58 and x = 70 samples x = 62 along the center row."
+ ],
+ "clouds": [
+  "Density field and color ramp",
+  "Check low and high density colors and parallax with locked input coordinates."
+ ],
+ "cmykhalftone": [
+  "Separate ink screens with black generation",
+  "Check cyan, yellow, magenta and neutral swatches for ink separation and black weight."
+ ],
+ "coloradjust": [
+  "Ordered tonal and saturation controls",
+  "Compare middle gray and a saturated swatch with a numerical correction chain."
+ ],
+ "colorbalance": [
+  "Luma-weighted RGB offsets for shadows, midtones and highlights with optional luma correction",
+  "Raise midtone red by 50 with luma correction off. Check that gray 128 becomes (255, 128, 128) and black stays black."
+ ],
+ "colorize": [
+  "Transfer of tint chroma at the adjusted source luma with gamut compression",
+  "Check that a saturated 120-degree tint maps gray 128 to (0, 218, 0). Seek through frames 0, 12, 24 and back to 12 for red, green, blue and green dominance."
+ ],
+ "colorwheels": [
+  "Hue and level controls for lift, gain and offset followed by per-channel gamma",
+  "Set the gamma wheel to (0, 0, 1). Check that gray 64 rises to 128 while black and white stay fixed."
+ ],
+ "contourgradient": [
+  "Color ramps along signed distance",
+  "Compare sampled endpoint colors at known distances on a rectangular mask."
+ ],
+ "contourlines": [
+  "Iso-distance bands",
+  "Verify band count, pitch and phase shift around a disk."
+ ],
+ "contourstrips": [
+  "Phase-dependent strips following contours",
+  "Check center spacing and strip thickness on concentric rings."
+ ],
+ "countupdown": [
+  "Scale and offset signed numbers in text while retaining their decimal precision",
+  "Double the number in 'ABC 12' and subtract two. Check for 'ABC 22' and unchanged source text."
+ ],
+ "crop": [
+  "Independent rectangular edge clips",
+  "Verify all four asymmetric limits on an alpha chart."
+ ],
+ "cross": [
+  "Union of extruded orthogonal arms",
+  "Check a single front silhouette and no internal seams at the joint."
+ ],
+ "cube": [
+  "Six depth-tested unit-square faces",
+  "Rotate a labeled cube 90 degrees. Check the side face replaces the front and the back stays hidden."
+ ],
+ "curl": [
+  "Directional curl deformation",
+  "Check radius and direction against the tangent of a labeled grid."
+ ],
+ "cylinder": [
+  "Circular wall with wrapped longitude",
+  "Measure wall UV compression near the silhouette and continuity around the seam."
+ ],
+ "darkglow": [
+  "Gaussian blur of pixels below a luma threshold with multiplicative darkening",
+  "At strength 0.5 and zero tint blend, check that the white edge falls below 205, distant white stays at 255 and adjacent black stays black."
+ ],
+ "datamosh": [
+  "Deterministic block motion simulation. No codec motion vectors are read.",
+  "Check block continuity within the interval and exact bypass outside it."
+ ],
+ "deepglow": [
+  "Multiscale highlight diffusion",
+  "Measure high and low spatial frequency lobes of a single emitter."
+ ],
+ "denoise": [
+  "Edge-preserving smoothing",
+  "Measure variance reduction in a flat patch and retained contrast at a step."
+ ],
+ "difference": [
+  "Absolute difference against a second image",
+  "Identical inputs give zero and a one-channel change yields the known absolute delta."
+ ],
+ "differencematte": [
+  "Distance from a clean plate",
+  "A static background vanishes and a known foreground difference survives."
+ ],
+ "directionalblur": [
+  "Bilinear samples averaged along a line whose length scales with canvas height",
+  "At zero degrees, check for coverage four pixels to the right of a dot and zero coverage four pixels below it."
+ ],
+ "displacementmap": [
+  "Read displacement channels from the control layer",
+  "Use a 50 percent neutral map, red ramp and green ramp to isolate X and Y."
+ ],
+ "dissolve": [
+  "A seeded noise threshold at each pixel coordinate",
+  "Check for visible and clear pixels on the same row at amount 0.25, the original image at zero and full transparency at one."
+ ],
+ "dots": [
+  "Periodic circles with controlled antialiasing",
+  "Measure pitch, radius, phase translation and edge falloff."
+ ],
+ "drawingprogress": [
+  "Trim strokes by distance in canvas pixels and interpolate the cut points",
+  "On a straight stroke through x = 0, 0.25 and 1, verify that 50 percent progress ends at x = 0.5."
+ ],
+ "dropshadow": [
+  "Translated filtered alpha underlay",
+  "Check shadow centroid, opacity and foreground occlusion with a transparent hole."
+ ],
+ "duotone": [
+  "Contrast-shaped interpolation between two colors",
+  "Check both anchors and luminance at the midpoint."
+ ],
+ "echo": [
+  "Resample earlier layer poses at fixed intervals",
+  "Count delayed silhouettes of a moving point, verify alpha order and trim start."
+ ],
+ "edgedetect": [
+  "Threshold the magnitude of a Sobel gradient on smoothed luminance",
+  "On a gray step from 64 to 192, check for zero in the flat region and 128 at the edge."
+ ],
+ "edgeglow": [
+  "Thresholded edge radiance",
+  "Check a weak edge drops below threshold while a hard edge emits light on both sides."
+ ],
+ "electricedges": [
+  "Animated perturbation of a contour field",
+  "Check arc distance and thickness at a fixed phase, then seek forward and back."
+ ],
+ "ellipsoid": [
+  "Scaled sphere with inverse-transpose normals",
+  "Compare axial radii and highlights at unequal scales."
+ ],
+ "emboss": [
+  "Shade around middle gray using the luminance gradient along the light direction",
+  "Check for 128 on a flat patch and a change from 255 to zero at the edge when the angle turns from 0 to 180 degrees."
+ ],
+ "energybeam": [
+  "Glowing segment with two color regions",
+  "Measure endpoint location, core width, spread and falloff perpendicular to the beam."
+ ],
+ "exposure": [
+  "Offset and inverse gamma followed by gain in powers of two",
+  "On PNG and decoded MP4 samples, check one stop, gamma 2 and offset 0.125 separately against doubling, square root and addition within one code value."
+ ],
+ "facetrack": [
+  "Track a selected facial patch at the first source frame, then compensate its motion and scale. No automatic face detection.",
+  "Compare tracked and untracked positions in a decoded moving video and seek backward."
+ ],
+ "fade": [
+  "Combine linear opacity ramps from the layer boundaries by minimum or product",
+  "For a half-second fade-in, check center alpha of zero at the start and 120 to 135 at 0.25 seconds."
+ ],
+ "feather": [
+  "Repeated box filters spread alpha while retaining source colors where present",
+  "Apply to one opaque pixel and check for partial alpha at its center and positive alpha in the next pixel."
+ ],
+ "fillbehind": [
+  "Composite the foreground over a scaled and blurred copy with adjustable tint.",
+  "Use a half-size foreground and fully saturated magenta tint. Compare the exposed border with an untouched central texel."
+ ],
+ "filmgrain": [
+  "Time-varying grain field",
+  "Measure scale and variance at different tones and reproducibility at a fixed time."
+ ],
+ "flicker": [
+  "Hold a seeded opacity reduction for each time or position interval",
+  "At 7 Hz, check that opacity at 0.125 seconds matches the initial value. At 0.375 seconds it should differ and lie between 0.25 and 1."
+ ],
+ "flip": [
+  "Rotate a textured card about a movable 3D hinge with optional solid sides and a separate reverse face.",
+  "Check identity, horizontal and vertical reflection, an off-center pivot, edge-on thickness, lighting alpha and cropping for tiled versus stretched UVs."
+ ],
+ "fontweight": [
+  "Variable font weight axis",
+  "Measure changing glyph stem width without changing the string."
+ ],
+ "fourcolor": [
+  "Inverse-distance weighting of four movable color anchors",
+  "Place red, green, blue and magenta at the corners of a square. Check the four anchor colors and center RGB (128, 64, 128)."
+ ],
+ "fractalridges": [
+  "Ridged multifractal accumulation",
+  "Check ridge locations along a fixed cross-section and evolution repeatability."
+ ],
+ "fractalwarp": [
+  "Signed multi-octave vector field",
+  "Track grid intersections under parallax and offset, then verify reverse seeks."
+ ],
+ "fracture3d": [
+  "Seeded polyhedral shards",
+  "Verify coverage at rest and depth ordering through a fragment crossing."
+ ],
+ "fringeclean": [
+  "Backdrop chroma transferred into an edge band with three color exclusions",
+  "At thickness 8 with no feather, check that a red edge takes on blue while luma changes by at most one. Exclude red and check the original edge color."
+ ],
+ "gaussianblur": [
+  "Gaussian smoothing with sigma scaled to the canvas diagonal",
+  "Check that a white dot peaks at the center, has equal horizontal and vertical neighbors and retains total alpha within 10 of 255."
+ ],
+ "glass": [
+  "Refraction and surface lighting from a height field",
+  "Check opposite slopes deflect in opposite directions and specular light follows elevation."
+ ],
+ "glitch": [
+  "Seeded stripe displacement",
+  "Measure block boundaries, offset reproducibility and zero-intensity identity."
+ ],
+ "glow": [
+  "Colored exterior alpha halo",
+  "Check outside falloff, preserved opaque center and halo expansion with radius."
+ ],
+ "glowscan": [
+  "Moving threshold and luminous front",
+  "Track the illuminated front over a grayscale wedge as the threshold rises."
+ ],
+ "gradientdisplace": [
+  "Canvas-scaled sample offsets from the Sobel luminance gradient of a smoothed image",
+  "At strength 0.1 on a rising gray step, check that column 47 samples the bright value 192 while column 46 stays at 64."
+ ],
+ "gradientmap": [
+  "Straight RGB interpolation between two colors by source luma",
+  "Set the second stop to match the first and check that the chart center renders as (238, 85, 51)."
+ ],
+ "gradientoverlay": [
+  "Two-stop overlay driven by axis projection, radius or angle",
+  "Check red and blue endpoints and a purple midpoint on the linear ramp. Switch to radial and compare two samples at equal radius."
+ ],
+ "grid": [
+  "Combine line distances on perpendicular axes into a repeating grid mask.",
+  "Check the alpha of two orthogonal lines and a cell interior at fixed pitch and zero smoothing."
+ ],
+ "gridrepeat": [
+  "Place copies in rows and columns with a horizontal stagger on alternate rows",
+  "From (64, 64), check copies at (92, 64), (74, 88) and (102, 88) with a 10-pixel stagger. Check that (64, 88) stays clear."
+ ],
+ "growparts": [
+  "Staggered component progression",
+  "Track visible component count and depth ordering through a staggered reveal."
+ ],
+ "grunge": [
+  "Seeded multiscale material texture",
+  "Toggle each grain region and check contrast changes remain confined to that region."
+ ],
+ "halftone": [
+  "Rotated dot screen with luminance-dependent area",
+  "Measure dot density across a five-step wedge at constant pitch."
+ ],
+ "halftonelines": [
+  "Variable-width line screen",
+  "Compare stripe width at three luminances while center spacing stays constant."
+ ],
+ "heart": [
+  "Symmetric heart surface",
+  "Verify the cleft, lower point and mirrored halves in a front view."
+ ],
+ "hexagontilerotate": [
+  "Inverse rotation about each hex center",
+  "All centers remain fixed as a numbered radial mark turns within each cell."
+ ],
+ "hexagontileshift": [
+  "Independent hex cell translations",
+  "Check shifted stripe positions without moving the lattice."
+ ],
+ "hexagontiling": [
+  "Axial hex coordinates and cell masks",
+  "Check six equidistant neighbors, alternating columns and feathered borders."
+ ],
+ "hexgrid": [
+  "Hexagonal line and fill generator",
+  "Measure side length, sixfold symmetry and cell color assignment."
+ ],
+ "hexprism": [
+  "Six-sided extrusion with caps",
+  "Check all six corners in end view, then compare side texture orientation."
+ ],
+ "highlightshadow": [
+  "Luma interpolation between shadow and highlight gains applied to a quadratic channel curve",
+  "Set shadows to 2 and check that each channel of (64, 100, 144) rises above its input value."
+ ],
+ "hollowbox": [
+  "Open box with inward-facing walls",
+  "Look through the opening and check interior visibility as the camera moves."
+ ],
+ "hsl": [
+  "Range-weighted hue correction",
+  "Adjust reds while measuring unchanged greens and smooth crossover at the range edges."
+ ],
+ "huesaturation": [
+  "Hue rotation followed by chroma gain",
+  "Check primaries and a gray ramp independently across the hue wrap."
+ ],
+ "hueshift": [
+  "Rotation of the red and blue chroma components around source luma",
+  "Rotate (64, 100, 144) by 180 degrees and check for red 125 and blue 45."
+ ],
+ "innerblur": [
+  "Repeated box passes with the original alpha restored after blurring",
+  "Compare every alpha value against the input dot, including the transparent pixels around it."
+ ],
+ "innerbulge": [
+  "Feathered radial displacement with a choice of quadratic or Gaussian profile",
+  "At radius 0.4, check that the probe eight pixels right of center samples a lower red value and the probe near the left edge remains unchanged."
+ ],
+ "innerglow": [
+  "Alpha-constrained inward falloff",
+  "Verify edge brightening stays inside an alpha donut, including the hole."
+ ],
+ "invert": [
+  "Per-channel mixing with complementary RGB values and independent alpha inversion",
+  "Invert transparent black with alpha inversion enabled and check for opaque white. Reverse the order of inversion and exposure and compare the two center pixels."
+ ],
+ "iridescence": [
+  "Phase-dependent spectral bands",
+  "Compare band spacing, hue order and phase continuity."
+ ],
+ "kaleidoscope": [
+  "Angular repetition around a pivot with optional reflection inside each sector",
+  "With four mirrored sectors, compare a point with its quarter-turn and reflected counterparts on the coordinate chart."
+ ],
+ "lensblur": [
+  "Circular sampling outside a sharp central disk with an increasing angle beyond the boundary",
+  "At radius 0.2, check for full alpha at the inner dot, less than 60 at the outer dot and coverage three pixels below the outer dot."
+ ],
+ "lensflare": [
+  "Light source and optical reflections along a center axis",
+  "Move the emitter off center and track secondary reflections across the optical axis."
+ ],
+ "levels": [
+  "Remap input and output levels through gamma",
+  "Measure clipping points, midtone and reversed output bounds."
+ ],
+ "lightglow": [
+  "Screen blending of blurred highlights above a luma threshold with an optional wider halo",
+  "With strength 0.5 and zero tint blend, check that the first black column rises above 50, column 75 stays black and the white side stays white."
+ ],
+ "lightning": [
+  "Seeded subdivided arc with fixed endpoints",
+  "Verify start and end stay anchored while intermediate bends change over time."
+ ],
+ "lightsweep": [
+  "Directional moving specular band",
+  "Measure peak width, angle and falloff over a flat swatch."
+ ],
+ "linearrepeat": [
+  "Space copies evenly along a vector and blend opacity over the selected range",
+  "Across a 40-pixel span, check that the copy at 20 pixels is more opaque than the last copy, whose alpha is 128."
+ ],
+ "linearstreaks": [
+  "Per-channel extrema or averages along an angled line mixed with the source",
+  "In the default horizontal maximum mode, check for at least 120 alpha four pixels to the right of the dot and zero four pixels below."
+ ],
+ "liquidglass": [
+  "Refractive glass with frosted interior",
+  "Measure border displacement separately from high frequency loss in the interior."
+ ],
+ "longshadow": [
+  "Parallel sampling of alpha along a finite segment with adjustable fade and solidity",
+  "Cast a 90-degree shadow at half opacity. Check alpha 128 ten pixels below the white square, zero above and beyond the shadow, and white at the source."
+ ],
+ "lumakey": [
+  "Feathered low and high cutoffs on weighted luma or the RGB average",
+  "Set the upper cutoff to 0.25 and check that the opaque (64, 100, 144) center becomes transparent."
+ ],
+ "lumastamp": [
+  "Clipped and gamma-adjusted luma controls the opacity of a single ink color",
+  "Clip both ends by 0.25 and check that half-covered gray produces green with alpha 64. With gamma 2 and inversion, check for red with alpha 37."
+ ],
+ "magnifybackground": [
+  "Sample lower artwork at inverse magnification about the mask center, optionally scaling the mask too.",
+  "Compare mapped coordinates in an asymmetric image and inspect a sample outside the original mask before and after expansion."
+ ],
+ "maskblur": [
+  "Interpolation between box-blurred versions of the backdrop using a mask channel",
+  "On a red mask, check for a change above 45 red levels at the backdrop edge with Red selected and no change with Green. Check an unmasked point against the source."
+ ],
+ "mattechoker": [
+  "Alpha erosion from a two-pass chamfer distance field with feather and inversion",
+  "Choke a 31-pixel square by three pixels per side and compare the full mask to a 25-pixel square. Check the inverted feather on both sides of the new edge."
+ ],
+ "mirror": [
+  "Reflection across an offset horizontal or vertical axis followed by a blend with the source",
+  "For a vertical flip on the 81-row chart, check that the pixel at (28, 57) matches the source at (28, 23)."
+ ],
+ "morphpath": [
+  "Correspondence and interpolation of compatible paths",
+  "Verify endpoint contour identity and midpoint control coordinates."
+ ],
+ "mosaic": [
+  "Rounded RGBA means over square blocks aligned to a movable grid",
+  "Check that a 32-pixel block straddling a 64-to-192 step reads 128 on both sides and the next block reads 192."
+ ],
+ "motionblur": [
+  "Shutter sampling from changes in layer position, rotation and scale across the exposure",
+  "Check that a moving dot has center alpha 32 at 24 fps and 64 at 48 fps. Disable each motion track in turn and check the dot returns to its original shape."
+ ],
+ "movealongpath": [
+  "Arc-length lookup with tangent orientation",
+  "Verify constant progress along unequal segments and a 90 degree corner."
+ ],
+ "noise": [
+  "Generate per-pixel grain with deterministic time sampling.",
+  "Use an opaque field to compare neighboring samples and repeated frame indices with animation on and off."
+ ],
+ "noisedisplace": [
+  "Time-varying vector noise sampling",
+  "Track a lattice at two speeds and confirm a zero amplitude identity."
+ ],
+ "octahedron": [
+  "Eight triangles joined at six axis vertices",
+  "Check face count, projected diamond and per-face normal changes."
+ ],
+ "offset": [
+  "Wrap translated coordinates inside the layer and interpolate across the seam",
+  "Check a shift of (2, -1) on a 9 by 9 chart and a red value of 80 at the seam after a 2.5-pixel horizontal shift."
+ ],
+ "ominodiffusion": [
+  "Directional accumulation with propagated error",
+  "Check a luminance ramp for tone preservation and rotation of the error pattern."
+ ],
+ "ominoglass": [
+  "Refraction through a deterministic irregular surface",
+  "Measure feature scale and wavelength separation on a white grid."
+ ],
+ "oscillate": [
+  "Use a sine or triangle wave for angled translation, depth motion or an orbit",
+  "On a 100-pixel square, check that the default positions at 0.125 and 0.375 seconds are half a canvas width apart."
+ ],
+ "outline": [
+  "Dilated or eroded alpha band",
+  "Compare inner and outer widths and verify holes remain open."
+ ],
+ "pagecurl": [
+  "Curled cylindrical sheet with independent back UVs",
+  "Fold a numbered page. Check tangent continuity, exposed back and silhouette."
+ ],
+ "palettemap": [
+  "Nearest RGB match among preset or custom colors and optional darker shades",
+  "Map (22, 30, 219) to blue 170 in palette 10 and blue 255 in a custom primary palette. Check that translucent green keeps alpha 128."
+ ],
+ "parenthelper": [
+  "Filter inherited translation, scale and angle. Derive wheel roll from signed attachment travel and adjusted radius.",
+  "Independently lock each parent channel. Check horizontal and vertical roll, pivot position, seek order and rebinding."
+ ],
+ "particles": [
+  "Integrate seeded emitters with drag, gravity, birth time, lifespan, tint and depth projection.",
+  "Check exact ballistic position and orientation, color interpolation and perspective scaling. Compare burst counts, prewarming and reverse seeks."
+ ],
+ "pixelate": [
+  "Center sampling on a rotated rectangular grid with optional alpha cutoff and corner shading",
+  "For 12-pixel cells, check that neighboring probes at (44, 45) and (49, 45) take their colors from (40, 40) and (52, 40)."
+ ],
+ "pixeltiles": [
+  "Tone-indexed tile atlas",
+  "Check tile choice and spacing over a three-tone ramp."
+ ],
+ "polar": [
+  "cartesian_to_polar_inverse_map",
+  "Check horizontal/vertical grid landmarks at the center and perimeter, both angular seam blends, aspect correction, mirror and Repeat."
+ ],
+ "polardisplacement": [
+  "Separate angular and radial displacements",
+  "One channel rotates a point at constant radius, the other changes distance only."
+ ],
+ "posterize": [
+  "Per-channel quantization by flooring values on an offset grid",
+  "Select four levels and check that the center RGB (64, 100, 144) maps to (64, 64, 128)."
+ ],
+ "pulseopacity": [
+  "Modulate layer opacity with a sine or triangle wave whose depth follows strength",
+  "At full strength and 2 Hz, check zero opacity at 0.125 seconds and full opacity at 0.375 seconds."
+ ],
+ "pulsesize": [
+  "Multiply both scale axes by a wave between the minimum and maximum sizes",
+  "At 2 Hz, check horizontal scale at 110 percent of its original value after 0.125 seconds and vertical scale at 90 percent after 0.375 seconds."
+ ],
+ "puppet": [
+  "Pinned deformation mesh",
+  "Pin three corners and move the fourth while checking edge continuity."
+ ],
+ "pyramid": [
+  "Project the four triangular faces and square base with separate orientation, XYZ rotation, interpolated normals, lighting and UVs.",
+  "Inspect the apex, base and edge coverage on a coordinate chart. Rotate the pyramid and compare light and texture samples at multiple precision settings."
+ ],
+ "radialblur": [
+  "Averages along rays from the zoom center, with adaptive length proportional to distance",
+  "At strength 0.3, check that an off-center dot spreads along its radius, leaves the perpendicular probe clear and drops below 60 alpha at the source."
+ ],
+ "radialrays": [
+  "Angular coverage bands",
+  "Count sectors on a test circle and verify angular offset and band width."
+ ],
+ "radialrepeat": [
+  "Space copies along an angular sweep and rotate each by its angle plus orientation",
+  "With a radius of 36 pixels around (64, 64), check all four cardinal points for copies and (81, 81) for transparency."
+ ],
+ "radialshadow": [
+  "Shadow coverage sampled toward a point light over a bounded distance",
+  "With a centered light and a square to its right, check for blue at (78, 50) and transparency toward the light and below the square."
+ ],
+ "radialwipe": [
+  "Angular coverage around an adjustable center with repeated and mirrored sweeps",
+  "Set progress to 90 degrees on a 100 by 100 opaque image. Count 2,500 opaque pixels and check that (60, 30) remains visible."
+ ],
+ "randomdisplace": [
+  "Blend two rates of smooth seeded noise on each axis and cap the displacement length",
+  "Check motion by 0.125 seconds, a different offset after changing the seed and a 40-pixel limit over 90 samples."
+ ],
+ "randomjitter": [
+  "Hold a seeded displacement along the chosen direction until the next frequency tick",
+  "At 4 Hz, verify that the initial offset holds at 0.249 seconds and changes at 0.25 seconds with no horizontal drift at 90 degrees and zero slack."
+ ],
+ "rasterextrude": [
+  "Extrusion of an alpha contour",
+  "Extrude a transparent donut and verify front, side and inner wall colors."
+ ],
+ "rastertransform": [
+  "Texture-space affine inverse mapping",
+  "Check displaced image corners, alpha gain and optional mask containment."
+ ],
+ "rays": [
+  "Radial accumulation of thresholded light with adjustable tint and intensity",
+  "Check for a green ray beyond a white square with alpha equal to green and no light on the near side. Dim the square to gray 80 and compare with the input."
+ ],
+ "reorient360": [
+  "Rotation of unit rays before equirectangular sampling",
+  "Verify longitude wrapping and a full yaw revolution returns the input."
+ ],
+ "repeat": [
+  "Accumulate translation and rotation per copy and compound scale and opacity",
+  "With 24-pixel spacing and half opacity per copy, check alpha values of 255, 128 and 64 at x = 24, 48 and 72."
+ ],
+ "repeatalongpath": [
+  "Instance layout on the next sibling outline",
+  "Measure spacing and tangent angle along an unequal-segment L-shaped path."
+ ],
+ "replacecolor": [
+  "Feathered RGB selection with optional luminance matching of the replacement color",
+  "Replace red with green under luminance lock. Check for (0, 130, 0) on red and unchanged green on the other swatch."
+ ],
+ "retrodither": [
+  "Threshold screen and palette search",
+  "Verify output belongs to the selected palette and the dither period matches the matrix."
+ ],
+ "rgbgamma": [
+  "Separate inverse gamma curves for red, green and blue",
+  "Set red gamma to 2 and check that (64, 100, 144) becomes (128, 100, 144)."
+ ],
+ "rgbsplit": [
+  "Opposing sample offsets around a selected center channel with selectable alpha handling",
+  "At strength 1, check that green stays at column 10, red appears at column 8 and blue at column 12."
+ ],
+ "ribbon": [
+  "Parametric strip between displaced edges",
+  "Measure amplitude and wavelength and confirm phase advances both edges together."
+ ],
+ "ring": [
+  "Annular surface with a rim",
+  "Check inner and outer silhouette radii and rim thickness at grazing angles."
+ ],
+ "ripple": [
+  "Radial displacement wave",
+  "Check zero crossings and crest spacing from the specified center."
+ ],
+ "roughenedges": [
+  "Seeded displacement limited to the edge band",
+  "Check untouched interior, edge displacement bounds and seed reproducibility."
+ ],
+ "saturationvibrance": [
+  "Scaling of RGB differences from luma with stronger vibrance weighting at low chroma",
+  "Set saturation to -1 and check that the (64, 100, 144) swatch becomes gray 94."
+ ],
+ "scaleassist": [
+  "Scale along local axes about the compensated pivot, with optional damping on the second axis",
+  "Double horizontal scale over one second. Check coverage at x = 15 halfway through and x = 9 at the end, with the stored scale unchanged at midpoint."
+ ],
+ "scanlines": [
+  "Rolling periodic luminance masks",
+  "Measure darkness and row pitch, then track phase after one second."
+ ],
+ "scatter3d": [
+  "Depth-sorted dispersed primitives",
+  "Test nearer object occlusion and projected scale at two camera distances."
+ ],
+ "scatterfield": [
+  "Draw seeded, depth-scaled instances and blend their pixels against the accumulated field.",
+  "Check stable placement and size, then test per-channel blending and semi-transparent overlap."
+ ],
+ "scatterrepeat": [
+  "Interpolate between seeded disk positions as evolution advances",
+  "With 16 copies and radius 35, check a visible extent of 20 to 42 pixels from center. Compare identical renders after reopening and a changed layout at evolution one."
+ ],
+ "sepia": [
+  "Warm monotone matrix",
+  "Check a neutral ramp at zero, half and full strength."
+ ],
+ "shakeparts": [
+  "Independent per-component noise",
+  "Check displacements differ between parts and return exactly on reverse seek."
+ ],
+ "sharpen": [
+  "Addition of the difference between each source color and its box average",
+  "At unit strength and radius one, check that the two pixels bordering a 64-to-192 step read 21 and 235."
+ ],
+ "shutterblur": [
+  "Multisample temporal shutter",
+  "Measure a rotating arm's angular support over a known exposure interval."
+ ],
+ "simplestarfield": [
+  "Layered sparse star sprites",
+  "Verify star scale, opacity and translated depth planes separately."
+ ],
+ "smear": [
+  "One-sided directional accumulation",
+  "A bright point must leave a trail on only the requested side."
+ ],
+ "smoothbevel": [
+  "Smoothed alpha normals and diffuse and specular lobes",
+  "Reverse the light angle and check relief swaps sides."
+ ],
+ "smoothedges": [
+  "Antialias coverage along stair-stepped boundaries",
+  "Check subpixel transition widths and original mask containment."
+ ],
+ "softglow": [
+  "Highlight-weighted Gaussian blur with contrast adjustment and optional coverage outside the silhouette",
+  "Set outside alpha to 1 on a white silhouette. Check that the first clear column gains alpha above 50 equal to red and that column 75 stays transparent."
+ ],
+ "solid": [
+  "Blend of a constant color into source RGB weighted by fill opacity",
+  "Apply opaque #aabbcc to the chart and check center RGBA (170, 187, 204, 255)."
+ ],
+ "solidmatte": [
+  "Solid fill behind uncovered pixels in layer or screen space with optional punchout",
+  "Composite half-covered red over blue and check (128, 0, 127, 255). Punch out the source at half matte opacity and check (0, 0, 64, 64)."
+ ],
+ "spectralmap": [
+  "Cyclic interpolation among three colors by luma with phase, repeat and reversal",
+  "Check that gray levels 0, 85, 170 and 255 map to red, green, blue and red. Reverse the cycle and check for blue at 85."
+ ],
+ "spherize": [
+  "Spherical coordinate projection",
+  "Check straight central meridians, aspect and increasing compression near the limb."
+ ],
+ "spillclean": [
+  "Transfer of averaged interior chroma to the edge while retaining edge luma",
+  "Clean a green rim around red. Check that red rises above 245 with luma within one code value of the input and that the center and clear exterior stay unchanged."
+ ],
+ "spin": [
+  "Convert revolutions per minute to degrees elapsed since the layer started",
+  "At 60 rpm, check rotations of 90 and 180 degrees after 0.25 and 0.5 seconds of layer time."
+ ],
+ "spinblur": [
+  "Mean of samples along a circular arc around the chosen pivot",
+  "At 20 degrees, check that the dot drops below 60 alpha, spreads two pixels along the tangent and leaves the outward radial probe clear."
+ ],
+ "spinstreaks": [
+  "Per-channel sample selection along a circular arc with adjustable bias",
+  "For a 20-degree arc in maximum mode, check that the dot retains at least 127 alpha and spreads tangentially while the radial probe stays clear."
+ ],
+ "splittone": [
+  "Two hue controls blended across a curved luma range with a movable transition",
+  "Use red shadows and blue highlights. Check that red dominates at gray 64, blue dominates at gray 128 and white stays white."
+ ],
+ "spotcolor": [
+  "Saturation controlled by feathered RGB distance from a selected color and a choke exponent",
+  "With the default red selection, check that pure red is retained and pure green becomes gray 150."
+ ],
+ "squeeze": [
+  "Reciprocal powers of two scale the horizontal and vertical sampling distances from center",
+  "At strength 1, check that a point 20 pixels right and 10 down samples 40 pixels right and 5 down."
+ ],
+ "stabilizer": [
+  "Robust tracked camera trajectory",
+  "Compare residual jitter with a known synthetic shake and intentional pan."
+ ],
+ "star": [
+  "Radial core and directional shine",
+  "Compare core and spike luminance with a diagonal sample at equal radius."
+ ],
+ "starfield": [
+  "Depth integration through a star volume",
+  "Verify foreground and distant features exhibit different parallax under translation."
+ ],
+ "starpolyhedron": [
+  "Faceted stellated mesh",
+  "Verify point depth, self-occlusion and separate normals at a tip."
+ ],
+ "starprism": [
+  "Extruded concave star polygon",
+  "All recesses must stay empty through rotation without cap triangulation leaks."
+ ],
+ "static": [
+  "Monochrome noise injection",
+  "Check channel correlation and spatial variance at two grain sizes."
+ ],
+ "streakstrips": [
+  "Projection onto the nearest strip center along a phase-shifted sampling axis",
+  "With a ten-pixel pitch, check that the dot at x = 80 fills x = 84, stops before x = 86 and leaves the next row clear."
+ ],
+ "stretch": [
+  "Expansion of a line into a band with optional smoothing at the two boundaries",
+  "With a 16-pixel stretch, check that x = 47 repeats the center column at x = 40 and x = 65 samples x = 57."
+ ],
+ "stretchaxis": [
+  "Resample around the layer center by reversing scale along the chosen axis",
+  "At double scale and 45 degrees, check that (6, 6) samples (5, 5) while the perpendicular point (6, 2) stays fixed."
+ ],
+ "stripes": [
+  "Use a periodic stripe distance in a rotated coordinate system to tint or punch out the layer.",
+  "Measure alternating solid and clear runs on a white strip at a known frequency with smoothing disabled."
+ ],
+ "strokecolor": [
+  "Blend stroke RGBA values toward the selected tint by effect strength",
+  "Apply the default tint to a white drawing stroke and check for RGBA (45, 30, 246, 255)."
+ ],
+ "stroketaper": [
+  "Variable stroke width over path length",
+  "Compare start, middle and end widths on unequal-length path segments."
+ ],
+ "swing": [
+  "Oscillate rotation between two angles using a sine or triangle wave",
+  "Check that the default rotation reaches 30 degrees at 0.125 seconds and -30 degrees at 0.375 seconds."
+ ],
+ "temperature": [
+  "Channel gains from a Kelvin color estimate relative to a 6500 K white point",
+  "Set the temperature control to 3.0 on (64, 100, 144) and check that red stays at 64 while blue drops below 100."
+ ],
+ "textblips": [
+  "Glyph-event sound trigger",
+  "Count audible events at revealed graphemes and check gain against an original test tone."
+ ],
+ "textpath": [
+  "Text placement by arc length",
+  "Verify glyph baselines, tangent orientation and alignment along a semicircle."
+ ],
+ "textprogress": [
+  "Slice text at rounded character positions and append an optional blinking cursor",
+  "Reveal half of 'ABC 12' with the underscore cursor and check for 'ABC_' without altering the source."
+ ],
+ "textrandomizer": [
+  "Choose replacement characters by index, seed and evolution within the selected range",
+  "At full amount with the asterisk set, check that 'ABC 12' becomes '*** **' with the space intact."
+ ],
+ "textshake": [
+  "Deterministic per-glyph displacement",
+  "Track different letters and verify stable positions after reverse seek."
+ ],
+ "textspacing": [
+  "Adjust letter and word spacing in font-size units and line height from the font's row metrics",
+  "On two lines, check that letter spacing of 0.25 adds over six pixels to width alone and line spacing of 1.8 adds over six pixels to height alone. Check that word spacing shifts glyphs after ordinary spaces."
+ ],
+ "texttransform": [
+  "Range-weighted glyph and word transforms",
+  "Check anchored positions, spacing, word boundaries and untouched clusters outside the range."
+ ],
+ "threshold": [
+  "Feathered luma cutoff with optional inversion and blending",
+  "Check that the same opaque center swatch renders black at threshold 0.5 and white at 0.2."
+ ],
+ "tile": [
+  "Legacy repeated UV mapping",
+  "Compare corner labels after a negative half tile offset with mirror enabled."
+ ],
+ "tilerotate": [
+  "Inverse rotation around each tile center with optional seeded angle variation",
+  "Set rotation to 90 degrees and check that points four pixels right of two adjacent centers both sample four pixels above their own center."
+ ],
+ "tiles": [
+  "Periodic inverse coordinates with alternating mirrors",
+  "Track the same corner in a 3 by 3 region across negative phase and odd rows."
+ ],
+ "tileshift": [
+  "Two seeded displacement components shared by all pixels in a tile",
+  "Compare coordinate ramp offsets at two points in the same tile and a third in the next tile. Only the first pair should match for seed 0.5."
+ ],
+ "timecode": [
+  "Format project or layer time as hours, minutes and seconds with an optional frame field",
+  "At 24 fps, start the layer at 0.5 seconds and verify relative timecode 00:00:00:12 at one second."
+ ],
+ "timequant": [
+  "Quantize the visual sample time to layer-relative ticks while preserving audio and clip boundaries.",
+  "Seek within and across a hold interval on a trimmed animated layer. Reopen the project and compare the held pose."
+ ],
+ "tint": [
+  "Luma-driven split tint",
+  "Check shadow, highlight and neutral midpoint at separate mix values."
+ ],
+ "torus": [
+  "Major and minor circle tessellation",
+  "Check the center hole and front versus rear arc occlusion under tilt."
+ ],
+ "triprism": [
+  "Triangular extrusion",
+  "Check triangular end caps and exactly three side surfaces."
+ ],
+ "tunnel": [
+  "Longitudinal texture mapping inside a tube",
+  "Track a marked ring as camera depth changes and check angular seam continuity."
+ ],
+ "turbulence": [
+  "Animated octave field",
+  "Measure octave frequency and time continuity for a fixed evolution interval."
+ ],
+ "turbulentdisplace": [
+  "A shared simplex noise field for moving outline vertices and remapping raster pixels",
+  "Compare all six direction modes for distinct outputs and valid premultiplied colors. Move the grid origin to distinguish screen anchoring from layer anchoring."
+ ],
+ "twirl": [
+  "Inverse rotation with a quadratic falloff from the pivot to the radius",
+  "On a coordinate ramp, check that a quarter-turn setting lowers red and raises green at the inner probe while the distant probe stays unchanged."
+ ],
+ "unsharpmask": [
+  "Gaussian detail added back under a mask based on the luminance difference",
+  "Check that threshold zero darkens the low side and brightens the high side of a gray step. Raise the threshold to one and check that the darkening weakens."
+ ],
+ "vhs": [
+  "Horizontal luma and chroma signal processing",
+  "Compare chroma lag and scanline strength against colored vertical bars."
+ ],
+ "videofeedback": [
+  "Apply recursive spatial transforms and hue shifts. Transform Trails samples historical keyed poses on the current texture.",
+  "Check the location, opacity and hue of nested copies. Verify delays, start clipping, rotation and backward seeking against keyed poses."
+ ],
+ "viewer360": [
+  "Perspective rays into an equirectangular texture",
+  "Check known longitude, horizon and a 90 degree yaw change."
+ ],
+ "vignette": [
+  "Feathered distance from a rounded rectangle controls corner tint or alpha removal",
+  "Check a white center and green corner at full tint. Enable punchout and compare equal partial coverage on the two axes and zero alpha at the corner."
+ ],
+ "volumetricclouds": [
+  "Bounded volume integration and directional lighting",
+  "Verify near density occludes distant light and camera movement changes parallax."
+ ],
+ "voronoicells": [
+  "Nearest and second-nearest site distances",
+  "Verify borders lie on perpendicular bisectors at a fixed phase."
+ ],
+ "vortexblur": [
+  "Arc averaging with a rotation angle that falls quadratically to zero at the radius",
+  "Check that the inner dot drops below 80 alpha and spreads along its arc while the outer dot stays fully opaque."
+ ],
+ "vrcombined": [
+  "Panorama reprojection and flattening",
+  "Check horizon and field of view under separate rotation and flatten controls."
+ ],
+ "warmglow": [
+  "Masked warm highlight diffusion",
+  "Compare halo color and intensity inside and outside the mask."
+ ],
+ "warpblur": [
+  "Local blur paths derived from the gradients of several octaves of seeded noise",
+  "Repeat the horizontal blur with the same seed and compare pixels. Switch to vertical and check that coverage stays in the two source columns."
+ ],
+ "wavewarp": [
+  "Sinusoidal displacement with separate angles for wave progression and pixel motion",
+  "For a 20-pixel wavelength and amplitude 8, check that row 18 samples row 26 at x = 45 and row 10 at x = 55."
+ ],
+ "wipe": [
+  "Feathered interval along the projection of the layer onto a rotated axis",
+  "Move the end to 0.25 and check that the center of the chart is fully transparent."
+ ],
+ "zoomstreaks": [
+  "Radial sampling with independent minimum, maximum, mean or original values for each channel",
+  "At strength 0.3 in maximum mode, check for at least 127 alpha at the dot and coverage two pixels farther along the ray."
+ ]
+}

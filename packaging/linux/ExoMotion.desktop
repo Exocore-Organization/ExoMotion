@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ExoMotion
+Comment=Edit video and animate motion graphics
+Exec=exomotion
+TryExec=exomotion
+Icon=ExoMotion
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=Animation;Motion;Timeline;Video;
+StartupWMClass=ExoMotion

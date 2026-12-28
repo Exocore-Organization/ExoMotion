@@ -1,0 +1,237 @@
+{
+  "binary_sha256": "7c0f37aafce6eca3bc2b326fe22fdf92f62898c5d53624c59ec18156617b3750",
+  "threshold": 9,
+  "frames": [
+    {
+      "key": "beatglitch",
+      "frame": 0,
+      "converted": 6.9986,
+      "h264_420": 7.5239,
+      "h264_444": 1.6726
+    },
+    {
+      "key": "beatglitch",
+      "frame": 6,
+      "converted": 3.5244,
+      "h264_420": 4.2284,
+      "h264_444": 1.7384
+    },
+    {
+      "key": "beatglitch",
+      "frame": 12,
+      "converted": 8.157,
+      "h264_420": 9.2979,
+      "h264_444": 2.6721
+    },
+    {
+      "key": "cartoon",
+      "frame": 0,
+      "converted": 3.921,
+      "h264_420": 4.2631,
+      "h264_444": 0.9001
+    },
+    {
+      "key": "cartoon",
+      "frame": 6,
+      "converted": 5.3912,
+      "h264_420": 5.788,
+      "h264_444": 1.0389
+    },
+    {
+      "key": "cartoon",
+      "frame": 12,
+      "converted": 9.5245,
+      "h264_420": 10.063,
+      "h264_444": 1.4502
+    },
+    {
+      "key": "cmykhalftone",
+      "frame": 0,
+      "converted": 30.3458,
+      "h264_420": 30.5871,
+      "h264_444": 3.1929
+    },
+    {
+      "key": "cmykhalftone",
+      "frame": 6,
+      "converted": 29.9931,
+      "h264_420": 30.2846,
+      "h264_444": 4.1991
+    },
+    {
+      "key": "cmykhalftone",
+      "frame": 12,
+      "converted": 30.0901,
+      "h264_420": 30.7657,
+      "h264_444": 6.2002
+    },
+    {
+      "key": "dissolve",
+      "frame": 0,
+      "converted": 10.4519,
+      "h264_420": 11.3673,
+      "h264_444": 2.5273
+    },
+    {
+      "key": "dissolve",
+      "frame": 6,
+      "converted": 6.2456,
+      "h264_420": 7.5528,
+      "h264_444": 2.7089
+    },
+    {
+      "key": "dissolve",
+      "frame": 12,
+      "converted": 0.0,
+      "h264_420": 0.0,
+      "h264_444": 0.0035
+    },
+    {
+      "key": "grid",
+      "frame": 0,
+      "converted": 10.5405,
+      "h264_420": 10.8946,
+      "h264_444": 1.6486
+    },
+    {
+      "key": "grid",
+      "frame": 6,
+      "converted": 10.5479,
+      "h264_420": 10.8998,
+      "h264_444": 1.5391
+    },
+    {
+      "key": "grid",
+      "frame": 12,
+      "converted": 10.5093,
+      "h264_420": 10.9627,
+      "h264_444": 1.8715
+    },
+    {
+      "key": "halftone",
+      "frame": 0,
+      "converted": 6.7344,
+      "h264_420": 7.6179,
+      "h264_444": 3.4199
+    },
+    {
+      "key": "halftone",
+      "frame": 6,
+      "converted": 8.7277,
+      "h264_420": 9.9667,
+      "h264_444": 3.5829
+    },
+    {
+      "key": "halftone",
+      "frame": 12,
+      "converted": 4.9196,
+      "h264_420": 8.495,
+      "h264_444": 4.8208
+    },
+    {
+      "key": "hexagontiling",
+      "frame": 0,
+      "converted": 8.6988,
+      "h264_420": 10.3823,
+      "h264_444": 3.106
+    },
+    {
+      "key": "hexagontiling",
+      "frame": 6,
+      "converted": 9.2221,
+      "h264_420": 11.4955,
+      "h264_444": 4.3279
+    },
+    {
+      "key": "hexagontiling",
+      "frame": 12,
+      "converted": 9.9612,
+      "h264_420": 12.4823,
+      "h264_444": 4.9844
+    },
+    {
+      "key": "hexgrid",
+      "frame": 0,
+      "converted": 14.6802,
+      "h264_420": 15.4237,
+      "h264_444": 1.9588
+    },
+    {
+      "key": "hexgrid",
+      "frame": 6,
+      "converted": 13.9053,
+      "h264_420": 14.9594,
+      "h264_444": 2.6161
+    },
+    {
+      "key": "hexgrid",
+      "frame": 12,
+      "converted": 13.8414,
+      "h264_420": 15.3963,
+      "h264_444": 3.3112
+    },
+    {
+      "key": "noise",
+      "frame": 0,
+      "converted": 21.4412,
+      "h264_420": 21.9938,
+      "h264_444": 4.6769
+    },
+    {
+      "key": "noise",
+      "frame": 6,
+      "converted": 48.2702,
+      "h264_420": 48.8587,
+      "h264_444": 6.3695
+    },
+    {
+      "key": "noise",
+      "frame": 12,
+      "converted": 58.6365,
+      "h264_420": 59.5488,
+      "h264_444": 5.9258
+    },
+    {
+      "key": "ominodiffusion",
+      "frame": 0,
+      "converted": 23.6507,
+      "h264_420": 24.0362,
+      "h264_444": 2.2171
+    },
+    {
+      "key": "ominodiffusion",
+      "frame": 6,
+      "converted": 24.3645,
+      "h264_420": 24.8231,
+      "h264_444": 2.9105
+    },
+    {
+      "key": "ominodiffusion",
+      "frame": 12,
+      "converted": 24.4418,
+      "h264_420": 25.0568,
+      "h264_444": 3.6956
+    },
+    {
+      "key": "stripes",
+      "frame": 0,
+      "converted": 8.8063,
+      "h264_420": 9.636,
+      "h264_444": 2.5267
+    },
+    {
+      "key": "stripes",
+      "frame": 6,
+      "converted": 9.0093,
+      "h264_420": 10.3341,
+      "h264_444": 2.8636
+    },
+    {
+      "key": "stripes",
+      "frame": 12,
+      "converted": 9.4004,
+      "h264_420": 11.3628,
+      "h264_444": 3.7108
+    }
+  ]
+}

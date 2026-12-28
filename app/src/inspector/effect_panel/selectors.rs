@@ -1,0 +1,71 @@
+//! These selectors change which controls are visible. They should never
+//! erase an edit to a different hue band or a collapsed particle setting.
+use super::{parameters, Effect};
+use serde_json::json;
+
+fn defaults(key: &str) -> Effect {
+    let def = crate::state::bundled_catalog().unwrap().get(key).unwrap();
+    Effect {
+        id: key.to_owned(),
+        effect_type: def.id.clone(),
+        enabled: true,
+        strength: 1.,
+        parameters: def
+            .params
+            .iter()
+            .map(|p| (p.id.clone(), p.default.clone()))
+            .collect(),
+        keyframes: Default::default(),
+    }
+}
+
+fn controls(effect: &Effect) -> Vec<String> {
+    let def = crate::state::bundled_catalog()
+        .unwrap()
+        .get(&effect.id)
+        .unwrap();
+    parameters(&def.params, effect, 0.)
+        .into_iter()
+        .map(|p| p.id)
+        .collect()
+}
+
+#[test]
+fn hsl_range_shows_one_band_and_preserves_the_others() {
+    let mut e = defaults("hsl");
+    e.parameters.insert("redHue".into(), json!(52));
+    let bands = [
+        "red", "orange", "yellow", "green", "cyan", "blue", "purple", "magenta",
+    ];
+    for selected in 0..bands.len() {
+        e.parameters.insert("range".into(), json!(selected));
+        let visible = controls(&e);
+        assert!(visible.iter().any(|p| p == "range"));
+        for (index, band) in bands.iter().enumerate() {
+            for suffix in ["Hue", "Saturation", "Lightness"] {
+                let id = format!("{band}{suffix}");
+                assert_eq!(
+                    visible.contains(&id),
+                    selected == index,
+                    "{id} at {selected}"
+                );
+            }
+        }
+        assert_eq!(e.parameters["redHue"], json!(52));
+    }
+}
+
+#[test]
+fn particle_more_expands_and_collapses_extra_fields() {
+    let mut e = defaults("particles");
+    e.parameters.insert("emitterSize".into(), json!(1.75));
+    for expanded in [false, true, false] {
+        e.parameters.insert("more".into(), json!(expanded));
+        let visible = controls(&e);
+        for name in ["emitterSize", "position", "prewarm"] {
+            assert_eq!(visible.iter().any(|p| p == name), expanded, "{name}");
+        }
+        assert!(visible.iter().any(|p| p == "more"));
+        assert_eq!(e.parameters["emitterSize"], json!(1.75));
+    }
+}

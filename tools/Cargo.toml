@@ -1,0 +1,22 @@
+[package]
+name = "exomotion-tools"
+version = "0.8.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+exomotion-shared = { path = "../shared" }
+serde_json.workspace = true
+
+[[bin]]
+name = "exomotion-tools"
+path = "src/main.rs"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["webp"] }
+sha2 = "0.10.9"
+tempfile = "3.27.0"

@@ -1,0 +1,84 @@
+//! The same allowlist backs tools/list, skill_read, MCP resources and HTTP.
+pub(super) struct Skill {
+    pub topic: &'static str,
+    pub title: &'static str,
+    pub body: &'static str,
+}
+impl Skill {
+    pub fn route(&self) -> String {
+        format!(
+            "/mcp/skills/{}",
+            if self.topic == "editing" {
+                ""
+            } else {
+                self.topic
+            }
+        )
+    }
+}
+macro_rules! topic {
+    ($name:literal, $title:literal) => {
+        Skill {
+            topic: $name,
+            title: $title,
+            body: include_str!(concat!("../../../mcp/skills/", $name, ".md")),
+        }
+    };
+}
+pub(super) const ALL: &[Skill] = &[
+    Skill {
+        topic: "editing",
+        title: "Editable motion design",
+        body: super::EDITING_SKILL,
+    },
+    Skill {
+        topic: "gallery",
+        title: "Gallery walkthrough",
+        body: super::GALLERY_SKILL,
+    },
+    Skill {
+        topic: "cuts",
+        title: "Timed shots and effects",
+        body: super::CUTS_SKILL,
+    },
+    Skill {
+        topic: "media",
+        title: "Media and audio transfer",
+        body: super::MEDIA_SKILL,
+    },
+    topic!("null", "Null controllers, binding and Solo preview"),
+    topic!("effects", "Effect discovery, animation and pixel checks"),
+    topic!("vector", "Editable vector contours and morphs"),
+    topic!("drawing", "Freehand ink and brush widths"),
+    topic!("color_fill", "Solid, gradient and media fills"),
+    topic!("blending_opacity", "Blending and timed opacity"),
+    topic!("edit_shape", "Shape geometry and proportions"),
+    topic!("edit_group", "Editing children and moving groups"),
+    topic!("masks", "Mask, exclude and stencil order"),
+    topic!("border_shadow", "Stroke trim, borders and shadows"),
+    topic!("transform", "Position, scale, pivot and rotation"),
+    topic!("keyframes", "Independent channels and cubic curves"),
+    topic!("camera", "Camera view and depth"),
+    topic!("rotation_3d", "Perspective rotation with Flip"),
+    topic!("text", "Editable titles and imported fonts"),
+    topic!("timeline", "Move, trim, split and beat markers"),
+    topic!("layers", "Select, order, align and duplicate"),
+    topic!("presets", "Style presets and effect favorites"),
+    topic!("audio", "Sound placement, fades and speed"),
+    topic!("preview", "Preview quality, inspection and playback"),
+    topic!("projects", "Project selection, backup and recovery"),
+    topic!("export", "Temporary renders and editable archives"),
+    topic!("video", "Video and GIF framing"),
+    topic!("templates", "Editable template inspection"),
+    topic!("color_animation", "Animated palette changes"),
+];
+pub(super) fn find(topic: &str) -> Option<&'static Skill> {
+    ALL.iter().find(|s| s.topic == topic)
+}
+pub(super) fn at(path: &str) -> Option<&'static Skill> {
+    let path = path.strip_suffix('/').unwrap_or(path);
+    if path == "/mcp/skills" {
+        return find("editing");
+    }
+    find(path.strip_prefix("/mcp/skills/")?)
+}

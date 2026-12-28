@@ -394,7 +394,7 @@ fn draw_art(
     let size = stage.size() * Vec2::from(layer.scale).abs();
     let center = layer_bounds(stage, layer).center();
     if let Some(model) = &layer.model {
-        model.paint(painter, layer, center, size);
+        model.paint(painter, layer, center, size, time);
         return;
     }
     let elapsed = time - layer.start_sec;
@@ -746,7 +746,11 @@ fn draw_siblings(
                         },
                         |mut mesh| {
                             if let Some(projection) = projection {
-                                projection.apply(center, &mut mesh);
+                                projection.apply(
+                                    center,
+                                    &mut mesh,
+                                    crate::spatial::Preview3d::current(painter.ctx()),
+                                );
                             }
                             for vertex in &mut mesh.vertices {
                                 vertex.pos =

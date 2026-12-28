@@ -1,0 +1,331 @@
+<roblox version="4">
+  <Item class="Model" referent="0">
+    <Properties>
+      <string name="Name">Lookout</string>
+    </Properties>
+    <Item class="Part" referent="1">
+      <Properties>
+        <string name="Name">Foundation</string>
+        <CoordinateFrame name="CFrame">
+          <X>0</X>
+          <Y>0</Y>
+          <Z>0</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">2513762</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>12</X>
+          <Y>0.6</Y>
+          <Z>8</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="2">
+      <Properties>
+        <string name="Name">Studio</string>
+        <CoordinateFrame name="CFrame">
+          <X>0</X>
+          <Y>2</Y>
+          <Z>0</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">14856303</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>7</X>
+          <Y>3.5</Y>
+          <Z>4</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="3">
+      <Properties>
+        <string name="Name">Door</string>
+        <CoordinateFrame name="CFrame">
+          <X>0</X>
+          <Y>1.6</Y>
+          <Z>2.1</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">5649192</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>1.4</X>
+          <Y>2.8</Y>
+          <Z>0.3</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="4">
+      <Properties>
+        <string name="Name">West roof</string>
+        <CoordinateFrame name="CFrame">
+          <X>-2</X>
+          <Y>4.4</Y>
+          <Z>0</Z>
+          <R00>0.9427547</R00>
+          <R01>-0.3334871</R01>
+          <R02>0</R02>
+          <R10>0.3334871</R10>
+          <R11>0.9427547</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">12728363</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>4.6</X>
+          <Y>0.52</Y>
+          <Z>5</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="5">
+      <Properties>
+        <string name="Name">East roof</string>
+        <CoordinateFrame name="CFrame">
+          <X>2</X>
+          <Y>4.4</Y>
+          <Z>0</Z>
+          <R00>0.9427547</R00>
+          <R01>0.3334871</R01>
+          <R02>0</R02>
+          <R10>-0.3334871</R10>
+          <R11>0.9427547</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">12728363</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>4.6</X>
+          <Y>0.52</Y>
+          <Z>5</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="6">
+      <Properties>
+        <string name="Name">Flagpole</string>
+        <CoordinateFrame name="CFrame">
+          <X>4.85</X>
+          <Y>2</Y>
+          <Z>2</Z>
+          <R00>-0.00000004371139</R00>
+          <R01>-1</R01>
+          <R02>0</R02>
+          <R10>1</R10>
+          <R11>-0.00000004371139</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">5976876</Color3uint8>
+        <token name="shape">2</token>
+        <Vector3 name="size">
+          <X>4</X>
+          <Y>0.34</Y>
+          <Z>0.34</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="7">
+      <Properties>
+        <string name="Name">Beacon</string>
+        <CoordinateFrame name="CFrame">
+          <X>4.85</X>
+          <Y>4.45</Y>
+          <Z>2</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">16759601</Color3uint8>
+        <token name="shape">0</token>
+        <Vector3 name="size">
+          <X>1.33</X>
+          <Y>1.33</Y>
+          <Z>1.33</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="8">
+      <Properties>
+        <string name="Name">West glass</string>
+        <CoordinateFrame name="CFrame">
+          <X>-2</X>
+          <Y>2</Y>
+          <Z>2.1</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">4295624</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>1.4</X>
+          <Y>1.3</Y>
+          <Z>0.2</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="9">
+      <Properties>
+        <string name="Name">East glass</string>
+        <CoordinateFrame name="CFrame">
+          <X>2</X>
+          <Y>2</Y>
+          <Z>2.1</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">4295624</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>1.4</X>
+          <Y>1.3</Y>
+          <Z>0.2</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="10">
+      <Properties>
+        <string name="Name">Roof ramp</string>
+        <CoordinateFrame name="CFrame">
+          <X>-5</X>
+          <Y>0.8</Y>
+          <Z>1</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">12878912</Color3uint8>
+        <token name="shape">3</token>
+        <Vector3 name="size">
+          <X>1.3</X>
+          <Y>1</Y>
+          <Z>3</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="11">
+      <Properties>
+        <string name="Name">Corner</string>
+        <CoordinateFrame name="CFrame">
+          <X>-5</X>
+          <Y>1.3</Y>
+          <Z>-1.5</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">1740909</Color3uint8>
+        <token name="shape">4</token>
+        <Vector3 name="size">
+          <X>1.5</X>
+          <Y>2</Y>
+          <Z>1.5</Z>
+        </Vector3>
+        <float name="Transparency">0</float>
+      </Properties>
+    </Item>
+    <Item class="Part" referent="12">
+      <Properties>
+        <string name="Name">Hidden</string>
+        <CoordinateFrame name="CFrame">
+          <X>99</X>
+          <Y>0</Y>
+          <Z>0</Z>
+          <R00>1</R00>
+          <R01>-0</R01>
+          <R02>0</R02>
+          <R10>0</R10>
+          <R11>1</R11>
+          <R12>0</R12>
+          <R20>0</R20>
+          <R21>0</R21>
+          <R22>1</R22>
+        </CoordinateFrame>
+        <Color3uint8 name="Color3uint8">16711680</Color3uint8>
+        <token name="shape">1</token>
+        <Vector3 name="size">
+          <X>1</X>
+          <Y>1</Y>
+          <Z>1</Z>
+        </Vector3>
+        <float name="Transparency">1</float>
+      </Properties>
+    </Item>
+  </Item>
+</roblox>

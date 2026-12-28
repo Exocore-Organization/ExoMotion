@@ -49,19 +49,20 @@ impl Worker {
         let latest = Arc::new(AtomicU32::new(0));
         let request = latest.clone();
         let ui = ctx.clone();
+        let preview_3d = crate::spatial::Preview3d::current(ctx);
         std::thread::Builder::new()
             .name("exo-low-preview".into())
             .spawn(move || {
                 let _guard = guard;
-                let mut renderer = match crate::export::Renderer::for_playback(copy(), size, budget)
-                {
-                    Ok(r) => r,
-                    Err(e) => {
-                        let _ = done.send(Err(e));
-                        ui.request_repaint();
-                        return;
-                    }
-                };
+                let mut renderer =
+                    match crate::export::Renderer::for_playback(copy(), size, budget, preview_3d) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = done.send(Err(e));
+                            ui.request_repaint();
+                            return;
+                        }
+                    };
                 let mut target = image::RgbaImage::new(size[0], size[1]);
                 let mut last = None;
                 while rx.recv().is_ok() {

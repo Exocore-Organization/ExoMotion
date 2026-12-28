@@ -1097,6 +1097,7 @@ pub enum AddSubTab {
     #[default]
     Shape,
     Object,
+    Scene,
     Audio,
     Media,
     Template,
@@ -1129,6 +1130,7 @@ pub(crate) struct SelectionSweep {
 }
 
 pub struct EditorState {
+    pub(crate) studio: Option<Box<crate::spatial::Studio>>,
     pub(crate) preview_frames: crate::frame_cache::Frames,
     pub(crate) preview_images: crate::playback::images::Proxies,
     pub project: Project,
@@ -1423,6 +1425,7 @@ impl EditorState {
             transform_channel: Default::default(),
             curve_clipboard: None,
             transform_subtab: TransformSubTab::Position,
+            studio: None,
             orbit_open: false,
             depth_pad: false,
             transform_curve_open: false,

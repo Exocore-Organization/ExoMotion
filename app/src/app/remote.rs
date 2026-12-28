@@ -183,7 +183,7 @@ impl MotionApp {
             "search":self.search_text.chars().take(512).collect::<String>(),
             "sort":self.project_sort, "section":self.library_section, "theme":self.theme_mode,
             "settings_open":self.settings_open, "create_dialog":self.create_dialog,
-            "preview_mode":self.preview_mode,"preview_resolution":crate::playback::resolution(ctx),"low_quality_preview":self.low_quality_preview, "sidebar_open":self.sidebar_override
+            "preview_mode":self.preview_mode,"preview_3d_mode":self.preview_3d_mode,"preview_resolution":crate::playback::resolution(ctx),"low_quality_preview":self.low_quality_preview, "sidebar_open":self.sidebar_override
         });
         report["sync"] = json!(self.remote.sync);
         report["document"] = json!(self.remote.document);
@@ -429,6 +429,7 @@ impl MotionApp {
             if !s.null_preview {
                 s.null_solo = false;
             }
+            set!(self.preview_3d_mode, "preview_3d_mode");
             if v.get("preview_mode").is_some() {
                 set!(self.preview_mode, "preview_mode");
                 self.low_quality_preview = self.preview_mode == crate::playback::Quality::Quarter;
@@ -752,7 +753,7 @@ mod tests {
                 .clone();
             call(
                 "editor_view",
-                json!({"layer_id":layer,"tab":"effects","show_grid":true,"zoom_pct":145,"preview_mode":"Half","null_preview":true}),
+                json!({"layer_id":layer,"tab":"effects","show_grid":true,"zoom_pct":145,"preview_mode":"Half","preview_3d_mode":"Quarter","null_preview":true}),
             );
             let mut home = MotionApp::default();
             let mut app = MotionApp::default();
@@ -765,6 +766,7 @@ mod tests {
             home.search_text = "abc".repeat(25_000);
             let state = app.editor.as_mut().unwrap();
             assert_eq!(app.preview_mode, crate::playback::Quality::Half);
+            assert_eq!(app.preview_3d_mode, crate::playback::Quality::Quarter);
             assert!(state.null_preview);
             state.seek(1.5);
             assert_eq!(state.selected_layer.as_deref(), layer.as_str());

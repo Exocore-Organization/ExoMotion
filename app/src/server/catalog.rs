@@ -54,7 +54,7 @@ pub(super) fn extra() -> Vec<Value> {
             "layer_id":string,"layer_ids":ids,"tab":{"type":"string","enum":["layer_actions","color_fill","border_shadow","blending","edit_shape","speed","audio","presets","effects","camera","transform","drawing","browser","info","add"]},
             "add_tab":{"type":"string","enum":["shape","object","audio","media","template"]},
             "inspector_open":flag,"zoom_pct":{"type":"integer","minimum":10,"maximum":800},"show_grid":flag,"stage_tools":flag,
-            "camera_view":flag,"null_preview":flag,"null_solo":flag,"preview_mode":{"type":"string","enum":["Auto","Full","Half","Quarter"]},"playing":flag,"looping":flag,"effect_id":string,"effect_type":string,"category":string,"search":string,"favorites_only":flag
+            "camera_view":flag,"null_preview":flag,"null_solo":flag,"preview_mode":{"type":"string","enum":["Auto","Full","Half","Quarter"]},"preview_3d_mode":{"type":"string","enum":["Auto","Full","Half","Quarter"]},"playing":flag,"looping":flag,"effect_id":string,"effect_type":string,"category":string,"search":string,"favorites_only":flag
         })),
         tool("layer_list","Return the nested timeline in display order, with layer IDs and effects.",&[],json!({})),
         tool("layer_get","Read all saved properties and keyframes of one layer, including a group child.",&["layer_id"],layer.clone()),

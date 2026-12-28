@@ -220,7 +220,7 @@ impl Browser {
                 return;
             }
             Ok(Pick::Model(name, model)) => {
-                crate::spatial::insert(s, &name, model);
+                crate::spatial::open_import(s, name, model);
                 self.open(None);
                 return;
             }
@@ -236,6 +236,9 @@ impl Browser {
         match result {
             Ok(_) => self.open(None),
             Err(e) => {
+                if let Some(studio) = s.studio.as_mut() {
+                    studio.message = e.clone();
+                }
                 s.status = Some(e.clone());
                 self.error = Some(e);
             }

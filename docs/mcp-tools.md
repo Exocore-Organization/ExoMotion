@@ -14,6 +14,8 @@ For a title with a moving underline, start with [text](../mcp/skills/text.md) an
 
 Read `project_get` and `layer_list` before changing anything. Use the returned IDs. Check `media_list` for existing footage and audio before uploading. Use `project_duplicate` to work on a separate copy. Frame numbers start at zero and end frames are exclusive.
 
+Use `editor_view` with `{"preview_3d_mode":"Quarter"}` for a lighter 3D Studio and 3D Rotation preview. Allowed values are `Auto`, `Full`, `Half` and `Quarter`. This device preference is independent of `preview_mode` and export resolution.
+
 For a linked animation, use `layer_parent` to link artwork to a Null. Select it, then call `editor_view` with `{"null_preview":true,"null_solo":true}` to isolate its children in the editor. Set both flags to false to return. Set `preview_mode` to `Auto`, `Full`, `Half` or `Quarter` to change preview quality. Check the final composition separately with `project_preview`.
 
 For an export, call `project_export`, poll `export_status`, read the chunks in order with `export_download`, then release the temporary file with `export_discard`.

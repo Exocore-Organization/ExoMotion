@@ -10,4 +10,6 @@ Read the active project and current display mode first. On a connected editor ch
 {"name":"timeline_review","arguments":{}}
 ```
 
+For 3D scenes, `editor_view` also accepts `preview_3d_mode` with `Auto`, `Full`, `Half` or `Quarter`. Preserve this device preference unless the user requests a change.
+
 Preview resolution controls the editor. The max_size of an MCP still is independent. Keep project_settings width and height unchanged. Compare the same frame at a larger max_size for fine text. Confirm motion and audio through a temporary MP4. Restore the user's previous preview_mode after diagnostics.

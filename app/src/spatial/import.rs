@@ -1,5 +1,7 @@
 //! Import only geometry and base colors. Never follow external resource paths
 //! supplied by a model. Android companions must be in the picker selection.
+mod blend;
+mod roblox;
 use super::{Model, Point, MAX_TRIANGLES};
 use std::path::{Path, PathBuf};
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -29,17 +31,29 @@ fn companion(path: &Path, files: &[PathBuf], ext: &str) -> PathBuf {
         .unwrap_or(p)
 }
 pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
-    let mut main = files
-        .iter()
-        .filter(|p| !matches!(extension(p).as_str(), "bin" | "mtl"));
+    let is_roblox = |path: &Path| {
+        matches!(
+            extension(path).as_str(),
+            "rbxl" | "rbxlx" | "rbxm" | "rbxmx" | "rblx"
+        )
+    };
+    let roblox = files.iter().any(|p| is_roblox(p));
+    let mut main = files.iter().filter(|p| {
+        if roblox {
+            is_roblox(p)
+        } else {
+            !matches!(extension(p).as_str(), "bin" | "mtl")
+        }
+    });
     let path = main.next().ok_or("Select one 3D model")?;
     if main.next().is_some() {
-        return Err("Choose one model and its optional .bin or .mtl".into());
+        return Err("Select one primary 3D file with its optional companions".into());
     }
     let ext = extension(path);
     let bytes = read(path, MAX_BYTES)?;
-    let mut model = Model { faces: Vec::new() };
+    let mut model = Model::default();
     match ext.as_str() {
+        _ if roblox => model = roblox::load(&bytes, path, files)?,
         "fbx" | "obj" => {
             let mtl = companion(path, files, "mtl");
             let data = if ext == "obj" && mtl.exists() {
@@ -50,16 +64,20 @@ pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
             model.ufbx(&bytes, ext == "obj", &data)?;
         }
         "gltf" | "glb" => model.gltf(&bytes, Some(path), files)?,
-        #[cfg(not(target_os = "android"))]
-        "blend" => model.convert_blend(&bytes)?,
-        _ => {
-            return Err(
-                "Select OBJ, FBX, GLB or glTF. For .blend use desktop with Blender installed."
-                    .into(),
-            )
+        "blend" => {
+            #[cfg(target_os = "android")]
+            {
+                model = blend::load(&bytes)?;
+            }
+            #[cfg(not(target_os = "android"))]
+            if let Err(reason) = model.convert_blend(&bytes) {
+                model = blend::load(&bytes).map_err(|e| format!("{reason}. {e}"))?;
+            }
         }
+        _ => return Err("Select BLEND, OBJ, FBX, GLB, glTF or a Roblox place/model".into()),
     }
     model.normalize()?;
+    model.centers()?;
     Ok((
         path.file_stem()
             .unwrap_or_default()
@@ -78,7 +96,7 @@ fn color(c: [f32; 3]) -> [u8; 3] {
     c.map(|v| (v.clamp(0., 1.).powf(1. / 2.2) * 255.) as u8)
 }
 impl Model {
-    pub(super) fn normalize(&mut self) -> Result<(), String> {
+    pub(super) fn normalize(&mut self) -> Result<(Point, f32), String> {
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
         for (face, _) in &self.faces {
@@ -110,7 +128,7 @@ impl Model {
                 }
             }
         }
-        Ok(())
+        Ok((center, radius / 0.44))
     }
     pub(super) fn ufbx(&mut self, bytes: &[u8], obj: bool, mtl: &[u8]) -> Result<(), String> {
         use ufbx::CoordinateAxis::*;
@@ -146,6 +164,12 @@ impl Model {
             };
             if mesh.num_triangles > MAX_TRIANGLES - self.faces.len() {
                 return Err(TOO_BIG.into());
+            }
+            if mesh.num_triangles > 0 {
+                self.parts.push(super::Part::new(
+                    self.faces.len(),
+                    node.element.name.as_ref(),
+                ));
             }
             for (i, &face) in mesh.faces.iter().enumerate() {
                 if face.num_indices > 2048 {
@@ -268,6 +292,10 @@ impl Model {
             let Some(mesh) = node.mesh() else {
                 continue;
             };
+            self.parts.push(super::Part::new(
+                self.faces.len(),
+                node.name().or(mesh.name()).unwrap_or("Mesh"),
+            ));
             for prim in mesh.primitives() {
                 if prim.mode() != gltf::mesh::Mode::Triangles {
                     return Err("Triangulate the glTF first".into());

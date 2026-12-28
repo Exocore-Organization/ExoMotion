@@ -5,14 +5,72 @@ use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 mod import;
+mod lettering;
+mod quality;
+pub(crate) use quality::{quality_button, Preview3d};
+mod shot;
+mod studio;
 pub(crate) use import::load;
+pub(crate) use studio::{edit, menu, open_import, workspace, Studio};
 type Point = [f32; 3];
 const MAX_TRIANGLES: usize = 20_000;
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub(crate) struct Model {
     #[serde(deserialize_with = "read_faces")]
     faces: Vec<Face>,
+    #[serde(default)]
+    parts: Vec<Part>,
+    #[serde(default)]
+    light: Option<Point>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shot: Option<Arc<shot::Shot>>,
+    #[serde(skip)]
+    import_note: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+struct Part {
+    start: usize,
+    name: String,
+    pivot: Point,
+    offset: Point,
+    angles: Point,
+    scale: Point,
+    color: Option<[u8; 3]>,
+    hidden: bool,
+    #[serde(default)]
+    text: Option<(String, f32)>,
+}
+impl Part {
+    fn new(start: usize, name: &str) -> Self {
+        Self {
+            start,
+            name: name.chars().take(80).collect(),
+            pivot: [0.; 3],
+            offset: [0.; 3],
+            angles: [0.; 3],
+            scale: [1.; 3],
+            color: None,
+            hidden: false,
+            text: None,
+        }
+    }
+    fn center(&self) -> Point {
+        std::array::from_fn(|i| self.pivot[i] + self.offset[i])
+    }
+    fn point(&self, p: Point) -> Point {
+        let mut v: Point = std::array::from_fn(|i| (p[i] - self.pivot[i]) * self.scale[i]);
+        for (i, angle) in self.angles.iter().enumerate() {
+            if *angle == 0. {
+                continue;
+            }
+            let (a, b) = ((i + 1) % 3, (i + 2) % 3);
+            let (s, c) = angle.to_radians().sin_cos();
+            (v[a], v[b]) = (v[a] * c - v[b] * s, v[a] * s + v[b] * c);
+        }
+        let center = self.center();
+        std::array::from_fn(|i| center[i] + v[i])
+    }
 }
 
 type Face = ([Point; 3], [u8; 3]);
@@ -146,11 +204,11 @@ impl Projection {
         }
         c + Vec2::new(v.x * e - v.y * b, a * v.y - d * v.x) / det
     }
-    pub fn apply(self, c: Pos2, m: &mut egui::Mesh) {
+    pub fn apply(self, c: Pos2, m: &mut egui::Mesh, preview: Preview3d) {
         // Bound perspective interpolation error on image quads without
         // subdividing glyphs and complex vector paths.
         if m.vertices.len() == 4 && m.indices.len() == 6 {
-            for _ in 0..3 {
+            for _ in 0..preview.subdivisions() {
                 let old = std::mem::take(&mut m.indices);
                 for tri in old.as_chunks::<3>().0 {
                     let [a, b, d] = [tri[0], tri[1], tri[2]];
@@ -188,12 +246,29 @@ impl Projection {
 
 impl Model {
     fn render(&self, orbit: Point, n: usize) -> egui::ColorImage {
-        let proj = Projection::new(orbit, 1.);
-        let mut depth = vec![0f32; n * n];
+        self.raster(Projection::new(orbit, 1.), n, None)
+    }
+    fn raster(&self, proj: Projection, n: usize, mut ids: Option<&mut [u16]>) -> egui::ColorImage {
+        let mut depth = vec![f32::NEG_INFINITY; n * n];
         let mut image = egui::ColorImage::filled([n, n], Color32::TRANSPARENT);
         let pixels = image.pixels_mut();
-        for (face, rgb) in self.faces.iter().take(MAX_TRIANGLES) {
-            let rotated = face.map(|v| proj.rotate(v));
+        let mut index = 0;
+        let [lx, ly, intensity] = self.light.unwrap_or([-0.4, -0.6, 1.]);
+        let lz = (1. - lx * lx - ly * ly).max(0.).sqrt();
+        let lz = if self.light.is_none() { 0.69 } else { lz };
+        for (j, (face, rgb)) in self.faces.iter().take(MAX_TRIANGLES).enumerate() {
+            while self.parts.get(index + 1).is_some_and(|p| p.start <= j) {
+                index += 1;
+            }
+            let part = self.parts.get(index);
+            if part.is_some_and(|p| p.hidden) {
+                continue;
+            }
+            let rgb = part.and_then(|p| p.color).unwrap_or(*rgb);
+            let rotated = face.map(|v| proj.rotate(part.map_or(v, |p| p.point(v))));
+            if rotated.iter().any(|v| 1. - proj.lens * v[2] <= 0.1) {
+                continue;
+            }
             let [a, b, c] = rotated;
             let u: Point = std::array::from_fn(|i| b[i] - a[i]);
             let v: Point = std::array::from_fn(|i| c[i] - a[i]);
@@ -206,13 +281,19 @@ impl Model {
             if !len.is_finite() || len < 1e-10 {
                 continue;
             }
-            let light =
-                0.44 + 0.65 * ((-0.4 * normal[0] - 0.6 * normal[1] + 0.69 * normal[2]) / len).abs();
+            let light = 0.44
+                + intensity
+                    * 0.65
+                    * ((lx * normal[0] + ly * normal[1] + lz * normal[2]) / len).abs();
             let [r, g, b] = rgb.map(|c| (c as f32 * light) as u8);
             let color = Color32::from_rgb(r, g, b);
             let [[ax, ay, az], [bx, by, bz], [cx, cy, cz]] = rotated.map(|[x, y, z]| {
                 let q = 1. / (1. - proj.lens * z).max(0.1);
-                [(0.5 + x * q) * n as f32, (0.5 + y * q) * n as f32, q]
+                [
+                    (0.5 + x * q) * n as f32,
+                    (0.5 + y * q) * n as f32,
+                    if proj.lens == 0. { z } else { q },
+                ]
             });
             let det = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
             if !det.is_finite() || det.abs() < 1e-6 {
@@ -234,6 +315,9 @@ impl Model {
                         if z > depth[i] {
                             pixels[i] = color;
                             depth[i] = z;
+                            if let Some(map) = ids.as_deref_mut() {
+                                map[i] = index as u16;
+                            }
                         }
                     }
                 }
@@ -241,51 +325,61 @@ impl Model {
         }
         image
     }
-    pub fn paint(self: &Arc<Self>, p: &egui::Painter, l: &Layer, c: Pos2, size: Vec2) {
+    pub fn paint(self: &Arc<Self>, p: &egui::Painter, l: &Layer, c: Pos2, size: Vec2, time: f32) {
         // Retain one pose per model so two static layers don't invalidate
         // one another. Bound both the texture count and total texel cost.
-        type Cached = (std::sync::Weak<Model>, Point, usize, egui::TextureHandle);
+        type Cached = (
+            std::sync::Weak<Model>,
+            Point,
+            usize,
+            usize,
+            egui::TextureHandle,
+        );
+        let frame = self
+            .shot
+            .as_ref()
+            .map_or(0, |s| s.sample(time - l.start_sec));
         let ctx = p.ctx();
         let id = egui::Id::unique("mesh-preview");
-        let max_side = if let Some(budget) = crate::playback::Budget::for_context(ctx) {
-            let cap = match crate::playback::pressure(ctx) {
-                exomotion_health::Pressure::High => 128,
-                exomotion_health::Pressure::Elevated => 256,
-                _ => 768,
-            };
-            (budget.pixels.sqrt() as usize).clamp(32, cap)
+        let pixels = (size.max_elem() * ctx.pixels_per_point()).ceil() as usize;
+        let (n, max_side) = if let Some(budget) = crate::playback::Budget::for_context(ctx) {
+            Preview3d::current(ctx).layer_limits(pixels, budget)
         } else {
-            1024
+            let cap = if self.shot.is_some() { 1920 } else { 1024 };
+            (pixels.clamp(32, cap), cap)
         };
-        let n = ((size.max_elem() * ctx.pixels_per_point()).ceil() as usize).clamp(32, max_side);
         let weak = Arc::downgrade(self);
         type Cache = std::collections::VecDeque<Cached>;
         let old = ctx.data_mut(|d| {
             let cache = d.get_temp_mut_or_default::<Cache>(id);
-            cache.retain(|(m, _, _, _)| m.strong_count() != 0);
+            cache.retain(|(m, _, _, _, _)| m.strong_count() != 0);
             cache
                 .iter()
-                .position(|(m, _, _, _)| m.ptr_eq(&weak))
+                .position(|(m, _, _, _, _)| m.ptr_eq(&weak))
                 .and_then(|i| cache.remove(i))
         });
-        let handle =
-            if let Some((_, _, _, handle)) = old.filter(|(_, o, s, _)| *o == l.orbit && *s == n) {
-                handle
-            } else {
-                ctx.load_texture(
-                    "model",
-                    self.render(l.orbit, n),
-                    egui::TextureOptions::LINEAR,
-                )
-            };
+        let handle = if let Some((_, _, _, _, handle)) =
+            old.filter(|(_, o, s, f, _)| *o == l.orbit && *s == n && *f == frame)
+        {
+            handle
+        } else {
+            ctx.load_texture(
+                "model",
+                self.shot.as_ref().map_or_else(
+                    || self.render(l.orbit, n),
+                    |s| s.image(self, frame, n, l.orbit),
+                ),
+                egui::TextureOptions::LINEAR,
+            )
+        };
         ctx.data_mut(|d| {
             let cache = d.get_temp_mut_or_default::<Cache>(id);
-            cache.push_front((weak, l.orbit, n, handle.clone()));
+            cache.push_front((weak, l.orbit, n, frame, handle.clone()));
             let mut pixels = 0;
             let count = cache
                 .iter()
                 .take(4)
-                .take_while(|(_, _, side, _)| {
+                .take_while(|(_, _, side, _, _)| {
                     pixels += side * side;
                     pixels <= max_side * max_side * 2
                 })
@@ -374,7 +468,7 @@ mod tests {
     }
     #[test]
     fn depth_test_and_obj() {
-        let mut m = Model { faces: vec![] };
+        let mut m = Model::default();
         m.ufbx(b"v -1 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", true, &[])
             .unwrap();
         m.normalize().unwrap();

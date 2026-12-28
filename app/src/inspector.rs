@@ -225,6 +225,7 @@ pub(crate) fn panel_title(state: &EditorState) -> &str {
         return match state.add_tab {
             AddSubTab::Shape => "Shape",
             AddSubTab::Object => "Object",
+            AddSubTab::Scene => "3D",
             AddSubTab::Media => "Media",
             AddSubTab::Template => "Template",
             AddSubTab::Audio => "Audio",
@@ -488,6 +489,15 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
         });
     });
     if state.selected().is_some_and(|l| l.model.is_some()) {
+        if ui
+            .add_sized(
+                [ui.available_width(), 38.],
+                egui::Button::new("Edit 3D scene"),
+            )
+            .clicked()
+        {
+            crate::spatial::edit(state);
+        }
         ui.columns(2, |cols| {
             if action_category_button(&mut cols[0], Icon::Transform, "Move & Transform").clicked() {
                 state.tab = InspectorTab::Transform;
@@ -5537,6 +5547,7 @@ fn add_layer(ui: &mut egui::Ui, state: &mut EditorState) {
             let (area, _) = ui.allocate_exact_size(Vec2::new(width, 11. * h), Sense::hover());
             compact::shapes(ui, state, area, false);
         }
+        AddSubTab::Scene => crate::spatial::menu(ui, state),
         AddSubTab::Object => {
             if ui
                 .add_sized(
@@ -5551,7 +5562,7 @@ fn add_layer(ui: &mut egui::Ui, state: &mut EditorState) {
             {
                 state.media_browser.pick_model(ui.ctx());
             }
-            ui.small("OBJ · FBX · GLB · glTF · BLEND via Blender");
+            ui.small("OBJ · FBX · GLB · glTF · BLEND · Roblox");
             let columns = 3;
             let card_width = (ui.available_width() - 8. * (columns - 1) as f32) / columns as f32;
             egui::Grid::new("native-objects")
@@ -5872,6 +5883,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     let project_width = state.project.width.max(1) as f32;
     let project_height = state.project.height.max(1) as f32;
     let mut tab = state.transform_subtab;
+    let mut open_studio = false;
     let mut orbit_open = state.orbit_open && tab == TransformSubTab::Rotation;
     let mut go_back = false;
     let distance = state.camera_distance;
@@ -5990,15 +6002,36 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                 && !layer.is_group
                             {
                                 let label = if orbit_open { "2D dial" } else { "3D Rotation" };
-                                if main
-                                    .add_sized(
-                                        [main.available_width(), 27.],
-                                        egui::Button::new(label),
-                                    )
-                                    .clicked()
-                                {
-                                    orbit_open = !orbit_open;
-                                }
+                                main.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.;
+                                    let model = layer.model.is_some();
+                                    let width = if orbit_open {
+                                        60.
+                                    } else if model {
+                                        ui.available_width() * 0.35
+                                    } else {
+                                        ui.available_width()
+                                    };
+                                    if ui
+                                        .add_sized([width, 28.], egui::Button::new(label))
+                                        .clicked()
+                                    {
+                                        orbit_open = !orbit_open;
+                                    }
+                                    if orbit_open {
+                                        crate::spatial::quality_button(ui);
+                                    }
+                                    if model
+                                        && ui
+                                            .add_sized(
+                                                [ui.available_width().max(96.), 28.],
+                                                egui::Button::new("Edit 3D scene"),
+                                            )
+                                            .clicked()
+                                    {
+                                        open_studio = true;
+                                    }
+                                });
                                 if orbit_open {
                                     changed |= crate::spatial::controls(main, layer);
                                     return;
@@ -6376,6 +6409,10 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
         };
     }
     state.transform_subtab = tab;
+    if open_studio {
+        crate::spatial::edit(state);
+        return;
+    }
     state.orbit_open = orbit_open && tab == TransformSubTab::Rotation;
     if go_back {
         crate::mobile::back(state);

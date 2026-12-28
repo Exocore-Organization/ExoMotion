@@ -2781,6 +2781,7 @@ pub(crate) struct MotionApp {
     project_sort: ProjectSort,
     settings_open: bool,
     preview_mode: crate::playback::Quality,
+    preview_3d_mode: crate::playback::Quality,
     low_quality_preview: bool,
     show_performance: bool,
     ram_limit_mib: Option<u32>,
@@ -2824,6 +2825,7 @@ impl Default for MotionApp {
             project_sort: ProjectSort::Date,
             settings_open: false,
             preview_mode: Default::default(),
+            preview_3d_mode: Default::default(),
             low_quality_preview: false,
             show_performance: false,
             ram_limit_mib: None,
@@ -3155,6 +3157,16 @@ impl MotionApp {
             return;
         };
         crate::media::poll(ctx, state);
+        crate::spatial::Preview3d::begin(
+            ctx,
+            &mut self.preview_3d_mode,
+            self.playback_meter.constrained(),
+        );
+        if state.studio.is_some() {
+            state.playing = false;
+            crate::spatial::workspace(root_ui, state);
+            return;
+        }
         crate::fonts::poll(ctx, state);
         crate::inspector::effect_browser::Trial::show(ctx, state);
         let editor_width = root_ui.available_width();
@@ -3447,6 +3459,7 @@ impl MotionApp {
                                     (AddSubTab::Media, Icon::Media, "Media"),
                                     (AddSubTab::Audio, Icon::Music, "Audio"),
                                     (AddSubTab::Object, Icon::Null, "Object"),
+                                    (AddSubTab::Scene, Icon::Polygon, "3D"),
                                     (AddSubTab::Template, Icon::Template, "Template"),
                                 ] {
                                     if widgets::tab_button(ui, icon, label, state.add_tab == tab)
@@ -7225,6 +7238,158 @@ mod editor_checks {
         assert_eq!(s.layers[0].position, [0.3, 0.25]);
         s.add_layer(LayerKind::Null, "Null", "Null", Color32::WHITE);
         assert_eq!(s.transform_channel, Channel::All);
+    }
+
+    #[test]
+    #[ignore = "Use EXO_MODELS and EXO_DEMO_OUTPUT to render 3D scene screenshots"]
+    fn studio_draft_screenshots() {
+        let root = std::path::PathBuf::from(std::env::var_os("EXO_MODELS").unwrap());
+        let out = std::path::PathBuf::from(std::env::var_os("EXO_DEMO_OUTPUT").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        let (name, model) =
+            crate::spatial::load(&[root.join("Matched-ExoBot/ExoBot.blend")]).unwrap();
+        for (width, height) in [(360, 740), (1280, 800)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            crate::spatial::open_import(app.editor.as_mut().unwrap(), name.clone(), model.clone());
+            let size = Vec2::new(width as f32, height as f32);
+            let frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| app.editor_ui(ui, &ctx, 0.016),
+            );
+            let mut textures = std::collections::HashMap::new();
+            for (&id, deltas) in &frame.textures_delta.set {
+                let egui::ImageData::Color(image) = &deltas[0].image;
+                textures.insert(id, image.clone());
+            }
+            let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+            let mut pixels = image::RgbaImage::new(width, height);
+            exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures).unwrap();
+            frame.drop_without_applying_deltas();
+            pixels
+                .save(out.join(format!("studio-{width}.png")))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn preview_quality_3d_studio_and_rotation_share_preference() {
+        use crate::playback::Quality;
+        for size in [Vec2::new(360., 740.), Vec2::new(1280., 820.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            app.preview_mode = Quality::Half;
+            let state = app.editor.as_mut().unwrap();
+            let n = state.undo_stack.len();
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/roblox/Lookout.rbxl");
+            let (name, model) = crate::spatial::load(&[file]).unwrap();
+            crate::spatial::open_import(state, name, model);
+            render_size(&ctx, &mut app, size, vec![]);
+            let tap = |app: &mut MotionApp, label: &str| {
+                let p = phone_label(&ctx, app, size, label);
+                assert!(p.x < size.x && p.y < size.y, "{label} {p:?}");
+                phone_gesture(&ctx, app, size, p, p);
+                render_size(&ctx, app, size, vec![]);
+            };
+            tap(&mut app, "3D · Auto");
+            tap(&mut app, "¼ · 25%");
+            assert_eq!(app.preview_3d_mode, Quality::Quarter);
+            tap(&mut app, "Cancel");
+            let state = app.editor.as_mut().unwrap();
+            state.tab = InspectorTab::Transform;
+            state.inspector_open = true;
+            state.transform_subtab = crate::state::TransformSubTab::Rotation;
+            state.orbit_open = true;
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            tap(&mut app, "3D · ¼");
+            tap(&mut app, "Full · 100%");
+            assert_eq!(app.preview_3d_mode, Quality::Full);
+            assert_eq!(app.preview_mode, Quality::Half);
+            assert_eq!(app.editor.as_ref().unwrap().undo_stack.len(), n);
+        }
+    }
+
+    #[test]
+    fn studio_draft_roblox_on_phone_and_desktop() {
+        for size in [Vec2::new(360., 740.), Vec2::new(1280., 820.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            let state = app.editor.as_mut().unwrap();
+            let n = state.layers.len();
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/roblox/Lookout.rbxl");
+            let (name, model) = crate::spatial::load(&[file]).unwrap();
+            crate::spatial::open_import(state, name, model);
+            render_size(&ctx, &mut app, size, vec![]);
+            let tap = |app: &mut MotionApp, label: &str| {
+                let p = phone_label(&ctx, app, size, label);
+                assert!(p.x < size.x && p.y < size.y, "{label} {p:?}");
+                phone_gesture(&ctx, app, size, p, p);
+                render_size(&ctx, app, size, vec![]);
+            };
+            tap(&mut app, "Done");
+            let state = app.editor.as_mut().unwrap();
+            assert_eq!(state.layers.len(), n + 1);
+            assert_eq!(state.selected().unwrap().name, "Lookout 1");
+            crate::spatial::edit(state);
+            render_size(&ctx, &mut app, size, vec![]);
+            tap(&mut app, "Hide");
+            tap(&mut app, "Done");
+            let state = app.editor.as_mut().unwrap();
+            assert!(state.studio.is_none());
+            state.undo();
+            assert_eq!(state.layers.len(), n + 1);
+            state.undo();
+            assert_eq!(state.layers.len(), n);
+        }
+    }
+
+    #[test]
+    fn studio_draft_on_phone_and_desktop() {
+        for size in [Vec2::new(360., 740.), Vec2::new(1280., 820.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            let state = app.editor.as_mut().unwrap();
+            let n = state.layers.len();
+            state.tab = crate::state::InspectorTab::Add;
+            state.inspector_open = true;
+            app.inspector_open = true;
+            let tap = |app: &mut MotionApp, label: &str| {
+                let p = phone_label(&ctx, app, size, label);
+                assert!(p.x < size.x && p.y < size.y, "{label} {p:?}");
+                phone_gesture(&ctx, app, size, p, p);
+                render_size(&ctx, app, size, vec![]);
+            };
+            render_size(&ctx, &mut app, size, vec![]);
+            tap(&mut app, "3D");
+            tap(&mut app, "3D Text");
+            assert!(app.editor.as_ref().unwrap().studio.is_some());
+            tap(&mut app, "Cancel");
+            assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
+            tap(&mut app, "3D Scene");
+            tap(&mut app, "Rotate");
+            tap(&mut app, "Done");
+            let state = app.editor.as_ref().unwrap();
+            assert_eq!(state.layers.len(), n + 1);
+            assert!(state.selected().unwrap().model.is_some());
+            tap(&mut app, "Edit 3D scene");
+            tap(&mut app, "Hide");
+            tap(&mut app, "Cancel");
+            let state = app.editor.as_mut().unwrap();
+            assert!(state.studio.is_none());
+            state.undo();
+            assert_eq!(state.layers.len(), n);
+        }
     }
 
     #[test]

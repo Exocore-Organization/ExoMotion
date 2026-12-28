@@ -653,6 +653,13 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         }
     }
     let mut tools = Rect::from_min_max(top.left_bottom() + Vec2::Y * 5., a.max);
+    if model {
+        let r = row(tools, 2, 0).shrink(2.);
+        if ui.put(r, egui::Button::new("Edit 3D scene")).clicked() {
+            crate::spatial::edit(s);
+        }
+        tools = row(tools, 2, 1);
+    }
     let mut line = |rect: Rect, items: &[(Icon, &str, InspectorTab)]| {
         for (i, &(icon, label, tab)) in items.iter().enumerate() {
             let r = cell(rect, items.len(), i).shrink(2.);
@@ -1341,12 +1348,13 @@ fn add(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         (AddSubTab::Media, Icon::Media, "Media"),
         (AddSubTab::Audio, Icon::Music, "Audio"),
         (AddSubTab::Object, Icon::Null, "Object"),
+        (AddSubTab::Scene, Icon::Polygon, "3D"),
         (AddSubTab::Template, Icon::Template, "Template"),
     ]
     .into_iter()
     .enumerate()
     {
-        if tile(ui, cell(top, 5, i), icon, label, s.add_tab == tab) {
+        if tile(ui, cell(top, 6, i), icon, label, s.add_tab == tab) {
             s.add_tab = tab;
         }
     }

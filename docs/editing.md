@@ -59,17 +59,46 @@ whole word's movement. Tap **Null ▶** to check the result without guides.
 
 ## Import a 3D model
 
-Choose **Add → Object → 3D model** on a phone or **Add → Media → Import 3D model** in either layout. Select one model. The editor opens its rotation controls after import.
+Open a project and choose **+ Add → 3D**. On a phone, the plus button is at the bottom of the timeline. On desktop, the 3D tab is in the right rail.
+
+1. Choose **Import model** and select one file. The picker also accepts the companion files listed below. Choose **3D Scene** for a starter cube or **3D Text** for raised letters.
+2. Drag the background to orbit. Pinch or use **− / +** to zoom. Pan with two fingers or the middle mouse button. Tap **Perspective** to inspect the front, back, sides, top or bottom. **Grid** and **X-ray** are workspace guides.
+3. Tap a visible part or pick it in **Objects**. On a wide screen, **Scene collection** lists the parts and their visibility. Choose **Move**, **Rotate** or **Scale** and drag a colored axis handle. Tap a number for a precise value. **Color** changes just that part. **Light** controls the whole scene. Use **Show** in the object list to recover a hidden part.
+4. Use **+ Add** to bring in another model, cube or title. For a title, choose **Text**, enter up to 32 characters and adjust **Depth**. Each new object starts at the scene origin. Move it to separate overlapping objects. Tap **Fit scene** to resize and reposition the visible parts together inside the square frame.
+5. Choose **Use view** to transfer the current angle to the timeline. Zoom, pan, orthographic inspection and guides stay in the workspace. **Reset** returns to the last chosen angle. Tap **Done** to keep the scene as one editable layer or **Cancel** to discard the draft.
+6. Select the layer and choose **Edit 3D scene** to change its parts. For animation, open **Move & Transform → Rotation** and keyframe the whole layer. For independent animation, import objects as separate timeline layers.
+
+**3D preview quality** is saved on this device. Tap **3D · Auto** in the scene header or open **Move & Transform → Rotation → 3D Rotation**. Both controls share one setting. Global Preview Quality still controls the overall composition.
+
+- **Auto** reduces scene detail during interaction and on constrained devices.
+- **Full**, **½** and **¼** set the size of the 3D preview buffer relative to its full target. For example, a 720 × 720 scene uses 360 × 360 at ½ or 180 × 180 at ¼. Try ¼ when orbiting a complex model on a phone.
+- The full scene target is capped at 720 pixels per side in Studio and 768 for timeline models. Memory pressure can lower these limits. For flat image layers in perspective, lower settings reduce mesh subdivisions. Text and vector paths keep their existing detail.
+- Switching modes leaves the project, undo history and export settings unchanged.
 
 | File | What to select |
 | --- | --- |
-| GLB | A self-contained file with a triangle mesh and regular, non-sparse vertex data |
-| glTF | The JSON file and its local .bin file together on Android |
+| GLB | A self-contained triangle mesh with non-sparse vertices |
+| glTF | Select the JSON and local .bin together on Android |
 | OBJ | The model and an optional .mtl with the same base name |
 | FBX | A file containing mesh geometry |
-| BLEND | On desktop, install Blender 4.3 or later on PATH. Open only files you trust. For Android, first export a GLB or transfer a project saved after desktop import. |
+| BLEND | A trusted Blender file containing static meshes. See the limits below. |
+| RBXL or RBXLX | A Roblox place. The importer uses visible parts in Workspace. |
+| RBXM or RBXMX | A saved Roblox model, optionally accompanied by local OBJ or GLB meshes. |
 
-Keep source files within 16 MiB and scenes within 20,000 triangles. ExoMotion stores the normalized mesh and base colors in the project. Each imported scene becomes one layer. Animate the layer using transform keys. Texture maps, rig controls and source animation clips are not imported. Separate model layers follow timeline stacking order. Depth testing happens inside each model.
+Desktop uses Blender 4.3+ on PATH when available. Android and desktops without Blender use the native static mesh reader. It reads a subset of little-endian Blender layouts including 32-bit and 64-bit files, gzip and Zstandard compression. Save a copy with modifiers applied, parents cleared while preserving transforms, XYZ rotation and triangulated faces. For unsupported layouts, export a GLB from Blender.
+
+Source files can be up to 16 MiB. The native Blender reader allows 32 MiB unpacked. A scene holds up to 256 objects and 20,000 triangles. ExoMotion stores normalized geometry and base colors in the project. Depth testing works within a scene. Separate model layers follow timeline order. Imported textures, material node graphs, rigs, source cameras and animation clips are outside this workflow.
+
+### Import a Roblox scene
+
+1. Save a [local place file](https://create.roblox.com/docs/projects/place-files) in Roblox Studio or save a selection as a model. To try it without Studio, use [Lookout.rbxl](../app/tests/fixtures/roblox/Lookout.rbxl).
+2. In ExoMotion, choose **+ Add → 3D → Import model**. Select one place or model. The picker accepts a file named `.rblx` as an alias when it contains valid Roblox binary or XML data.
+3. For a MeshPart called `Roof`, select your own `Roof.obj` or self-contained `Roof.glb` in the same selection. Match the name exactly. ExoMotion fits the mesh to the part size and applies the part color and world transform. Duplicate names share the same geometry. Reimport from the original file with companions if the scene reports missing meshes.
+4. Inspect the parts in **Objects**, adjust their transforms or colors, then choose **Done**. Use **Edit 3D scene** to revise them later. Keyframe **Move & Transform → Rotation** to animate the assembled model.
+
+The importer reads static blocks, balls, cylinders, wedges, corner wedges and corresponding basic mesh modifiers. Seats and trusses use block geometry. Fully transparent parts are omitted. Translucent parts are opaque. World transforms are already applied to nested parts. Above 256 visible parts, ExoMotion batches parts by nearest Model, so a batch is selected and edited together.
+
+Keep the scene and companions within 16 MiB combined. The importer limits binary data to 32 MiB unpacked, XML to 200,000 nodes, and the scene to 16,384 instances, 256 editable objects and 20,000 triangles. For large maps, save a smaller selection. Scripts never run and no Roblox asset URLs are fetched. Terrain, textures, rig joints, character clips and Roblox camera tracks are excluded. For unions or external mesh assets, provide matching local geometry.
 
 ## Resize and place marks
 

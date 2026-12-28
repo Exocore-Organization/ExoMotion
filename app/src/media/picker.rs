@@ -61,10 +61,17 @@ impl Picker {
                 let paths: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
                 #[cfg(not(target_os = "android"))]
                 let paths = rfd::FileDialog::new()
-                    .set_title("3D model and optional .bin or .mtl")
+                    .set_title("Choose a 3D model or Roblox scene and its local files")
                     .add_filter(
                         "3D model",
-                        &["obj", "fbx", "glb", "gltf", "blend", "bin", "mtl"],
+                        &[
+                            "obj", "fbx", "glb", "gltf", "blend", "bin", "mtl", "rbxl", "rbxlx",
+                            "rbxm", "rbxmx", "rblx",
+                        ],
+                    )
+                    .add_filter(
+                        "Roblox places and models",
+                        &["rbxl", "rbxlx", "rbxm", "rbxmx", "rblx"],
                     )
                     .pick_files()
                     .unwrap_or_default();

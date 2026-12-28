@@ -22,6 +22,7 @@ struct View {
     fps: f32,
     atlas: [usize; 2],
     resolution: Option<[u32; 2]>,
+    preview_3d: crate::spatial::Preview3d,
     low_video: bool,
 }
 
@@ -250,6 +251,7 @@ pub(crate) fn render(
                     .unwrap_or_default()
             }),
             resolution: crate::playback::resolution(ctx),
+            preview_3d: crate::spatial::Preview3d::current(ctx),
             dimensions: [s.project.width, s.project.height],
             fps,
             atlas,
@@ -602,6 +604,18 @@ mod tests {
         assert!(s.preview_frames.frames.is_empty());
         assert_eq!(s.preview_frames.bytes, 0);
     }
+    #[test]
+    fn changing_3d_quality_invalidates_cached_frames() {
+        let ctx = Context::default();
+        let mut s = fixture();
+        paint(&ctx, &mut s, 0).drop_without_applying_deltas();
+        assert!(s.preview_frames.frames.contains_key(&0));
+        let mut mode = crate::playback::Quality::Quarter;
+        crate::spatial::Preview3d::begin(&ctx, &mut mode, false);
+        paint(&ctx, &mut s, 5).drop_without_applying_deltas();
+        assert!(!s.preview_frames.frames.contains_key(&0));
+    }
+
     #[test]
     fn cache_skips_missing_media_and_invalidates_changed_view() {
         let ctx = Context::default();

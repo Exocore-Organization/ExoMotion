@@ -255,8 +255,10 @@ impl Renderer {
         state: EditorState,
         [w, h]: [u32; 2],
         budget: crate::playback::Budget,
+        preview_3d: crate::spatial::Preview3d,
     ) -> Result<Self, String> {
         let ctx = egui::Context::default();
+        preview_3d.install(&ctx);
         theme::install_fonts(&ctx);
         crate::fonts::install(&ctx, &state.project)?;
         let r = Self::initialized(ctx, state, (w, h));

@@ -146,4 +146,6 @@ ZIP saves directly. On Android grant folder access to **DCIM/ExoMotion** when pr
 
 ## Working with 3D
 
-Open [the model and title guide](editing.md#animate-3d-type) for perspective controls, file selection, keyframing and supported model formats. To change the preview memory budget, open Settings and tap **Custom limit** to enter MiB or drag the value. Select **Auto** to restore device-based budgeting. This soft threshold controls cache pressure. It cannot reserve RAM or change the hardware clock speed.
+Choose [Add → 3D](editing.md#import-a-3d-model) to import a model, edit a scene or extrude text. Import [Roblox places and models](editing.md#import-a-roblox-scene) as static, editable geometry. Use [Move & Transform](editing.md#animate-3d-type) to animate its rotation.
+
+To change the preview memory budget, open Settings and tap **Custom limit** to enter MiB or drag the value. Select **Auto** to restore device-based budgeting. This soft threshold controls cache pressure. It cannot reserve RAM or change the hardware clock speed.

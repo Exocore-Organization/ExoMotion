@@ -393,6 +393,10 @@ fn draw_art(
     let fps = rig.fps;
     let size = stage.size() * Vec2::from(layer.scale).abs();
     let center = layer_bounds(stage, layer).center();
+    if let Some(model) = &layer.model {
+        model.paint(painter, layer, center, size);
+        return;
+    }
     let elapsed = time - layer.start_sec;
     let [r, g, b, a] = layer.color;
     let color = Color32::from_rgba_unmultiplied(
@@ -703,7 +707,12 @@ fn draw_siblings(
                     stage.size() * (rig.width / stage.width().max(1.)),
                 );
                 let layer = animated.as_ref().unwrap_or(layer);
-                if layer.skew_x == 0.0 && layer.skew_y == 0.0 && !rig.active(&layer.id) {
+                let projection = crate::spatial::Projection::plane(layer, stage);
+                if projection.is_none()
+                    && layer.skew_x == 0.0
+                    && layer.skew_y == 0.0
+                    && !rig.active(&layer.id)
+                {
                     draw_art(
                         painter,
                         stage,
@@ -736,6 +745,9 @@ fn draw_siblings(
                             )
                         },
                         |mut mesh| {
+                            if let Some(projection) = projection {
+                                projection.apply(center, &mut mesh);
+                            }
                             for vertex in &mut mesh.vertices {
                                 vertex.pos =
                                     rig.map(layer, stage, skew_point(layer, center, vertex.pos));
@@ -924,13 +936,8 @@ fn mask_regions(
             let paths = v.outlines(stage.size() * Vec2::from(layer.scale).abs());
             let mut regions = vec![];
             crate::shapes::strips(paths.iter().map(Vec::as_slice), |quad| {
-                let poly = quad.map(|pt| {
-                    rig.map(
-                        layer,
-                        stage,
-                        skew_point(layer, center, world_point(center, pt, layer.rotation)),
-                    )
-                });
+                let poly =
+                    quad.map(|pt| rig.map(layer, stage, artwork_point(layer, stage, center, pt)));
                 regions.push(poly.to_vec());
             });
             return regions;
@@ -1056,6 +1063,12 @@ fn clip_mesh(
     out
 }
 
+fn artwork_point(layer: &Layer, stage: Rect, center: Pos2, point: Pos2) -> Pos2 {
+    let p = world_point(center, point, layer.rotation);
+    let projected =
+        crate::spatial::Projection::plane(layer, stage).map_or(p, |proj| proj.map(center, p));
+    skew_point(layer, center, projected)
+}
 fn layer_polygon(stage: Rect, layer: &Layer) -> Vec<Pos2> {
     let center = Pos2::new(
         stage.left() + layer.position[0] * stage.width(),
@@ -1067,7 +1080,7 @@ fn layer_polygon(stage: Rect, layer: &Layer) -> Vec<Pos2> {
     );
     shape_local_points(size, &layer.shape)
         .into_iter()
-        .map(|point| skew_point(layer, center, world_point(center, point, layer.rotation)))
+        .map(|point| artwork_point(layer, stage, center, point))
         .collect()
 }
 
@@ -1277,6 +1290,8 @@ pub(crate) fn unbounded_uv(stage: Rect, layer: &Layer, point: Pos2) -> [f32; 2] 
     } else {
         delta
     };
+    let delta = crate::spatial::Projection::plane(layer, stage)
+        .map_or(delta, |proj| proj.unmap(center, center + delta) - center);
     let (sin, cos) = layer.rotation.to_radians().sin_cos();
     let local = Vec2::new(delta.x * cos + delta.y * sin, delta.y * cos - delta.x * sin);
     [
@@ -1513,8 +1528,9 @@ fn layer_contains_point(
                 LayerKind::Null => false,
                 LayerKind::Group => false,
             };
+        let local_point = rig.unmap(&layer.id, stage, point);
         if let Some(v) = &layer.vector {
-            let uv = unbounded_uv(stage, layer, rig.unmap(&layer.id, stage, point));
+            let uv = unbounded_uv(stage, layer, local_point);
             let local = (Vec2::from(uv) - Vec2::splat(0.5)).to_pos2();
             return has_visible_content
                 && v.outlines(Vec2::splat(1.))
@@ -1524,11 +1540,7 @@ fn layer_contains_point(
                     % 2
                     == 1;
         }
-        return has_visible_content
-            && point_in_polygon(
-                rig.unmap(&layer.id, stage, point),
-                &layer_polygon(stage, layer),
-            );
+        return has_visible_content && point_in_polygon(local_point, &layer_polygon(stage, layer));
     }
     match layer.group_mode {
         crate::state::GroupMode::Normal => layer
@@ -1805,7 +1817,7 @@ fn update_viewport_drag(
                 let (sin, cos) = drag.rotation_start.to_radians().sin_cos();
                 let dx = delta.x * cos + delta.y * sin;
                 let dy = delta.y * cos - delta.x * sin;
-                if y_direction == 0 {
+                if y_direction == 0 && x_direction == 1 && layer.kind == LayerKind::Text {
                     // Text box width changes independently of the type size. Keep the left edge fixed.
                     let width = stage.width().max(1.);
                     layer.scale[0] = (drag.scale_start[0] + dx / width).clamp(0.02, 4.);
@@ -1813,6 +1825,28 @@ fn update_viewport_drag(
                     layer.position = [
                         drag.position_start[0] + cos * offset / width,
                         drag.position_start[1] + sin * offset / stage.height().max(1.),
+                    ];
+                } else if x_direction == 0 || y_direction == 0 {
+                    // An edge changes just its local axis. Anchor the opposite edge.
+                    let mut offset = Vec2::ZERO;
+                    for (i, d, pixels, span) in [
+                        (0, x_direction, dx, stage.width()),
+                        (1, y_direction, dy, stage.height()),
+                    ] {
+                        if d == 0 {
+                            continue;
+                        }
+                        let sign = f32::from(d);
+                        let old = drag.scale_start[i];
+                        let new = (old + pixels * sign / span.max(1.)).clamp(0.01, 4.);
+                        layer.scale[i] = new;
+                        offset[i] = sign * (new - old) * span * 0.5;
+                    }
+                    layer.position = [
+                        drag.position_start[0]
+                            + (cos * offset.x - sin * offset.y) / stage.width().max(1.),
+                        drag.position_start[1]
+                            + (sin * offset.x + cos * offset.y) / stage.height().max(1.),
                     ];
                 } else if layer.aspect_lock && !shift {
                     let center = stage.min
@@ -1902,11 +1936,13 @@ fn draw_selection_controls(
         layer.scale[0].abs() * stage.width(),
         layer.scale[1].abs() * stage.height(),
     );
+    let projection = crate::spatial::Projection::plane(layer, stage);
     let local = |x: f32, y: f32| {
+        let p = world_point(center, Pos2::new(x * size.x, y * size.y), layer.rotation);
         skew_point(
             layer,
             center,
-            world_point(center, Pos2::new(x * size.x, y * size.y), layer.rotation),
+            projection.map_or(p, |proj| proj.map(center, p)),
         )
     };
     let corners = [
@@ -2027,45 +2063,48 @@ fn draw_selection_controls(
             Stroke::new(1.0, palette.mint),
         );
     }
-    if (crate::mobile::stacked(ui.ctx().content_rect().size())
-        && state.tab != crate::state::InspectorTab::Transform)
-        || matches!(
-            state.tab,
-            crate::state::InspectorTab::Effects | crate::state::InspectorTab::Camera
-        )
+    if state.tab == crate::state::InspectorTab::Camera
+        || (drawing && state.tab == crate::state::InspectorTab::Drawing)
     {
-        if !drawing
-            && !matches!(
-                state.tab,
-                crate::state::InspectorTab::Camera | crate::state::InspectorTab::Blending
-            )
-        {
-            painter.add(Shape::closed_line(
-                corners.to_vec(),
-                Stroke::new(1., Color32::WHITE),
-            ));
-        }
         return;
     }
     painter.add(Shape::closed_line(
         corners.to_vec(),
-        Stroke::new(1.5, palette.mint),
+        Stroke::new(1., Color32::WHITE),
     ));
+    let hit = (0.46
+        * corners[0]
+            .distance(corners[1])
+            .min(corners[0].distance(corners[3])))
+    .clamp(9., 24.);
     let handles = [
         (corners[0], -1, -1, "nw"),
         (corners[1], 1, -1, "ne"),
         (corners[2], 1, 1, "se"),
         (corners[3], -1, 1, "sw"),
+        (top, 0, -1, "n"),
+        (corners[1].lerp(corners[2], 0.5), 1, 0, "e"),
+        (corners[2].lerp(corners[3], 0.5), 0, 1, "s"),
+        (corners[3].lerp(corners[0], 0.5), -1, 0, "w"),
     ];
     for (position, x_direction, y_direction, salt) in handles {
-        let rect = Rect::from_center_size(position, Vec2::splat(13.0));
+        let rect = Rect::from_center_size(position, Vec2::splat(hit));
         let response = ui.interact(
             rect,
             ui.make_persistent_id(("viewport-resize", &id, salt)),
             Sense::click_and_drag(),
         );
-        painter.circle_filled(position, 5.0, palette.panel);
-        painter.circle_stroke(position, 5.0, Stroke::new(1.8, palette.mint));
+        let r = (hit * 0.33).min(4.8);
+        painter.circle_filled(
+            position,
+            r,
+            if response.dragged() {
+                palette.mint
+            } else {
+                Color32::WHITE
+            },
+        );
+        painter.circle_stroke(position, r, Stroke::new(1., Color32::from_gray(35)));
         if response.drag_started() {
             if let Some(pointer) = ui
                 .input(|i| i.pointer.press_origin())
@@ -3832,6 +3871,53 @@ mod tests {
         s.layers[0].visible = true;
         s.playhead_sec = s.layers[0].end_sec;
         assert_eq!(projected(&s), point);
+    }
+
+    #[test]
+    fn edge_handles_keep_opposite_edge_and_timing_for_art_and_media() {
+        let stage = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000., 500.));
+        for kind in [
+            LayerKind::Media,
+            LayerKind::Shape,
+            LayerKind::Text,
+            LayerKind::Drawing,
+        ] {
+            for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let mut state = editor_state_with_layer();
+                state.layers[0].kind = kind;
+                state.layers[0].scale = [0.3, 0.4];
+                state.layers[0].aspect_lock = true;
+                let initial = state.layers[0].clone();
+                let direction = Vec2::new(x as f32, y as f32);
+                let start = stage.center() + direction * Vec2::new(150., 100.);
+                begin_viewport_drag(
+                    &mut state,
+                    stage,
+                    start,
+                    ViewportGestureKind::Resize {
+                        x_direction: x,
+                        y_direction: y,
+                    },
+                );
+                update_viewport_drag(&mut state, stage, start + direction * 40., false);
+                let layer = &state.layers[0];
+                let expected = Vec2::new(300., 200.) + direction.abs() * 40.;
+                assert!((layer_bounds(stage, layer).size() - expected).length() < 0.01);
+                assert!(
+                    layer_bounds(stage, layer)
+                        .center()
+                        .distance(stage.center() + direction * 20.)
+                        < 0.01
+                );
+                assert_eq!(
+                    (layer.start_sec, layer.end_sec),
+                    (initial.start_sec, initial.end_sec)
+                );
+                state.viewport_drag = None;
+                state.undo();
+                assert_eq!(state.layers[0].scale, initial.scale);
+            }
+        }
     }
 
     #[test]

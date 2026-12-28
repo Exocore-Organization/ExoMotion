@@ -1194,6 +1194,7 @@ mod tests {
                 z: 0.,
                 scale: layer.scale,
                 rotation: 0.,
+                orbit: [0.; 3],
                 skew_x: 0.,
                 skew_y: 0.,
                 aspect_lock: true,

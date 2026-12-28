@@ -910,6 +910,9 @@ pub(crate) fn problem(layer: Option<&Layer>, key: &str) -> Option<&'static str> 
     let Some(l) = layer else {
         return Some("Select a layer to use this effect");
     };
+    if l.model.is_some() {
+        return Some("For 3D models, use Move & Transform instead");
+    }
     // A null has no pixels but its pose still drives attached layers.
     if l.kind == LayerKind::Null && (op == Stage::Rig || controller_motion(key)) {
         return None;

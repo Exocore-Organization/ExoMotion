@@ -487,6 +487,17 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
             }
         });
     });
+    if state.selected().is_some_and(|l| l.model.is_some()) {
+        ui.columns(2, |cols| {
+            if action_category_button(&mut cols[0], Icon::Transform, "Move & Transform").clicked() {
+                state.tab = InspectorTab::Transform;
+            }
+            if action_category_button(&mut cols[1], Icon::Blend, "Blending & Opacity").clicked() {
+                state.tab = InspectorTab::Blending;
+            }
+        });
+        return;
+    }
     if audio {
         ui.add_space(6.);
         if action_category_button(ui, Icon::Star, "Presets").clicked() {
@@ -4019,6 +4030,7 @@ fn toggle_transform_keyframe(
             z: layer.z,
             scale: layer.scale,
             rotation: layer.rotation,
+            orbit: layer.orbit,
             skew_x: layer.skew_x,
             skew_y: layer.skew_y,
             aspect_lock: layer.aspect_lock,
@@ -4047,7 +4059,10 @@ fn reset_transform_tab(layer: &mut Layer, tab: TransformSubTab) {
             layer.position = [0.5, 0.5];
             layer.z = 0.0;
         }
-        TransformSubTab::Rotation => layer.rotation = 0.0,
+        TransformSubTab::Rotation => {
+            layer.rotation = 0.0;
+            layer.orbit = [0.; 3];
+        }
         TransformSubTab::Scale => layer.scale = [0.32, 0.32],
         TransformSubTab::Skew => {
             layer.skew_x = 0.0;
@@ -4061,6 +4076,7 @@ fn reset_all_transform(layer: &mut Layer) {
     layer.z = 0.0;
     layer.scale = [0.32, 0.32];
     layer.rotation = 0.0;
+    layer.orbit = [0.; 3];
     layer.skew_x = 0.0;
     layer.skew_y = 0.0;
     layer.aspect_lock = true;
@@ -5213,7 +5229,8 @@ fn browser(ui: &mut egui::Ui, state: &mut EditorState) {
                     .map(|e| (e.key.as_str(), e.name.as_str(), e.category.as_str())),
             )
             .filter(|(key, name, cat)| {
-                (!state.effect_favorites_only || effect_browser::favorite(state, key, None))
+                *cat != "3d"
+                    && (!state.effect_favorites_only || effect_browser::favorite(state, key, None))
                     && state
                         .effect_browser_category
                         .as_deref()
@@ -5329,7 +5346,12 @@ fn draw_effect_categories(ui: &mut egui::Ui, state: &mut EditorState) {
     let width = ui.available_width();
     let tile_width = ((width - 8.0) * 0.5).max(0.0);
     let tile_height = (ui.ctx().content_rect().height() * 0.077).clamp(46., 66.);
-    for (row_index, categories) in exomotion_shared::effects::CATEGORIES.chunks(2).enumerate() {
+    let visible: Vec<_> = exomotion_shared::effects::CATEGORIES
+        .iter()
+        .copied()
+        .filter(|c| c.0 != "3d")
+        .collect();
+    for (row_index, categories) in visible.chunks(2).enumerate() {
         ui.horizontal(|row| {
             row.spacing_mut().item_spacing.x = 8.0;
             for (category_id, label) in categories {
@@ -5356,7 +5378,7 @@ fn draw_effect_categories(ui: &mut egui::Ui, state: &mut EditorState) {
                 }
             }
         });
-        if row_index + 1 < exomotion_shared::effects::CATEGORIES.len().div_ceil(2) {
+        if row_index + 1 < visible.len().div_ceil(2) {
             ui.add_space(7.0);
         }
     }
@@ -5516,6 +5538,20 @@ fn add_layer(ui: &mut egui::Ui, state: &mut EditorState) {
             compact::shapes(ui, state, area, false);
         }
         AddSubTab::Object => {
+            if ui
+                .add_sized(
+                    [ui.available_width(), 36.],
+                    egui::Button::new(if state.media_browser.busy() {
+                        "Loading…"
+                    } else {
+                        "Import 3D model"
+                    }),
+                )
+                .clicked()
+            {
+                state.media_browser.pick_model(ui.ctx());
+            }
+            ui.small("OBJ · FBX · GLB · glTF · BLEND via Blender");
             let columns = 3;
             let card_width = (ui.available_width() - 8. * (columns - 1) as f32) / columns as f32;
             egui::Grid::new("native-objects")
@@ -5783,107 +5819,44 @@ pub(crate) fn transform_reset_menu(ui: &mut egui::Ui, state: &mut EditorState) {
     });
 }
 
+fn ruler(
+    ui: &mut egui::Ui,
+    name: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    height: f32,
+) -> bool {
+    let (r, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::drag());
+    let step = (*range.end() - *range.start()) / 400.;
+    let old = *value;
+    if response.dragged() {
+        *value = (*value - response.drag_delta().x * step).clamp(*range.start(), *range.end());
+    }
+    response.on_hover_text(format!("Swipe to adjust {name}"));
+    let p = theme::palette();
+    let paint = ui.painter_at(r.shrink(2.));
+    let offset = (*value / step).rem_euclid(40.);
+    for i in -((r.width() / 8.) as i32 + 10)..=(r.width() / 8.) as i32 {
+        let pad = if i % 10 == 0 { 3. } else { 8. };
+        paint.vline(
+            r.center().x + i as f32 * 4. - offset,
+            r.top() + pad..=r.bottom() - pad,
+            Stroke::new(1., p.text_muted.gamma_multiply(0.35)),
+        );
+    }
+    paint.vline(r.center().x, r.y_range(), Stroke::new(2., p.mint));
+    old != *value
+}
+
 fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     if selected_index(state).is_none() {
         ui.label("Select a layer to edit its transform.");
         return;
     }
-    if state.transform_subtab == TransformSubTab::Rotation
-        && !state.editing_keys()
-        && !state.transform_curve_open
-        && state
-            .selected()
-            .is_some_and(|l| !matches!(l.kind, LayerKind::Camera | LayerKind::Null))
-        && ui
-            .add_sized(
-                [ui.available_width(), 32.],
-                egui::Button::new("3D Rotation  ›"),
-            )
-            .clicked()
-    {
-        let existing = state
-            .selected()
-            .and_then(|l| {
-                l.effects
-                    .iter()
-                    .find(|e| crate::motion_effects::key(e) == "flip")
-            })
-            .map(|e| e.id.clone());
-        if let Some(id) = existing {
-            state.expanded_effect = Some(id);
-        } else if !add_catalog_effect(state, "flip") {
-            return;
-        }
-        state.tab = InspectorTab::Effects;
-        return;
+    if state.editing_keys() || state.transform_curve_open {
+        crate::animation::track_picker(ui, state);
     }
-    if !crate::mobile::stacked(ui.ctx().content_rect().size())
-        && !state.transform_curve_open
-        && !state.editing_keys()
-        && ui.clip_rect().height() > 510.
-    {
-        let p = theme::palette();
-        let layer = state.selected().unwrap();
-        let w = state.project.width as f32;
-        let h = state.project.height as f32;
-        let [x, y] = layer.position;
-        let [sx, sy] = layer.scale;
-        for (label, value, tab) in [
-            (
-                "Position",
-                format!("X {:.1}   Y {:.1}   Z {:.1}", x * w, y * h, layer.z),
-                TransformSubTab::Position,
-            ),
-            (
-                "Size",
-                format!("W {:.0}   H {:.0}", sx * w, sy * h),
-                TransformSubTab::Scale,
-            ),
-            (
-                "Angle",
-                format!("{:.1}°", layer.rotation),
-                TransformSubTab::Rotation,
-            ),
-            (
-                "Skew",
-                format!("X {:.1}°   Y {:.1}°", layer.skew_x, layer.skew_y),
-                TransformSubTab::Skew,
-            ),
-            (
-                "Scale",
-                format!("W {:.1}%   H {:.1}%", sx * 100., sy * 100.),
-                TransformSubTab::Scale,
-            ),
-        ] {
-            let (r, response) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 19.), Sense::click());
-            let color = if response.hovered() {
-                p.mint
-            } else {
-                p.text_muted
-            };
-            ui.painter().text(
-                r.left_center(),
-                Align2::LEFT_CENTER,
-                label,
-                theme::font_medium(11.),
-                color,
-            );
-            ui.painter().text(
-                r.right_center(),
-                Align2::RIGHT_CENTER,
-                value,
-                theme::font_medium(11.),
-                color,
-            );
-            if response.clicked() {
-                state.transform_subtab = tab;
-                state.transform_channel = crate::animation::Channel::All;
-            }
-        }
-        ui.add_space((ui.clip_rect().bottom() - ui.cursor().top() - 332.).max(0.));
-    }
-    crate::animation::track_picker(ui, state);
     if state.transform_curve_open {
         crate::animation::graph(ui, state);
         return;
@@ -5899,6 +5872,8 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     let project_width = state.project.width.max(1) as f32;
     let project_height = state.project.height.max(1) as f32;
     let mut tab = state.transform_subtab;
+    let mut orbit_open = state.orbit_open && tab == TransformSubTab::Rotation;
+    let mut go_back = false;
     let distance = state.camera_distance;
     let mut depth_pad = channel == Channel::Z || (channel == Channel::All && state.depth_pad);
     let mut picked_axis = None;
@@ -5910,6 +5885,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     };
     let old_pose = layer.pose();
     let old_z = layer.z;
+    let old_orbit = layer.orbit;
     let has_keyframe = layer
         .transform_keyframes
         .iter()
@@ -5945,6 +5921,22 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                 .allocate_exact_size(Vec2::new(left_width, left_height), Sense::hover())
                 .0;
             paint_bs_rail_background(row.painter(), left_rect);
+            let mut left_rect = left_rect;
+            let mut left_height = left_height;
+            if mobile {
+                let r = Rect::from_min_size(left_rect.min, Vec2::new(left_width, left_height / 4.));
+                let resp =
+                    row.interact(r, row.make_persistent_id("transform-back"), Sense::click());
+                widgets::paint_icon(
+                    row.painter(),
+                    Icon::ArrowLeft,
+                    Rect::from_center_size(r.center(), Vec2::splat(19.)),
+                    theme::palette().text,
+                );
+                go_back = resp.on_hover_text("Back").clicked();
+                left_rect.min.y = r.bottom();
+                left_height = left_rect.height();
+            }
             for (index, (icon, tooltip, active)) in [
                 (
                     BorderRailIcon::Keyframe,
@@ -5993,8 +5985,24 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                         .inner_margin(if mobile { 6.0 } else { 10.0 })
                         .show(main, |main| {
                             main.spacing_mut().item_spacing.y = 0.;
-                            if layer.kind == LayerKind::Text {
-                                changed |= main.text_edit_singleline(&mut layer.text).changed();
+                            if tab == TransformSubTab::Rotation
+                                && !matches!(layer.kind, LayerKind::Camera | LayerKind::Null)
+                                && !layer.is_group
+                            {
+                                let label = if orbit_open { "2D dial" } else { "3D Rotation" };
+                                if main
+                                    .add_sized(
+                                        [main.available_width(), 27.],
+                                        egui::Button::new(label),
+                                    )
+                                    .clicked()
+                                {
+                                    orbit_open = !orbit_open;
+                                }
+                                if orbit_open {
+                                    changed |= crate::spatial::controls(main, layer);
+                                    return;
+                                }
                             }
                             match tab {
                                 TransformSubTab::Position => {
@@ -6153,15 +6161,14 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                     );
                                 }
                                 TransformSubTab::Rotation => {
-                                    let dial_height =
-                                        (main.available_height() - 42.0).clamp(110.0, 188.0);
+                                    let dial_height = (height - 48.).clamp(98., 190.);
                                     let (dial_area, _) = main.allocate_exact_size(
                                         Vec2::new(main.available_width(), dial_height),
                                         Sense::hover(),
                                     );
                                     let dial_size = (dial_area.width().min(dial_area.height())
                                         - 8.0)
-                                        .clamp(100.0, 170.0);
+                                        .clamp(76.0, 170.0);
                                     let dial_rect = Rect::from_center_size(
                                         dial_area.center(),
                                         Vec2::splat(dial_size),
@@ -6171,21 +6178,6 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                         dial_size * 0.46,
                                         Stroke::new(2.0, theme::palette().border),
                                     );
-                                    for index in 0..24 {
-                                        let angle = index as f32 * std::f32::consts::TAU / 24.0;
-                                        let inner = dial_rect.center()
-                                            + Vec2::new(angle.cos(), angle.sin())
-                                                * dial_size
-                                                * 0.39;
-                                        let outer = dial_rect.center()
-                                            + Vec2::new(angle.cos(), angle.sin())
-                                                * dial_size
-                                                * 0.44;
-                                        main.painter().line_segment(
-                                            [inner, outer],
-                                            Stroke::new(1.0, theme::palette().text_dim),
-                                        );
-                                    }
                                     let angle = layer.rotation.to_radians();
                                     let handle = dial_rect.center()
                                         + Vec2::new(angle.cos(), angle.sin()) * dial_size * 0.44;
@@ -6195,7 +6187,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                     );
                                     main.painter().circle_filled(
                                         handle,
-                                        7.0,
+                                        10.0,
                                         theme::palette().accent,
                                     );
                                     let response = main.interact(
@@ -6269,29 +6261,29 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                             (layer.scale[1] * old_x / old_y).clamp(0.01, 2.0);
                                     }
                                     changed |= x_changed || y_changed;
-                                    if widgets::tick_slider(
+                                    let span = (height - 72.).clamp(66., 155.);
+                                    let lock = layer.aspect_lock;
+                                    if ruler(
                                         main,
-                                        "Scale X",
+                                        "Width",
                                         &mut layer.scale[0],
-                                        0.01..=2.0,
-                                        2,
+                                        0.01..=2.,
+                                        span / if lock { 1. } else { 2. },
                                     ) {
-                                        if layer.aspect_lock {
+                                        if lock {
                                             layer.scale[1] =
-                                                (layer.scale[0] * old_y / old_x).clamp(0.01, 2.0);
+                                                (layer.scale[0] * old_y / old_x).clamp(0.01, 2.);
                                         }
                                         changed = true;
                                     }
-                                    if !layer.aspect_lock
-                                        && widgets::tick_slider(
+                                    if !lock {
+                                        changed |= ruler(
                                             main,
-                                            "Scale Y",
+                                            "Height",
                                             &mut layer.scale[1],
-                                            0.01..=2.0,
-                                            2,
-                                        )
-                                    {
-                                        changed = true;
+                                            0.01..=2.,
+                                            span / 2.,
+                                        );
                                     }
                                 }
                                 TransformSubTab::Skew => {
@@ -6317,20 +6309,11 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                                         )
                                         .changed();
                                     });
-                                    changed |= widgets::tick_slider(
-                                        main,
-                                        "Skew X",
-                                        &mut layer.skew_x,
-                                        -75.0..=75.0,
-                                        1,
-                                    );
-                                    changed |= widgets::tick_slider(
-                                        main,
-                                        "Skew Y",
-                                        &mut layer.skew_y,
-                                        -75.0..=75.0,
-                                        1,
-                                    );
+                                    let h = ((height - 72.) / 2.).clamp(34., 78.);
+                                    changed |=
+                                        ruler(main, "Skew X", &mut layer.skew_x, -75.0..=75., h);
+                                    changed |=
+                                        ruler(main, "Skew Y", &mut layer.skew_y, -75.0..=75., h);
                                 }
                             }
                         });
@@ -6375,7 +6358,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
         });
     });
 
-    if layer.pose() != old_pose || layer.z != old_z {
+    if layer.pose() != old_pose || layer.z != old_z || layer.orbit != old_orbit {
         layer.update_pose_keys(playhead_sec, 0.5 / fps);
     }
     layer.transform_contents(old_pose, project_width / project_height);
@@ -6393,6 +6376,11 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
         };
     }
     state.transform_subtab = tab;
+    state.orbit_open = orbit_open && tab == TransformSubTab::Rotation;
+    if go_back {
+        crate::mobile::back(state);
+        return;
+    }
     state.transform_curve_open = curve_open;
     if more_open {
         state.key_selection = Some(Default::default());

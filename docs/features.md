@@ -64,11 +64,11 @@ Use the layer menu to copy, paste or duplicate. Split a clip to edit its halves 
 
 ## Timeline
 
-Swipe horizontally on the ruler or empty rows. On mobile, swiping over a clip also scrubs. The playhead stays centered. Swipe vertically to find a row. Tap the timecode to mark a beat. Use **Ctrl + Left / Right** to visit adjacent markers. Right-click or hold the ruler away from the timestamp for frame steps and snapping. Set the snap distance in pixels, then approach a marker, layer edge or playhead. Hold **Alt** to bypass snapping for a precise drag.
+Swipe horizontally on the ruler or empty rows. On mobile, swiping over a clip also scrubs. The playhead stays centered. Swipe vertically to find a row. Tap the timecode to mark a beat. Tap it again at the same frame to remove the flag. Use **Ctrl + Left / Right** to visit adjacent markers. Right-click or hold the ruler away from the timestamp for frame steps and snapping. Set the snap distance in pixels, then approach a marker, layer edge or playhead. Hold **Alt** to bypass snapping for a precise drag.
 
 | Gesture or command | What changes |
 | --- | --- |
-| On mobile, hold the clip for **3 seconds** until **Drag to move** appears, then drag horizontally. With a desktop mouse, drag directly. | Both boundaries and the keys move together. |
+| On mobile, hold the clip for **0.5 seconds** until **Drag to move** appears, then drag horizontally. With a desktop mouse, drag directly. | Both boundaries and the keys move together. |
 | Drag a left or right chevron | Only that edge moves. Video and audio respect available source material. |
 | Trim start or end to playhead | The opposite edge stays in place. |
 | Move start or end to playhead | The duration stays the same. |
@@ -142,3 +142,8 @@ ZIP saves directly. On Android grant folder access to **DCIM/ExoMotion** when pr
 3. Ask the client to duplicate the intended project, inspect media and layers, then edit the copy. For example, ask it to add an editable title, animate it over 15 frames and return still previews at the start, middle and end.
 4. Finish local drags or text entry to see incoming edits. If changes conflict choose **Open my edits as a copy** to preserve your work. **Discard and reload** replaces the draft.
 5. Ask for a temporary MP4 to review motion or a ZIP to transfer the edit. Save your final render from the editor. Use the [tool directory](mcp-tools.md) or [worked MCP examples](../mcp/docs/guide.md) for more control.
+
+
+## Working with 3D
+
+Open [the model and title guide](editing.md#animate-3d-type) for perspective controls, file selection, keyframing and supported model formats. To change the preview memory budget, open Settings and tap **Custom limit** to enter MiB or drag the value. Select **Auto** to restore device-based budgeting. This soft threshold controls cache pressure. It cannot reserve RAM or change the hardware clock speed.

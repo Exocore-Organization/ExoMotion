@@ -91,6 +91,8 @@ pub struct Layer {
     pub(crate) binding: Option<crate::rig::Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pivot: Option<crate::rig::Pivot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model: Option<std::sync::Arc<crate::spatial::Model>>,
     #[serde(default)]
     pub group_mode: GroupMode,
     #[serde(default)]
@@ -106,6 +108,8 @@ pub struct Layer {
     pub z: f32,
     #[serde(default)]
     pub skew_x: f32,
+    #[serde(default, skip_serializing_if = "crate::spatial::neutral")]
+    pub orbit: [f32; 3],
     #[serde(default)]
     pub skew_y: f32,
     #[serde(default = "default_aspect_lock")]
@@ -490,6 +494,8 @@ pub struct TransformKeyframe {
     pub scale: [f32; 2],
     pub rotation: f32,
     pub skew_x: f32,
+    #[serde(default, skip_serializing_if = "crate::spatial::neutral")]
+    pub orbit: [f32; 3],
     pub skew_y: f32,
     pub aspect_lock: bool,
 }
@@ -934,6 +940,7 @@ impl Layer {
             is_group: kind == LayerKind::Group,
             binding: None,
             pivot: None,
+            model: None,
             group_mode: GroupMode::Normal,
             children: Vec::new(),
             visible: true,
@@ -955,6 +962,7 @@ impl Layer {
             },
             rotation: 0.0,
             z: 0.0,
+            orbit: [0.; 3],
             skew_x: 0.0,
             skew_y: 0.0,
             aspect_lock: default_aspect_lock(),
@@ -1190,6 +1198,7 @@ pub struct EditorState {
     pub transform_channel: crate::animation::Channel,
     pub curve_clipboard: Option<crate::animation::Curve>,
     pub transform_subtab: TransformSubTab,
+    pub orbit_open: bool,
     pub(crate) depth_pad: bool,
     pub transform_curve_open: bool,
     pub key_selection: Option<crate::key_editor::KeySelection>,
@@ -1414,6 +1423,7 @@ impl EditorState {
             transform_channel: Default::default(),
             curve_clipboard: None,
             transform_subtab: TransformSubTab::Position,
+            orbit_open: false,
             depth_pad: false,
             transform_curve_open: false,
             key_selection: None,
@@ -1861,6 +1871,7 @@ impl EditorState {
         let changed = id != self.selected_layer;
         if changed {
             self.camera_hint_until = None;
+            self.orbit_open = false;
             self.effect_detail = None;
             self.effect_guide = false;
             self.transform_channel = Default::default();
@@ -2601,7 +2612,9 @@ impl EditorState {
 
     pub(crate) fn has_marker_at_playhead(&self) -> bool {
         let frame = self.frame(self.playhead_sec);
-        self.markers.iter().any(|&time| self.frame(time) == frame)
+        self.markers
+            .binary_search_by_key(&frame, |&time| self.frame(time))
+            .is_ok()
     }
 
     pub(crate) fn jump_marker(&mut self, forward: bool) {
@@ -2616,6 +2629,20 @@ impl EditorState {
             frames.filter(|&f| f < now).max().unwrap_or(0)
         };
         self.seek_frame(target);
+    }
+
+    pub(crate) fn toggle_marker(&mut self) {
+        if !self.has_marker_at_playhead() {
+            self.add_marker();
+            return;
+        }
+        self.record_history();
+        let frame = self.frame(self.playhead_sec);
+        let start = self.markers.partition_point(|&t| self.frame(t) < frame);
+        let end = self.markers.partition_point(|&t| self.frame(t) <= frame);
+        self.markers.drain(start..end);
+        self.status = Some("Marker removed".into());
+        self.dirty = true;
     }
 
     pub fn add_marker(&mut self) {
@@ -3561,6 +3588,7 @@ mod tests {
             z: 24.0,
             scale: [0.4, 0.4],
             rotation: 30.0,
+            orbit: [0.; 3],
             skew_x: 12.0,
             skew_y: -8.0,
             aspect_lock: false,

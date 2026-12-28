@@ -1238,8 +1238,15 @@ fn settings(
             ui.checkbox(&mut state.camera_view, "Active Camera View");
             ui.checkbox(&mut state.looping, "Loop");
             ui.add(egui::Slider::new(&mut state.zoom_pct, 40..=300).suffix("%"));
-            if ui.button("Add marker").clicked() {
-                state.add_marker();
+            if ui
+                .button(if state.has_marker_at_playhead() {
+                    "Remove marker"
+                } else {
+                    "Add marker"
+                })
+                .clicked()
+            {
+                state.toggle_marker();
                 ui.close();
             }
             if ui.button("Camera Options").clicked() {

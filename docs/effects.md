@@ -172,6 +172,8 @@ These groups organize 251 effects by purpose. An asterisk (✱) marks an experim
 
 ## 3D
 
+For a new edit use [Move & Transform → Rotation → 3D Rotation](editing.md#animate-3d-type). The effects in this section are retained for older projects and MCP. They are hidden in the Add Effect browser.
+
 | Effect | Apply to | What it does | Controls to try |
 | --- | --- | --- | --- |
 | **3D Fracture** ✱<br>`fracture3d` | artwork | Breaks the layer into moving 3D shards. | Progress, Pieces, Seed |

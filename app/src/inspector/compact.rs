@@ -49,10 +49,10 @@ fn button(ui: &mut egui::Ui, r: Rect, icon: Icon, name: &str, on: bool) -> bool 
     );
     response.on_hover_text(name).clicked()
 }
-fn rail(ui: &mut egui::Ui, area: Rect) -> (Rect, Rect) {
+fn rail(area: Rect) -> (Rect, Rect) {
     let mut left = area;
     left.max.x += (area.width() * 0.165).clamp(39., 60.) - area.width();
-    ui.painter().rect_filled(left, 0., theme::palette().panel);
+
     let mut main = area.shrink2(Vec2::new(6., 9.));
     main.min.x = left.right() + 6.;
     (left, main)
@@ -85,6 +85,23 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
     }
     let p = theme::palette();
     ui.painter().rect_filled(area, 0., p.panel_alt);
+    if matches!(
+        s.tab,
+        ColorFill | Blending | EditShape | BorderShadow | Effects
+    ) {
+        let (left, _) = rail(area);
+        ui.painter().rect_filled(left, 0., p.panel);
+        if button(
+            ui,
+            row(left, 3, 0),
+            Icon::ArrowLeft,
+            "Back to layer actions",
+            false,
+        ) {
+            crate::mobile::back(s);
+            return true;
+        }
+    }
     match s.tab {
         LayerActions => actions(ui, s, area),
         ColorFill | Blending => properties(ui, s, area),
@@ -92,7 +109,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
         Camera => camera_panel(ui, s, area),
         BorderShadow => border(ui, s, area),
         Drawing => drawing_panel(ui, s, area),
-        Effects => block(ui, area.shrink(6.), |ui| {
+        Effects => block(ui, rail(area).1, |ui| {
             egui::ScrollArea::vertical()
                 .id_salt("effect-stack")
                 .show(ui, |ui| effects(ui, s));
@@ -103,7 +120,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
 }
 fn properties(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let color = s.tab == InspectorTab::ColorFill;
-    let (left, main) = rail(ui, area);
+    let (left, main) = rail(area);
     let time = s.playhead_sec;
     let fps = s.fps();
     let frame = (time * fps).round();
@@ -129,9 +146,9 @@ fn properties(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         block(ui, area.shrink(5.), |ui| crate::animation::graph(ui, s));
         return;
     }
-    let toggle = button(ui, row(left, 2, 0), Icon::Keyframe, "Toggle keyframe", has);
+    let toggle = button(ui, row(left, 3, 1), Icon::Keyframe, "Toggle keyframe", has);
     let alert = ui.make_persistent_id("two-keys");
-    if button(ui, row(left, 2, 1), Icon::Curve, "Edit easing", false) {
+    if button(ui, row(left, 3, 2), Icon::Curve, "Edit easing", false) {
         if n < 2 {
             ui.data_mut(|d| d.insert_temp(alert, true));
         } else if color {
@@ -619,6 +636,7 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let l = s.selected().unwrap();
     let kind = l.kind;
     let audio = crate::audio::is_audio(l);
+    let model = l.model.is_some();
     let group = l.is_group;
     let vector = l.vector.is_some();
     let a = area.shrink2(Vec2::new(13., 10.));
@@ -679,6 +697,16 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             }
         }
     };
+    if model {
+        line(
+            tools,
+            &[
+                (Icon::Transform, "Move & Transform", Transform),
+                (Icon::Blend, "Blending & Opacity", Blending),
+            ],
+        );
+        return;
+    }
     if audio {
         line(tools, &[(Icon::Star, "Presets", Presets)]);
         return;
@@ -720,17 +748,17 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
 }
 
 fn shape(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
-    let (left, main) = rail(ui, area);
+    let (left, main) = rail(area);
     let fps = s.fps();
     let t = s.playhead_sec;
     let key = |k: &TransformKeyframe| {
         k.channel == crate::animation::Channel::All && (k.time_sec - t).abs() < 0.5 / fps
     };
     let has = s.selected().unwrap().transform_keyframes.iter().any(key);
-    let toggle = button(ui, row(left, 2, 0), Icon::Keyframe, "Shape key", has);
+    let toggle = button(ui, row(left, 3, 1), Icon::Keyframe, "Shape key", has);
     if button(
         ui,
-        row(left, 2, 1),
+        row(left, 3, 2),
         Icon::Curve,
         "Shape curve",
         s.shape_curve_open,
@@ -922,7 +950,7 @@ pub(super) fn ruler(
 }
 
 fn border(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
-    let (left, mut main) = rail(ui, area);
+    let (left, mut main) = rail(area);
     let mut right = area;
     right.min.x = area.right() - left.width();
     main.max.x = right.left() - 5.;
@@ -953,7 +981,7 @@ fn border(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         .position(|k| k.tab == tab && (k.time_sec - t).abs() < 0.5 / fps);
     if button(
         ui,
-        row(left, 2, 0),
+        row(left, 3, 1),
         Icon::Keyframe,
         "Border key",
         index.is_some(),
@@ -968,7 +996,7 @@ fn border(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         }
         changed = true;
     }
-    if button(ui, row(left, 2, 1), Icon::Curve, "Border curve", curve) {
+    if button(ui, row(left, 3, 2), Icon::Curve, "Border curve", curve) {
         curve = !curve;
     }
     block(ui, main, |ui| {
@@ -1380,11 +1408,15 @@ fn add(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             if tile(
                 ui,
                 cell(row(grid, 2, 1), 2, 1),
-                Icon::Star,
-                "Template",
+                Icon::Polygon,
+                if s.media_browser.busy() {
+                    "Loading…"
+                } else {
+                    "3D model"
+                },
                 false,
             ) {
-                s.add_tab = AddSubTab::Template;
+                s.media_browser.pick_model(ui.ctx());
             }
         }
         _ => block(ui, body.shrink(5.), |ui| {

@@ -24,6 +24,7 @@ pub fn back(state: &mut EditorState) {
         InspectorTab::Blending if state.blending_curve_open => state.blending_curve_open = false,
         InspectorTab::Transform if state.transform_curve_open => state.transform_curve_open = false,
         InspectorTab::Transform if state.key_selection.is_some() => state.key_selection = None,
+        InspectorTab::Transform if state.orbit_open => state.orbit_open = false,
         InspectorTab::Browser if state.effect_detail.is_some() => {
             state.effect_detail = None;
             state.effect_guide = false;
@@ -317,13 +318,7 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
     let surface = timeline::track_surface(ui, state, body, pixels_per_sec);
     let start = timeline::origin(state, center, pixels_per_sec);
     timeline::draw_ticks(&paint, ruler, start, pixels_per_sec, state);
-    for t in &state.markers {
-        let x = start + t * pixels_per_sec;
-        if ruler.x_range().contains(x) {
-            paint.vline(x, ruler.top()..=bottom, Stroke::new(1., p.marker));
-            paint.circle_filled(Pos2::new(x, ruler.top() + 6.), 3.5, p.marker);
-        }
-    }
+    timeline::draw_markers(&paint, state, ruler, bottom, start, pixels_per_sec);
     if focused && body.height() >= 24. && state.timeline_reorder_drag.is_none() {
         body = Rect::from_center_size(body.center(), Vec2::new(body.width(), 24.));
     }
@@ -350,6 +345,14 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
         Stroke::new(1.2, playhead_color),
     );
     paint.rect_filled(badge, 4., p.surface);
+    if state.has_marker_at_playhead() {
+        paint.rect_stroke(
+            badge,
+            4.,
+            Stroke::new(0.8, p.marker),
+            egui::StrokeKind::Inside,
+        );
+    }
     paint.text(
         badge.center(),
         Align2::CENTER_CENTER,
@@ -696,7 +699,7 @@ mod tests {
             144.,
             vec![Event::PointerMoved(start), button(start, true)],
         );
-        let labels = frame_after(&ctx, &mut state, 144., vec![], 2.99);
+        let labels = frame_after(&ctx, &mut state, 144., vec![], 0.49);
         assert!(labels.iter().any(|l| l == "Hold to move"));
         let labels = frame_after(&ctx, &mut state, 144., vec![], 0.02);
         assert!(labels.iter().any(|l| l == "Drag to move"));
@@ -769,7 +772,7 @@ mod tests {
     }
 
     #[test]
-    fn swipe_started_before_three_seconds_never_turns_into_a_move() {
+    fn swipe_started_before_half_a_second_never_turns_into_a_move() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut state = tracks();
@@ -796,7 +799,7 @@ mod tests {
             &mut state,
             256.,
             vec![Event::PointerMoved(start + Vec2::X * 3.)],
-            2.9,
+            0.40,
         );
         let end = start + Vec2::X * (390. / 3.6);
         frame_after(&ctx, &mut state, 256., vec![Event::PointerMoved(end)], 0.09);
@@ -857,7 +860,7 @@ mod tests {
                     button(start, true),
                 ],
             );
-            frame_after(&ctx, &mut state, 256., vec![], 3.01);
+            frame_after(&ctx, &mut state, 256., vec![], 0.51);
             let end = start
                 + if vertical {
                     Vec2::new(1., 27.)

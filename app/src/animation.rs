@@ -76,6 +76,7 @@ pub(crate) struct SampledPose<'a> {
     pub scale: [f32; 2],
     pub rotation: f32,
     pub z: f32,
+    orbit: [f32; 3],
     skew_x: f32,
     skew_y: f32,
     aspect_lock: bool,
@@ -88,6 +89,7 @@ impl Layer {
             scale: self.scale,
             rotation: self.rotation,
             z: self.z,
+            orbit: self.orbit,
             skew_x: self.skew_x,
             skew_y: self.skew_y,
             aspect_lock: self.aspect_lock,
@@ -130,6 +132,7 @@ impl Layer {
             }
             if applies(Channel::Rotation) {
                 pose.rotation = lerp(a.rotation, b.rotation);
+                pose.orbit = std::array::from_fn(|i| lerp(a.orbit[i], b.orbit[i]));
             }
             if applies(Channel::Scale) {
                 pose.scale = std::array::from_fn(|i| lerp(a.scale[i], b.scale[i]));
@@ -156,6 +159,7 @@ impl Layer {
             self.scale,
             self.rotation,
             self.z,
+            self.orbit,
             self.skew_x,
             self.skew_y,
             self.aspect_lock,
@@ -164,6 +168,7 @@ impl Layer {
             pose.scale,
             pose.rotation,
             pose.z,
+            pose.orbit,
             pose.skew_x,
             pose.skew_y,
             pose.aspect_lock,
@@ -194,6 +199,7 @@ impl Layer {
             }
             if applies(Channel::Rotation) {
                 key.rotation = self.rotation;
+                key.orbit = self.orbit;
             }
             if applies(Channel::Z) {
                 key.z = self.z;

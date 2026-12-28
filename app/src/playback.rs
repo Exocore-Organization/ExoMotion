@@ -215,9 +215,9 @@ impl Meter {
                     }
                     ui.selectable_value(requested, Some(max), format!("{}  ·  Max", label(max)));
                 });
-            if requested.is_some() {
+            {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Custom");
+                    ui.label("Custom limit");
                     // Keep the edit local while dragging. Committing to the
                     // settings file on every pointer move forces disk syncs.
                     let id = ui.make_persistent_id("memory-draft");
@@ -236,6 +236,7 @@ impl Meter {
                     }
                 });
             }
+            ui.weak(format!("{} – {} MiB  ·  Tap to type", MIN_MIB, max));
             let caption = |s: String| egui::RichText::new(s).size(12.).weak();
             if self.device.threads > 0 {
                 ui.label(caption(format!(

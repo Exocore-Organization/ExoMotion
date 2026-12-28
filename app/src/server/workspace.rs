@@ -360,7 +360,7 @@ fn edit(name: &str, a: &Value) -> Result<Value, String> {
             return Ok(
                 json!({"layer_id":id,"name":layer.name,"group_path":s.group_path,"index":index,
                 "start_frame":start,"end_frame":end,"frame":frame,"in_range":(start..end).contains(&frame),
-                "visible":layer.visible,"position":pose.position,"scale":pose.scale,"rotation":pose.rotation,"z":pose.z}),
+                "visible":layer.visible,"position":pose.position,"scale":pose.scale,"rotation":pose.rotation,"orbit":pose.orbit,"z":pose.z}),
             );
         }
         "editor_view" => {

@@ -67,9 +67,26 @@ Use the [preview MCP guide](../mcp/skills/preview.md) to change the live editor 
 
 Select a Null and use the Null button in the preview tools. It temporarily bypasses the editor camera and hides grid and transform handles. Scrub or play normally to inspect linked layers. Exit restores the ordinary view. The underlying project and camera remain unchanged.
 
-Move & Transform → Rotation → 3D Rotation opens the existing Flip Layer projection and its animated controls. Reopening reuses the same effect. Y rotation is exposed alongside X and Z. This is a projected textured plane, with no new spatial scene graph or per-glyph 3D parenting. Text Spacing now accepts an animated Word Spacing adjustment in em for ordinary spaces. Its neutral value keeps the original text layout.
+Move & Transform → Rotation → 3D Rotation projects the existing layer mesh before camera and parent transforms. New edits use rotation keys directly. Loaded models keep the base mesh shared across undo history and use a depth buffer for each view. Live preview limits the model texture to 768 pixels on each side, 256 under elevated memory pressure and 128 under high pressure. Offline model renders have an independent 1024-pixel limit. Each rendering context retains up to four model textures, limited to the texel count of two maximum-size textures at the current quality. A new pose replaces the previous one for that model. Half and Quarter playback can use the existing background worker.
+
+Text Spacing now accepts an animated Word Spacing adjustment in em for ordinary spaces. Its neutral value keeps the original text layout.
 
 MCP editor_view accepts preview_mode (Auto, Full, Half or Quarter) and null_preview. The observational view includes the mode and requested resolution, plus audio_pending and null_preview inside editor.
+
+### Check the 3D sample pack on desktop
+
+Extract the supplied sample pack locally. Set `EXO_MODELS` to the folder containing `Matched-ExoBot`, `Assimp` and `Khronos`. The complete set uses Blender 4.3+ on PATH. The ExoBot turntable alone needs the GLB file, FFmpeg and Python with Pillow. Use a new output directory for each run.
+
+```bash
+export EXO_MODELS="$PWD/target/ux/ExoMotion-3D-Samples"
+export EXO_DEMO_OUTPUT="$PWD/target/dist/preview/ExoBot-edit"
+cargo build --locked -p exomotion-app --bin exomotion
+cargo test --locked -p exomotion-app --lib spatial::tests::sample_models -- --ignored
+cargo test --locked -p exomotion-app --lib spatial::tests::animated_model_archive -- --ignored
+python3 scripts/check-null-preview.py --binary target/debug/exomotion --turntable "$EXO_DEMO_OUTPUT"
+```
+
+The first test compares the same pose across five ExoBot formats and saves sample frames next to the extracted directory. The second writes an editable ZIP and a 72-frame turntable from the reopened project. The Python check imports the ZIP in an isolated MCP session. The top row of `preview-export.png` shows MCP previews and the bottom row shows decoded MP4 frames. This checks image agreement only. Measure interaction latency and playback FPS on the target device separately.
 
 ## Phase 3 · Device validation still required
 

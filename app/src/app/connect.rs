@@ -918,17 +918,17 @@ mod tests {
 
     #[test]
     fn only_newer_stable_releases_prompt() {
-        for tag in ["v0.7.1", "v0.8.0", "v0.8.1-rc.1"] {
+        for tag in ["v0.8.0", "v0.9.0", "v0.9.1-rc.1"] {
             assert_eq!(latest(&json!({"tag_name":tag}).to_string()).unwrap(), None)
         }
         assert_eq!(
             latest(r#"{"tag_name":"v0.10.0"}"#).unwrap().unwrap().minor,
             10
         );
-        assert!(latest(r#"{"tag_name":"v0.8.1","draft":true}"#)
+        assert!(latest(r#"{"tag_name":"v0.9.1","draft":true}"#)
             .unwrap()
             .is_none());
-        assert!(latest(r#"{"tag_name":"v0.8.1","prerelease":true}"#)
+        assert!(latest(r#"{"tag_name":"v0.9.1","prerelease":true}"#)
             .unwrap()
             .is_none());
         assert!(latest(r#"{"tag_name":"v1.0.0/other"}"#).is_err());

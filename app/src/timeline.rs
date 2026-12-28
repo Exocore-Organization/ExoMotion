@@ -8,8 +8,8 @@ const RULER_HEIGHT: f32 = 22.0;
 const TRANSPORT_HEIGHT: f32 = 38.0;
 const FOOTER_HEIGHT: f32 = 44.0;
 const ROW_HOLD_SECONDS: f64 = 0.4;
-const CLIP_HOLD_SECONDS: f64 = 3.0;
-const HOLD_HINT_DELAY: f64 = 0.35;
+const CLIP_HOLD_SECONDS: f64 = 0.50;
+const HOLD_HINT_DELAY: f64 = 0.18;
 pub(crate) const ROW_STRIDE: f32 = 27.;
 
 /// Egui owns the pointer from press to release. Accumulate pixels from the
@@ -31,7 +31,7 @@ pub(crate) fn scrub_ruler(
     // A tap on the timecode marks the current frame, even near its edges.
     // The ruler retains the pointer when a press turns into a scrub.
     if hit && r.clicked() {
-        s.add_marker();
+        s.toggle_marker();
         return;
     }
     let menu = !hit && (r.secondary_clicked() || r.long_touched());
@@ -229,6 +229,35 @@ pub(crate) fn draw_ticks(
         state
             .preview_frames
             .rail(paint, ruler, start, px, state.frame(end));
+    }
+}
+
+pub(crate) fn draw_markers(
+    painter: &egui::Painter,
+    state: &EditorState,
+    ruler: Rect,
+    bottom: f32,
+    start: f32,
+    rate: f32,
+) {
+    let red = theme::palette().marker;
+    let x_at = |time: f32| start + time * rate;
+    let first = state.markers.partition_point(|&t| x_at(t) < ruler.left());
+    for &t in state.markers[first..]
+        .iter()
+        .take_while(|&&t| x_at(t) <= ruler.right())
+    {
+        let tip = Pos2::new(x_at(t), ruler.top() + 1.);
+        painter.vline(
+            tip.x,
+            tip.y..=bottom,
+            Stroke::new(0.6, red.gamma_multiply(0.8)),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, tip + Vec2::new(0., 5.), tip + Vec2::new(-2.5, 5.)],
+            red,
+            Stroke::NONE,
+        ));
     }
 }
 
@@ -538,12 +567,16 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
         control_rect(3.0),
         Icon::Bookmark,
         14.0,
-        false,
-        "Add Marker",
+        state.has_marker_at_playhead(),
+        if state.has_marker_at_playhead() {
+            "Remove Marker"
+        } else {
+            "Add Marker"
+        },
     )
     .clicked()
     {
-        state.add_marker();
+        state.toggle_marker();
     }
 
     let add_rect = Rect::from_min_size(
@@ -654,23 +687,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     scrub_ruler(ui, state, &scrub, badge, rate, false);
     let start = origin(state, play_x, rate);
     draw_ticks(&painter, ruler, start, rate, state);
-    let x_at = |time: f32| start + time * rate;
-    let first = state.markers.partition_point(|&t| x_at(t) < ruler.left());
-    for &time in state.markers[first..]
-        .iter()
-        .take_while(|&&t| x_at(t) <= ruler.right())
-    {
-        let x = x_at(time);
-        if !ruler.x_range().contains(x) {
-            continue;
-        }
-        painter.vline(
-            x,
-            area.y_range(),
-            Stroke::new(1.0, palette.marker.gamma_multiply(0.5)),
-        );
-        painter.circle_filled(Pos2::new(x, ruler.top() + 6.0), 3.5, palette.marker);
-    }
+    draw_markers(&painter, state, ruler, area.bottom(), start, rate);
     let body = Rect::from_min_max(Pos2::new(area.left(), ruler.bottom() + 4.0), area.max);
     draw_layers(ui, state, body, ruler, Some((start, rate)), &surface);
     let playhead_color = if state.has_marker_at_playhead() {
@@ -684,7 +701,14 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     painter.rect_stroke(
         badge,
         5.,
-        Stroke::new(1., palette.text.gamma_multiply(0.16)),
+        Stroke::new(
+            1.,
+            if state.has_marker_at_playhead() {
+                palette.marker
+            } else {
+                palette.text.gamma_multiply(0.16)
+            },
+        ),
         egui::StrokeKind::Inside,
     );
     painter.text(

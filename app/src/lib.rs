@@ -21,6 +21,7 @@ mod playback;
 mod preview;
 mod rig;
 mod shapes;
+mod spatial;
 mod state;
 mod text_tool;
 mod theme;

@@ -41,7 +41,7 @@ pub(super) fn editor(
                         ("Home / End", "First / last frame"),
                         ("← / →", "Step one frame"),
                         ("Shift + ← / →", "Step 10 frames"),
-                        ("M", "Add marker"),
+                        ("M", "Toggle marker"),
                         ("Ctrl + ← / →", "Jump between markers"),
                         ("L", "Toggle loop"),
                         ("Shift + M", "Multi-select"),
@@ -151,7 +151,7 @@ pub(super) fn editor(
             }
         }
         (false, true, Key::M) => s.toggle_multi_mode(),
-        (false, false, Key::M) => s.add_marker(),
+        (false, false, Key::M) => s.toggle_marker(),
         (false, false, Key::Space) => s.toggle_playback(),
         (false, false, Key::L) => s.looping = !s.looping,
         (false, false, Key::Home) => s.seek_frame(0),

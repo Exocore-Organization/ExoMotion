@@ -417,7 +417,7 @@ fn tool_catalog() -> Value {
         {"name":"project_get","description":"Read the active ExoMotion project and its editor layers.","inputSchema":{"type":"object","properties":{}}},
         {"name":"project_set_title","description":"Set the active project title.","inputSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},
         {"name":"layer_add","description":"Insert above earlier shots. Defaults from playhead to project end. Supply start_frame and exclusive end_frame or finish each shot with scene_cut. Use shape with vector contours for vector drawing, drawing with strokes for freehand, text for titles, group for an empty group, null for a controller or camera.","inputSchema":{"type":"object","properties":{"start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"vector":{"type":"object"},"strokes":{"type":"array"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
-        {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: z, skew_x, skew_y, aspect_lock, vector, strokes, pivot, text_style, custom_font (null clears an imported face), transform_keyframes, transform_easing, color_keyframes, speed_keyframes, speed_easing, volume_keyframes, volume_easing, name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
+        {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: orbit (array of Tilt X degrees, Turn Y degrees and Lens percent), z, skew_x, skew_y, aspect_lock, vector, strokes, pivot, text_style, custom_font (null clears an imported face), transform_keyframes, transform_easing, color_keyframes, speed_keyframes, speed_easing, volume_keyframes, volume_easing, name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
         {"name":"layer_delete","description":"Delete a layer from the active project.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_duplicate","description":"Duplicate a layer with a new ID.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_split","description":"Split at a project frame or the playhead, preserving media source offsets.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"frame":{"type":"integer","minimum":0}},"required":["layer_id"]}},
@@ -777,6 +777,20 @@ fn valid_opacity_keyframes(value: &Value) -> bool {
     })
 }
 
+fn valid_orbit(value: &Value) -> bool {
+    value.as_array().is_some_and(|a| {
+        a.len() == 3
+            && a.iter().enumerate().all(|(i, v)| {
+                v.as_f64().is_some_and(|n| {
+                    if i == 2 {
+                        (0.0..=100.).contains(&n)
+                    } else {
+                        (-360.0..=360.).contains(&n)
+                    }
+                })
+            })
+    })
+}
 fn layer_update(args: &Value) -> Result<Value, String> {
     let id = args
         .get("layer_id")
@@ -804,6 +818,7 @@ fn layer_update(args: &Value) -> Result<Value, String> {
                     .is_some_and(|number| number.is_finite() && range.contains(&number))
             };
             let valid = match key.as_str() {
+                "orbit" => valid_orbit(value),
                 "z" | "skew_x" | "skew_y" => number_in(-1000000.0..=1000000.0),
                 "aspect_lock" => value.is_boolean(),
                 "custom_font" => value.is_null(),
@@ -816,6 +831,7 @@ fn layer_update(args: &Value) -> Result<Value, String> {
                     a.iter().all(|k| {
                         k["time_sec"].as_f64().is_some_and(|t| t >= 0.)
                             && match key.as_str() {
+                                "transform_keyframes" => k.get("orbit").is_none_or(valid_orbit),
                                 "volume_keyframes" => k["value"]
                                     .as_f64()
                                     .is_some_and(|v| (0.0..=200.).contains(&v)),

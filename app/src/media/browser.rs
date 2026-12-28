@@ -157,6 +157,10 @@ impl Preview {
 }
 
 impl Browser {
+    pub(crate) fn pick_model(&mut self, ctx: &egui::Context) {
+        self.error = None;
+        self.picker.model(ctx);
+    }
     pub(crate) fn busy(&self) -> bool {
         self.picker.busy() || self.page.is_some()
     }
@@ -213,6 +217,11 @@ impl Browser {
                     }
                 }
                 self.open(Some(if audio { Page::Songs } else { Page::Media }));
+                return;
+            }
+            Ok(Pick::Model(name, model)) => {
+                crate::spatial::insert(s, &name, model);
+                self.open(None);
                 return;
             }
             Ok(Pick::Visual(asset)) => asset.insert(ctx, s),
@@ -319,7 +328,7 @@ impl Item {
                     wave,
                 })
             }
-            Pick::Library(_) => Err("Choose a media file".into()),
+            Pick::Library(_) | Pick::Model(..) => Err("Choose a media file".into()),
         }
     }
 }
@@ -577,6 +586,17 @@ fn card(ui: &mut egui::Ui, r: Rect, s: &EditorState, item: &Item, posters: &mut 
 pub(crate) fn tray(ui: &mut egui::Ui, s: &mut EditorState) {
     let audio = s.add_tab == AddSubTab::Audio;
     let mut browser = std::mem::take(&mut s.media_browser);
+    if !audio
+        && ui
+            .add_sized(
+                [ui.available_width(), 30.],
+                egui::Button::new("Import 3D model"),
+            )
+            .clicked()
+    {
+        s.playing = false;
+        browser.pick_model(ui.ctx());
+    }
     let list = items(s, &browser, audio);
     let palette = theme::palette();
     let width = ui.available_width().max(1.);

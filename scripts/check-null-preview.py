@@ -156,6 +156,38 @@ def check_extrusion(call, preview):
     assert ink(frames[2].crop((440, 0, 640, 360)))[1] > 100
 
 
+def check_turntable(call, folder):
+    """Compare the native ExoBot test export to the editor after ZIP import."""
+    archive = (folder / "ExoBot.zip").read_bytes()
+    call("project_archive_import", data_url="data:application/zip;base64," +
+         base64.b64encode(archive).decode("ascii"))
+    frames = (0, 9, 18, 36, 54, 71)
+    size = (640, 480)
+    sheet = Image.new("RGB", (size[0]*len(frames), size[1]*2))
+    for i, n in enumerate(frames):
+        im = call("project_preview", frame=n, max_size=size[0])
+        assert im.size == size, im.size
+        if n == 0:
+            front = im
+        elif n == 71:
+            assert max(ImageStat.Stat(ImageChops.difference(im, front)).mean) < 1
+        else:
+            assert max(ImageStat.Stat(ImageChops.difference(im, front)).mean) > 1
+        png = subprocess.check_output([
+            "ffmpeg", "-v", "error", "-threads", "1", "-i", folder / "ExoBot.mp4",
+            "-vf", f"select=eq(n\\,{n})", "-frames:v", "1", "-c:v", "png",
+            "-threads", "1", "-f", "image2pipe", "-"], timeout=30)
+        decoded = Image.open(io.BytesIO(png)).convert("RGB")
+        assert decoded.size == size
+        diff = ImageChops.difference(im, decoded)
+        mae = sum(ImageStat.Stat(diff).mean)/3
+        print(f"ExoBot frame {n} RGB MAE {mae:.3f}")
+        assert mae < 5
+        sheet.paste(im, (i*size[0], 0))
+        sheet.paste(decoded, (i*size[0], size[1]))
+    sheet.save(folder / "preview-export.png")
+
+
 def check(process, options):
     def call(tool, **args):
         msg = dict(jsonrpc="2.0", id=1, method="tools/call",
@@ -178,6 +210,8 @@ def check(process, options):
         assert image.size == SIZE
         return image
 
+    if options.turntable:
+        return check_turntable(call, options.turntable)
     if options.audio:
         return check_audio(call)
     if options.media:
@@ -275,7 +309,9 @@ def check(process, options):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT/"target/release/exomotion")
     fixture = parser.add_mutually_exclusive_group()
+    fixture.add_argument("--turntable", type=Path, help="folder from the animated_model_archive test")
     fixture.add_argument("--audio", action="store_true", help="create and reopen the 120-marker ZIP")
     fixture.add_argument("--media", action="store_true", help="test video, image and audio limits instead")
     fixture.add_argument("--extrude", action="store_true", help="check extruded letters on a moving Null")
@@ -283,7 +319,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="exo-null-") as folder:
         env = dict(os.environ, EXOMOTION_PROJECT_PATH=folder+"/active.json",
                    EXOMOTION_PROJECTS_DIR=folder+"/library")
-        with subprocess.Popen([ROOT/"target/release/exomotion", "mcp-stdio"], env=env,
+        with subprocess.Popen([args.binary.resolve(), "mcp-stdio"], env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
             try:
                 check(proc, args)

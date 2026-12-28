@@ -4803,7 +4803,45 @@ mod editor_checks {
         assert_eq!([state.project.width, state.project.height], [1920, 1080]);
     }
     #[test]
-    fn phone_rotation_opens_one_projection() {
+    fn phone_panel_back_keeps_art_selected() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(360., 800.);
+        // Allow the initial layer selection to open Layer Actions first.
+        render_size(&ctx, &mut app, size, vec![]);
+        let id = app.editor.as_ref().unwrap().selected_layer.clone();
+        for tab in [
+            InspectorTab::BorderShadow,
+            InspectorTab::ColorFill,
+            InspectorTab::Blending,
+            InspectorTab::Effects,
+            InspectorTab::Transform,
+        ] {
+            let s = app.editor.as_mut().unwrap();
+            s.tab = tab;
+            s.inspector_open = true;
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            assert_eq!(app.editor.as_ref().unwrap().tab, tab, "panel setup");
+            let point = egui::pos2(
+                25.,
+                if tab == InspectorTab::Transform {
+                    560.
+                } else {
+                    605.
+                },
+            );
+            phone_gesture(&ctx, &mut app, size, point, point);
+            let s = app.editor.as_ref().unwrap();
+            assert_eq!(s.tab, InspectorTab::LayerActions, "{tab:?}");
+            assert_eq!(s.selected_layer, id);
+        }
+    }
+
+    #[test]
+    fn phone_rotation_stays_in_transform_without_adding_an_effect() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut app = editor();
@@ -4816,14 +4854,18 @@ mod editor_checks {
             for _ in 0..3 {
                 render_size(&ctx, &mut app, size, vec![]);
             }
-            let pos = phone_label(&ctx, &mut app, size, "3D Rotation  ›");
+            let pos = phone_label(&ctx, &mut app, size, "3D Rotation");
             phone_gesture(&ctx, &mut app, size, pos, pos);
             let s = app.editor.as_ref().unwrap();
-            assert_eq!(s.tab, InspectorTab::Effects, "{:?}", s.status);
-            let effects = &s.selected().unwrap().effects;
-            assert_eq!(effects.len(), 1);
-            assert_eq!(crate::motion_effects::key(&effects[0]), "flip");
-            assert_eq!(s.expanded_effect.as_ref(), Some(&effects[0].id));
+            assert_eq!(s.tab, InspectorTab::Transform);
+            assert!(s.orbit_open);
+            let angle = phone_label(&ctx, &mut app, size, "Angle");
+            phone_gesture(&ctx, &mut app, size, angle, angle);
+            let s = app.editor.as_ref().unwrap();
+            assert_eq!(s.selected().unwrap().orbit, [-23., 35., 0.]);
+            assert!(s.selected().unwrap().effects.is_empty());
+            crate::mobile::back(app.editor.as_mut().unwrap());
+            assert!(!app.editor.as_ref().unwrap().orbit_open);
         }
     }
 
@@ -5315,14 +5357,21 @@ mod editor_checks {
                 .unwrap()
                 .1
                 .center();
-            for pos in [badge + Vec2::X * 18., badge] {
+            for (tap, pos) in [badge + Vec2::X * 18., badge, badge]
+                .into_iter()
+                .enumerate()
+            {
                 phone_gesture(&ctx, &mut app, size, pos, pos);
                 let s = app.editor.as_ref().unwrap();
                 assert!(!egui::Popup::is_any_open(&ctx));
                 assert_eq!(s.timecode(), "00:13:26");
-                assert_eq!(s.markers, vec![frame as f32 / 60.]);
+                if tap == 1 {
+                    assert!(s.markers.is_empty());
+                } else {
+                    assert_eq!(s.markers, vec![frame as f32 / 60.]);
+                }
                 assert_eq!(s.selected_layer, selection);
-                assert_eq!(s.undo_stack.len(), history + 1);
+                assert_eq!(s.undo_stack.len(), history + tap + 1);
             }
             phone_gesture(&ctx, &mut app, size, badge, badge + Vec2::X * 48.);
             let s = app.editor.as_mut().unwrap();
@@ -5399,7 +5448,7 @@ mod editor_checks {
         assert_eq!(st.layers[0].transform_keyframes[0].time_sec, 0.);
         assert_eq!(st.duration_sec, duration);
         assert_eq!(st.undo_stack.len(), history);
-        phone_gesture_after_hold(&ctx, &mut app, size, start, start + Vec2::X * 100., 3.01);
+        phone_gesture_after_hold(&ctx, &mut app, size, start, start + Vec2::X * 100., 0.51);
         let st = app.editor.as_mut().unwrap();
         assert_eq!(st.undo_stack.len(), history + 1);
         assert_eq!(st.layers[0].start_sec, 1.);

@@ -48,20 +48,34 @@ to zoom the canvas.
 
 ## Animate 3D type
 
-For a title flip, select the text and choose **Move & Transform → Rotation →
-3D Rotation**. Animate X for a horizontal hinge or Y for a vertical hinge.
-This opens the layer’s Flip effect. Add **Text Spacing** to animate the space
-between words separately from character tracking.
+Select text, a shape, an image, or a video. Open **Move & Transform → Rotation → 3D Rotation**. Try **Angle**, then move **Tilt X** up or **Turn Y** sideways. **Roll Z** turns the artwork in its own plane. For a full turn, set **Turn Y** to 0° on the first key and 360° on the last key. **Lens** increases perspective. Choose **Front** to face the viewer again. At exactly 90° a flat title can become invisible.
 
-For solid lettering, choose **Effects → Raster Extrude** on a text layer.
-Start with **Position** at (0, 0) and **Depth** at 0.125. Give **Interior Color**
-a contrasting shade, turn **Interior** up to 100%, then animate **Rotation Y**
-from −75° to 0° to reveal the face. Use **Rotation X** for a second tilt.
+To animate a turn, choose **Angle** and tap the keyframe diamond. Move the playhead forward, tap the diamond again and choose **Front**. Open the graph to change the easing. The channel strip appears in the graph and keyframe editor. The main panel keeps the four transform tools at the right edge. Older projects can still render their 3D effects.
 
 To stagger the letters, put each on its own text layer and offset the rotation
 keys by three frames per letter. Select the letters together and choose
 **+ New Null parent** in the linked circles menu. Animate the Null for the
 whole word's movement. Tap **Null ▶** to check the result without guides.
+
+## Import a 3D model
+
+Choose **Add → Object → 3D model** on a phone or **Add → Media → Import 3D model** in either layout. Select one model. The editor opens its rotation controls after import.
+
+| File | What to select |
+| --- | --- |
+| GLB | A self-contained file with a triangle mesh and regular, non-sparse vertex data |
+| glTF | The JSON file and its local .bin file together on Android |
+| OBJ | The model and an optional .mtl with the same base name |
+| FBX | A file containing mesh geometry |
+| BLEND | On desktop, install Blender 4.3 or later on PATH. Open only files you trust. For Android, first export a GLB or transfer a project saved after desktop import. |
+
+Keep source files within 16 MiB and scenes within 20,000 triangles. ExoMotion stores the normalized mesh and base colors in the project. Each imported scene becomes one layer. Animate the layer using transform keys. Texture maps, rig controls and source animation clips are not imported. Separate model layers follow timeline stacking order. Depth testing happens inside each model.
+
+## Resize and place marks
+
+Drag a middle handle to change only width or height while the opposite edge stays put. Drag a corner to scale both dimensions. Use the chain control under **Scale** to link or unlink the aspect ratio. Swipe the scale and skew rulers for fine changes.
+
+Tap the timecode to add a small red flag. Tap again on the same frame to remove it. Undo restores the previous marker state. A swipe across the timestamp scrubs.
 
 ## Keyboard shortcuts
 
@@ -75,7 +89,7 @@ before using a shortcut.
 | L | Toggle looping. Playback stops on the last visible frame by default. |
 | Home / End | First / last frame |
 | Left / Right | Step one frame, or ten frames with Shift |
-| M | Place a marker on the displayed frame |
+| M | Add or remove a marker on the displayed frame |
 | Ctrl + Left / Right | Previous / next marker |
 | Shift + M | Toggle multi-select |
 | Ctrl + Shift + A | Select all layers in the current group |
@@ -114,7 +128,7 @@ empty space beside it before dragging. This also works on desktop. Release
 over the target row to commit the new order. Press Escape to cancel.
 
 On mobile you can also swipe across a clip to scrub, even when it is selected.
-To move the clip, hold its body still for **3 seconds**. When the bar fills
+To move the clip, hold its body still for **0.5 seconds**. When the bar fills
 and **Drag to move** appears, drag horizontally without lifting your finger.
 A swipe that started earlier stays a scrub until you lift your finger.
 On desktop with a mouse, drag the clip body directly. Moving a clip moves

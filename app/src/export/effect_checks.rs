@@ -798,6 +798,7 @@ fn motion_keys(l: &mut crate::state::Layer) {
             z: 0.,
             scale: l.scale,
             rotation: 0.,
+            orbit: [0.; 3],
             skew_x: 0.,
             skew_y: 0.,
             aspect_lock: true,

@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 pub(super) enum Pick {
     Visual(Asset),
+    Model(String, crate::spatial::Model),
     Audio(String, crate::audio::Prepared),
     Library(Vec<Item>),
 }
@@ -28,7 +29,9 @@ impl Picker {
         self.next().map(|result| {
             result.and_then(|item| match item {
                 Pick::Visual(asset) => Ok(asset),
-                Pick::Audio(..) | Pick::Library(_) => Err("Choose a photo or video".into()),
+                Pick::Audio(..) | Pick::Library(_) | Pick::Model(..) => {
+                    Err("Choose a photo or video".into())
+                }
             })
         })
     }
@@ -43,6 +46,40 @@ impl Picker {
         result.transpose()
     }
 
+    pub(super) fn model(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let choose = || -> ResultItem {
+                #[cfg(target_os = "android")]
+                let files = crate::android::pick("model", true)?;
+                #[cfg(target_os = "android")]
+                let paths: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
+                #[cfg(not(target_os = "android"))]
+                let paths = rfd::FileDialog::new()
+                    .set_title("3D model and optional .bin or .mtl")
+                    .add_filter(
+                        "3D model",
+                        &["obj", "fbx", "glb", "gltf", "blend", "bin", "mtl"],
+                    )
+                    .pick_files()
+                    .unwrap_or_default();
+                if paths.is_empty() {
+                    return Ok(None);
+                }
+                let (name, model) = crate::spatial::load(&paths)?;
+                Ok(Some(Pick::Model(name, model)))
+            };
+            let result = std::panic::catch_unwind(choose)
+                .unwrap_or_else(|_| Err("Unable to read model".into()));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
     pub(super) fn start(&mut self, ctx: &egui::Context, audio: bool, multiple: bool) {
         if self.busy() {
             return;

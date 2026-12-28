@@ -47,6 +47,7 @@ fn measure_native_export() {
                 z: 0.,
                 scale: [0.4, 0.4],
                 rotation: angle,
+                orbit: [0.; 3],
                 skew_x: 0.,
                 skew_y: 0.,
                 aspect_lock: false,

@@ -59,7 +59,7 @@ pub(super) const ALL: &[Skill] = &[
     topic!("transform", "Position, scale, pivot and rotation"),
     topic!("keyframes", "Independent channels and cubic curves"),
     topic!("camera", "Camera view and depth"),
-    topic!("rotation_3d", "Perspective rotation with Flip"),
+    topic!("rotation_3d", "Native perspective rotation"),
     topic!("text", "Editable titles and imported fonts"),
     topic!("timeline", "Move, trim, split and beat markers"),
     topic!("layers", "Select, order, align and duplicate"),

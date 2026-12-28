@@ -824,7 +824,7 @@ dependencies = [
 
 [[package]]
 name = "exomotion-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "android-activity",
  "base64",
@@ -835,6 +835,7 @@ dependencies = [
  "exomotion-shared",
  "getrandom",
  "gif",
+ "gltf",
  "image",
  "jni 0.21.1",
  "pollster",
@@ -849,6 +850,7 @@ dependencies = [
  "symphonia",
  "tempfile",
  "ttf-parser",
+ "ufbx",
  "unicode-segmentation",
  "windows-sys 0.61.2",
  "zip",
@@ -856,14 +858,14 @@ dependencies = [
 
 [[package]]
 name = "exomotion-health"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "exomotion-raster"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "bytemuck",
  "epaint",
@@ -873,7 +875,7 @@ dependencies = [
 
 [[package]]
 name = "exomotion-shared"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -881,7 +883,7 @@ dependencies = [
 
 [[package]]
 name = "exomotion-tools"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "exomotion-shared",
  "image",
@@ -1106,6 +1108,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "gltf"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3ce1918195723ce6ac74e80542c5a96a40c2b26162c1957a5cd70799b8cacf7"
+dependencies = [
+ "byteorder",
+ "gltf-json",
+ "lazy_static",
+ "serde_json",
+]
+
+[[package]]
+name = "gltf-derive"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "14070e711538afba5d6c807edb74bcb84e5dbb9211a3bf5dea0dfab5b24f4c51"
+dependencies = [
+ "inflections",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gltf-json"
+version = "1.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e6176f9d60a7eab0a877e8e96548605dedbde9190a7ae1e80bbcc1c9af03ab14"
+dependencies = [
+ "gltf-derive",
+ "serde",
+ "serde_derive",
+ "serde_json",
+]
+
+[[package]]
 name = "glutin"
 version = "0.32.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1292,6 +1330,12 @@ dependencies = [
  "equivalent",
  "hashbrown 0.17.2",
 ]
+
+[[package]]
+name = "inflections"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a257582fdcde896fd96463bf2d40eefea0580021c0712a0e2b028b60b47a837a"
 
 [[package]]
 name = "itertools"
@@ -2132,7 +2176,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54a351c59c9045dfd196da7bc84279dbe6d891c2fc0bb19b988de169dd60f1c9"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3063,6 +3107,15 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "ufbx"
+version = "0.11.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c3d27f38be3c988016adb527b782f326ec92aa528fbc1c730412cf64ea21db"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "unicode-general-category"

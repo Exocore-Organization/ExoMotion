@@ -28,7 +28,9 @@ pub(super) struct Playback {
 fn expensive(layers: &[Layer]) -> bool {
     layers.iter().any(|l| {
         l.visible
-            && (l.effects.iter().any(|e| e.enabled && e.strength > 0.) || expensive(&l.children))
+            && (l.model.is_some()
+                || l.effects.iter().any(|e| e.enabled && e.strength > 0.)
+                || expensive(&l.children))
     })
 }
 impl Worker {

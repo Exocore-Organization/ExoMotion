@@ -1,8 +1,13 @@
 //! Keep a draft separate from the project until Done. Orbit and zoom are
-//! inspection controls; only Use view changes the animated composition pose.
+//! inspection controls. The camera track stores the rendered pose.
 use super::*;
+mod adjust;
+mod compact;
+mod lanes;
+mod sequence;
 use crate::state::EditorState;
 use egui::{Align2, FontId, Sense, Stroke};
+use sequence::Sequence;
 const AXES: [Color32; 3] = [
     Color32::from_rgb(255, 96, 97),
     Color32::from_rgb(72, 215, 138),
@@ -76,6 +81,8 @@ enum Tool {
     Text,
 }
 pub(crate) struct Studio {
+    seq: Sequence,
+    lanes: lanes::Lanes,
     name: String,
     target: Option<String>,
     source: Option<Arc<Model>>,
@@ -84,16 +91,24 @@ pub(crate) struct Studio {
     pose: Point,
     zoom: f32,
     pan: Vec2,
+    focus_point: Option<Point>,
     ortho: bool,
     grid: bool,
     xray: bool,
     panel: bool,
+    compact: bool,
+    phone: bool,
+    folded: bool,
+    search: String,
+    track_reveal: bool,
     active: usize,
     tool: Tool,
+    adjust: adjust::Adjust,
     axis: Option<(usize, Vec2)>,
     text: String,
     depth: f32,
     texture: Option<egui::TextureHandle>,
+    window: Option<(f32, Vec2)>,
     ids: Vec<u16>,
     dirty: bool,
     pub(crate) message: String,
@@ -112,6 +127,7 @@ pub(crate) fn edit(s: &mut EditorState) {
     studio.source = Some(m.clone());
     studio.view = layer.orbit;
     studio.pose = layer.orbit;
+    studio.initialize(s);
     s.studio = Some(Box::new(studio));
     s.playing = false;
 }
@@ -120,7 +136,9 @@ pub(crate) fn open_import(s: &mut EditorState, name: String, m: Model) {
     if let Some(st) = s.studio.as_mut() {
         st.add(m);
     } else {
-        s.studio = Some(Box::new(Studio::new(name, m)));
+        let mut st = Studio::new(name, m);
+        st.initialize(s);
+        s.studio = Some(Box::new(st));
     }
 }
 pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
@@ -147,11 +165,18 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
             }
         }
         if ui.add_sized(size, egui::Button::new("3D Scene")).clicked() {
-            let st = Studio::new("3D Scene".into(), Model::cube());
+            let mut st = Studio::new("3D Scene".into(), Model::cube());
+            st.initialize(s);
             s.studio = Some(Box::new(st));
             s.playing = false;
         }
     });
+    if ui
+        .add_sized([w, 32.], egui::Button::new("3D Character"))
+        .clicked()
+    {
+        open_import(s, "Character".into(), Model::figure());
+    }
     ui.small("BLEND · OBJ · FBX · GLB · glTF");
     ui.small("Roblox · RBXL · RBXLX · RBXM · RBXMX");
     if let Some(msg) = &s.status {
@@ -164,40 +189,64 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
     };
     let ctx = ui.ctx().clone();
     let busy = s.media_browser.busy();
-    let back = ctx
-        .input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::BrowserBack))
+    let back = !st.entering()
+        && ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::BrowserBack))
         && !egui::Popup::is_any_open(&ctx)
         && !ctx.egui_wants_keyboard_input();
     let mut cancel = false;
     let mut done = false;
     let p = crate::theme::palette();
+    st.compact = ui.available_width() <= 760. || ui.available_height() < 520.;
+    // Include mobile-width preview windows as well as phones in landscape.
+    st.phone = crate::app::is_mobile_layout(ctx.content_rect().width())
+        || (st.compact
+            && matches!(
+                ctx.os(),
+                egui::os::OperatingSystem::Android | egui::os::OperatingSystem::IOS
+            ));
     ui.spacing_mut().interact_size.y = 31.;
+    if st.compact {
+        ui.spacing_mut().item_spacing = Vec2::new(5., 4.);
+        ui.spacing_mut().button_padding = Vec2::new(7., 5.);
+    }
     ui.painter().rect_filled(ui.max_rect(), 0., p.surface);
+    let inset = if st.compact { 6. } else { 0. };
+    ui.add_space(inset);
     ui.horizontal(|ui| {
+        ui.add_space(inset);
         cancel = ui
             .add_enabled(
                 !busy,
                 egui::Button::new("Cancel").min_size(Vec2::new(52., 34.)),
             )
             .clicked();
-        if ui.available_width() >= 278. {
+        if !st.compact || ui.available_width() >= 336. {
             ui.strong("3D Scene");
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(inset);
             done = ui
                 .add_enabled(
                     !busy,
-                    egui::Button::new("Done").min_size(Vec2::new(52., 34.)),
+                    if st.compact {
+                        egui::Button::new(egui::RichText::new("Done").strong().color(p.ink))
+                            .fill(p.mint)
+                            .stroke(Stroke::NONE)
+                            .min_size(Vec2::new(58., 36.))
+                    } else {
+                        egui::Button::new("Done").min_size(Vec2::new(52., 34.))
+                    },
                 )
                 .clicked();
             ui.menu_button("+ Add", |ui| {
-                for label in ["Import model", "Cube", "3D Text"] {
+                for label in ["Import model", "Cube", "3D Text", "Character"] {
                     if ui
                         .add_sized([124., 32.], egui::Button::new(label))
                         .clicked()
                     {
                         match label {
                             "Cube" => st.add(Model::cube()),
+                            "Character" => st.add(Model::figure()),
                             "3D Text" => {
                                 if let Ok(m) = lettering::make("Text", 0.16) {
                                     st.add(m);
@@ -220,37 +269,56 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
         s.studio = Some(st);
         return;
     }
-    let mut view = area;
-    let mut panel = area;
-    let wide = area.width() > 760.;
-    if st.panel {
-        if wide {
-            panel.min.x = area.right() - 300.;
-            view.max.x = panel.left();
-        } else {
-            panel.min.y = area.bottom()
-                - (area.height() * 0.41)
-                    .clamp(150., 267.)
-                    .min(area.height() * 0.6);
-            view.max.y = panel.top();
-        }
+    let (mut view, panel, timeline) = st.layout(area);
+    // On short displays the swipe strip lives under the viewport, so
+    // the right-hand panel can still show both values and keyframes.
+    let separate_strip = st.compact
+        && st.adjusting()
+        && !(st.phone && st.folded)
+        && panel.is_some_and(|r| r.left() >= view.right());
+    if separate_strip {
+        let mut strip = view;
+        strip.min.y = strip.bottom() - 52.;
+        view.max.y = strip.top();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(strip.shrink(6.)), |ui| {
+            st.adjustment_bar(ui)
+        });
     }
+    ui.painter()
+        .rect_filled(timeline, 0., if st.compact { p.tracks } else { p.panel });
+    ui.scope_builder(egui::UiBuilder::new().max_rect(timeline.shrink(4.)), |ui| {
+        ui.set_clip_rect(timeline);
+        st.tracks(ui, s);
+    });
     ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| {
         ui.set_clip_rect(view);
         st.viewport(ui, view);
     });
-    if st.panel {
+    if let Some(panel) = panel {
         ui.painter().rect_filled(panel, 0., p.panel);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink(8.)), |ui| {
+        let inset = if st.phone && !st.seq.camera { 6. } else { 8. };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(panel.shrink(inset)), |ui| {
             ui.set_clip_rect(panel);
-            if wide && panel.height() > 520. {
-                st.outliner(ui, (panel.height() * 0.42).min(360.));
+            if st.compact {
+                st.mobile_panel(ui, !separate_strip);
+            } else {
+                if panel.height() > 520. {
+                    st.outliner(ui, (panel.height() * 0.42).min(360.));
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("object-details")
+                    .show(ui, |ui| st.details(ui));
             }
-            egui::ScrollArea::vertical()
-                .id_salt("object-details")
-                .show(ui, |ui| st.details(ui));
         });
     }
+    if st.compact {
+        ui.painter().hline(
+            timeline.x_range(),
+            timeline.top(),
+            Stroke::new(1., p.border),
+        );
+    }
+    st.number_pad(&ctx);
     if busy {
         st.message = "Loading model…".into();
         ctx.request_repaint_after(std::time::Duration::from_millis(60));
@@ -278,8 +346,7 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
         {
             st.message = "Layer changed outside the scene. Cancel and reopen.".into();
         } else {
-            let time = s.playhead_sec;
-            let tolerance = 0.5 / s.fps();
+            let time = st.seq.frame as f32 / st.seq.fps;
             if st.target.is_none() {
                 super::insert(s, &st.name, st.model);
             } else {
@@ -287,11 +354,14 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
                 s.selected_mut().unwrap().model = Some(Arc::new(st.model));
             }
             if let Some(l) = s.selected_mut() {
-                if l.orbit != st.pose {
+                l.model_origin_sec = Some(st.seq.origin);
+                if st.target.is_none() {
                     l.orbit = st.pose;
-                    l.update_pose_keys(time, tolerance);
                 }
+                st.seq.write_camera(l, st.pose);
             }
+            s.markers = st.seq.marks;
+            s.seek(time);
             s.dirty = true;
             s.preview_frames.invalidate();
             return;
@@ -305,6 +375,8 @@ impl Studio {
             model.parts.push(Part::new(0, &name));
         }
         let mut s = Self {
+            seq: Sequence::default(),
+            lanes: lanes::Lanes::default(),
             name,
             target: None,
             source: None,
@@ -313,26 +385,38 @@ impl Studio {
             pose: [-16., 28., 20.],
             zoom: 1.,
             pan: Vec2::ZERO,
+            focus_point: None,
             ortho: false,
             grid: true,
             xray: false,
             panel: true,
+            compact: false,
+            phone: false,
+            folded: true,
+            search: String::new(),
+            track_reveal: false,
             active: 0,
             tool: Tool::Move,
+            adjust: adjust::Adjust::default(),
             axis: None,
             text: String::new(),
             depth: 0.16,
             texture: None,
+            window: None,
             ids: vec![],
             dirty: true,
             message: String::new(),
         };
+        s.lanes.prepare(&s.model);
         s.select(0);
         s.message = std::mem::take(&mut s.model.import_note);
         s
     }
     fn select(&mut self, i: usize) {
-        self.dirty |= self.active != i;
+        self.track_reveal |= self.active != i || self.seq.camera;
+        self.dirty |= self.active != i || self.seq.camera;
+        self.seq.camera = false;
+        self.seq.camera_view = false;
         self.active = i;
         self.message.clear();
         if let Some((text, d)) = &self.model.parts[i].text {
@@ -353,6 +437,7 @@ impl Studio {
         let start = self.model.parts.len();
         for p in &mut m.parts {
             p.start += self.model.faces.len();
+            p.parent = p.parent.and_then(|j| j.checked_add(start));
         }
         self.model.faces.extend(m.faces);
         self.model.parts.extend(m.parts);
@@ -366,11 +451,65 @@ impl Studio {
         let end = self.model.end(i);
         self.model.faces.drain(start..end);
         self.model.parts.remove(i);
+        for p in &mut self.model.parts {
+            p.parent = p
+                .parent
+                .filter(|&j| j != i)
+                .map(|j| if j > i { j - 1 } else { j });
+        }
         for p in &mut self.model.parts[i..] {
             p.start -= end - start;
         }
         self.select(i.min(self.model.parts.len() - 1));
         self.dirty = true;
+    }
+    fn split_letters(&mut self) {
+        let i = self.active;
+        let p = &self.model.parts[i];
+        let Ok(mut letters) = lettering::build(&self.text, self.depth, true) else {
+            self.message = "Apply valid text before splitting".into();
+            return;
+        };
+        let count = letters.parts.len();
+        if count < 2
+            || count + self.model.parts.len() - 1 > MAX_PARTS
+            || self.model.end(i) - p.start != letters.faces.len()
+        {
+            self.message = "Use at least two letters and stay under 256 objects".into();
+            return;
+        }
+        // Retain the original coordinate space and pivot of each keyed pose
+        // when replacing the word with individually selectable glyphs.
+        for letter in &mut letters.parts {
+            letter.start += p.start;
+            letter.color = p.color;
+            letter.hidden = p.hidden;
+            letter.parent = p.parent;
+            let pivot = letter.pivot;
+            let recenter = |mut pose: motion::Pose| {
+                let dest = motion::Matrix::local(p.pivot, pose).point(pivot);
+                pose.offset = std::array::from_fn(|j| dest[j] - pivot[j]);
+                pose
+            };
+            letter.set_pose(recenter(p.pose()));
+            letter.keys = p
+                .keys
+                .iter()
+                .map(|k| motion::Key {
+                    pose: recenter(k.pose),
+                    ..*k
+                })
+                .collect();
+        }
+        self.model.parts.splice(i..=i, letters.parts);
+        for part in &mut self.model.parts {
+            if let Some(parent) = part.parent.as_mut().filter(|v| **v > i) {
+                *parent = parent.saturating_add(count - 1);
+            }
+        }
+        self.select(i);
+        self.dirty = true;
+        self.message = "Each letter now has a track".into();
     }
     fn set_text(&mut self) {
         match lettering::make(&self.text, self.depth) {
@@ -464,6 +603,10 @@ impl Studio {
         }
     }
     fn details(&mut self, ui: &mut egui::Ui) {
+        if self.seq.camera {
+            self.camera_controls(ui);
+            return;
+        }
         let i = self.active;
         let mut pick = i;
         ui.horizontal(|ui| {
@@ -509,6 +652,11 @@ impl Studio {
             }
         });
         ui.separator();
+        self.properties(ui, true);
+        self.scene_actions(ui);
+    }
+    fn properties(&mut self, ui: &mut egui::Ui, inline_strip: bool) {
+        let i = self.active;
         if self.tool == Tool::Text {
             let typed = ui
                 .add(
@@ -522,6 +670,9 @@ impl Studio {
                 .changed();
             if typed || extruded {
                 self.set_text();
+            }
+            if ui.button("Split letters").clicked() {
+                self.split_letters();
             }
         } else if self.tool == Tool::Light {
             let mut light = self.model.light.unwrap_or([-0.4, -0.6, 1.]);
@@ -545,9 +696,9 @@ impl Studio {
                 self.dirty = true;
             }
         } else {
-            let p = &mut self.model.parts[i];
-            let previous = (p.angles, p.scale, p.offset, p.color);
             if self.tool == Tool::Material {
+                let p = &mut self.model.parts[i];
+                let before = p.color;
                 let mut rgb = p.color.unwrap_or(self.model.faces[p.start].1);
                 ui.horizontal(|ui| {
                     if ui.color_edit_button_srgb(&mut rgb).changed() {
@@ -557,37 +708,62 @@ impl Studio {
                         p.color = None;
                     }
                 });
+                self.dirty |= before != p.color;
             } else {
-                let (v, range, step) = match self.tool {
-                    Tool::Rotate => (&mut p.angles, -360.0..=360., 0.5),
-                    Tool::Scale => (&mut p.scale, 0.01..=5., 0.01),
-                    _ => (&mut p.offset, -1.0..=1., 0.002),
-                };
-                ui.columns(3, |cols| {
-                    for j in 0..3 {
-                        cols[j].horizontal(|ui| {
-                            ui.colored_label(AXES[j], ["X", "Y", "Z"][j]);
-                            ui.add(
-                                egui::DragValue::new(&mut v[j])
-                                    .range(range.clone())
-                                    .speed(step)
-                                    .max_decimals(3),
-                            );
-                        });
+                self.transform_fields(ui);
+                if inline_strip {
+                    self.adjustment_bar(ui);
+                }
+                if !self.compact {
+                    let p = &mut self.model.parts[i];
+                    ui.small(if p.keys.is_empty() {
+                        "Tap the diamond to start animating."
+                    } else {
+                        "Auto key on · Move the playhead and edit."
+                    });
+                    if ui.button("Reset transform").clicked() {
+                        p.offset = [0.; 3];
+                        p.angles = [0.; 3];
+                        p.scale = [1.; 3];
+                        self.record(false);
                     }
-                });
-                ui.label("Drag a handle or tap a number to type.");
-                if ui.button("Reset transform").clicked() {
-                    p.offset = [0.; 3];
-                    p.angles = [0.; 3];
-                    p.scale = [1.; 3];
                 }
             }
-            self.dirty |= previous != (p.angles, p.scale, p.offset, p.color);
+            if !self.compact && self.tool != Tool::Material {
+                self.parent_picker(ui);
+                if self.tool == Tool::Rotate {
+                    ui.horizontal(|ui| {
+                        ui.label("Pivot");
+                        let part = &mut self.model.parts[i];
+                        for (j, v) in part.pivot.iter_mut().enumerate() {
+                            self.dirty |= ui
+                                .add(
+                                    egui::DragValue::new(v)
+                                        .prefix(["X ", "Y ", "Z "][j])
+                                        .speed(0.002)
+                                        .range(-2.0..=2.),
+                                )
+                                .changed();
+                        }
+                    });
+                }
+            }
         }
+    }
+    fn scene_actions(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Fit scene").clicked() {
+            if ui
+                .add_enabled(
+                    self.model
+                        .parts
+                        .iter()
+                        .all(|p| p.keys.is_empty() && p.parent.is_none()),
+                    egui::Button::new("Fit scene"),
+                )
+                .on_disabled_hover_text("Fit the scene before linking or animating objects")
+                .clicked()
+            {
                 self.fit_objects();
             }
             ui.small(format!(
@@ -600,21 +776,81 @@ impl Studio {
             }
         });
     }
+    fn view_choices(&mut self, ui: &mut egui::Ui) {
+        for (name, a, b) in [
+            ("Perspective", -16., 28.),
+            ("Front", 0., 0.),
+            ("Back", 0., 180.),
+            ("Left", 0., 90.),
+            ("Right", 0., -90.),
+            ("Top", -90., 0.),
+            ("Bottom", 90., 0.),
+        ] {
+            if ui.add_sized([105., 30.], egui::Button::new(name)).clicked() {
+                self.view = [a, b, 20.];
+                self.ortho = name != "Perspective";
+                ui.close();
+            }
+        }
+    }
+    fn use_view(&mut self) {
+        self.pose = self.view;
+        self.seq.camera = true;
+        self.seq.camera_dirty = true;
+        self.record(false);
+        self.seq.camera = false;
+        self.ortho = false;
+        self.dirty = true;
+        self.message = "Angle set for the timeline".into();
+    }
+    fn inspection_world(&self) -> Vec<motion::Matrix> {
+        let mut world = self.model.transforms(None);
+        if let Some(shot) = &self.model.shot {
+            let frame = shot.sample(self.seq.time());
+            for (m, part) in world.iter_mut().zip(&self.model.parts) {
+                if let Some(track) = shot.placement(&part.name, frame) {
+                    *m = track.child(*m);
+                }
+            }
+        }
+        world
+    }
     fn viewport(&mut self, ui: &mut egui::Ui, r: Rect) {
         let paint = ui.painter_at(r);
         paint.rect_filled(r, 0., Color32::from_rgb(23, 26, 34));
         let response = ui.interact(r, ui.scope_id().with("orbit"), Sense::click_and_drag());
-        let mut proj = Projection::new(self.view, 1.);
-        if self.ortho {
+        let camera = self.seq.camera_view;
+        let mut proj = Projection::new(if camera { self.pose } else { self.view }, 1.);
+        if self.ortho && !camera {
             proj.lens = 0.;
         }
-        let size = Vec2::splat(r.width().min(r.height()) * self.zoom);
-        let area = Rect::from_center_size(r.center() + self.pan, size);
+        let mut size = Vec2::splat(r.width().min(r.height()) * if camera { 1. } else { self.zoom });
+        if camera && self.model.shot.is_some() {
+            size.x = r.width().min(r.height() * 16. / 9.);
+            size.y = size.x * 9. / 16.;
+        }
+        let world = if camera && self.model.shot.is_some() {
+            Vec::new()
+        } else {
+            self.inspection_world()
+        };
+        // Anchor inspection to a 3D point, so rotating the view or hiding
+        // the inspector keeps a focused part in frame even at high zoom.
+        let shift = if camera {
+            Vec2::ZERO
+        } else {
+            self.pan
+                - self.focus_point.map_or(Vec2::ZERO, |c| {
+                    let [x, y, z] = proj.rotate(c);
+                    size * Vec2::new(x, y) * proj.zoom / (1. - z * proj.lens).max(0.1)
+                })
+        };
+        let area = Rect::from_center_size(r.center() + shift, size);
         let screen = |p: Point| {
             let [x, y, z] = proj.rotate(p);
-            area.center() + size * Vec2::new(x, y) / (1. - z * proj.lens).max(0.1)
+            area.center() + size * Vec2::new(x, y) * proj.zoom / (1. - z * proj.lens).max(0.1)
         };
-        if self.grid {
+        if self.grid && !camera {
             for i in -12..=12 {
                 let t = i as f32 / 10.;
                 for k in [0, 2] {
@@ -628,17 +864,47 @@ impl Studio {
                 }
             }
         }
-        let moving = response.dragged() || ui.input(|i| i.multi_touch().is_some());
+        let moving = self.seq.playing.is_some()
+            || response.dragged()
+            || ui.input(|i| i.multi_touch().is_some());
+        // Rasterize the visible square at close zoom. Enlarging a thumbnail
+        // of the whole world would leave tiny parts with just a few pixels.
+        let mut draw = area;
+        let mut projection = proj;
+        if !camera && area.width() > r.size().max_elem() {
+            let side = r.size().max_elem();
+            let half = Vec2::splat(side * 0.5);
+            let c = r.center().max(area.min + half).min(area.max - half);
+            draw = Rect::from_center_size(c, Vec2::splat(side));
+            projection.zoom *= area.width() / side;
+            projection.raster_offset = (area.center() - c) / side;
+        }
+        let window = (projection.zoom, projection.raster_offset);
+        if self.window != Some(window) {
+            self.window = Some(window);
+            self.dirty = true;
+        }
         let n = Preview3d::current(ui.ctx()).studio_side(
-            (area.width() * ui.ctx().pixels_per_point()).ceil() as usize,
+            (draw.width() * ui.ctx().pixels_per_point()).ceil() as usize,
             moving,
         );
         if self.dirty || self.texture.as_ref().is_none_or(|t| t.resolution()[0] != n) {
             self.ids.clear();
             self.ids.resize(n * n, u16::MAX);
-            let mut im = self.model.raster(proj, n, Some(&mut self.ids));
+            let mut im = if let Some(shot) = self.model.shot.as_ref().filter(|_| camera) {
+                shot.image_at(
+                    &self.model,
+                    shot.sample(self.seq.time()),
+                    n,
+                    self.pose,
+                    None,
+                )
+            } else {
+                self.model
+                    .raster_world(projection, n, Some(&mut self.ids), &world)
+            };
             // Mark visible silhouette pixels only in the editor texture.
-            if self.model.parts.len() > 1 {
+            if !camera && self.model.parts.len() > 1 && self.seq.playing.is_none() {
                 let id = self.active as u16;
                 let pixels = im.pixels_mut();
                 for (i, &hit) in self.ids.iter().enumerate() {
@@ -666,9 +932,29 @@ impl Studio {
             }
             self.dirty = false;
         }
+        if camera {
+            let mut mesh = egui::Mesh::with_texture(self.texture.as_ref().unwrap().id());
+            mesh.add_rect_with_uv(
+                area,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
+                Color32::WHITE,
+            );
+            mesh.rotate(
+                egui::emath::Rot2::from_angle(self.seq.roll.to_radians()),
+                area.center(),
+            );
+            paint.add(egui::Shape::mesh(mesh));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(7.)), |ui| {
+                if Self::overlay(ui, "Work view").clicked() {
+                    self.select(self.active);
+                    self.dirty = true;
+                }
+            });
+            return;
+        }
         paint.image(
             self.texture.as_ref().unwrap().id(),
-            area,
+            draw,
             Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
             Color32::WHITE.gamma_multiply(if self.xray { 0.32 } else { 1. }),
         );
@@ -679,7 +965,7 @@ impl Studio {
             egui::StrokeKind::Inside,
         );
         let part = &self.model.parts[self.active];
-        let center = part.center();
+        let center = world[self.active].point(part.pivot);
         let origin = screen(center);
         let mut handles = Vec::with_capacity(3);
         let triad = Pos2::new(r.right() - 42., r.top() + 78.);
@@ -689,18 +975,30 @@ impl Studio {
             let [x, y, _] = proj.rotate(axis);
             let v = Vec2::new(x, y);
             let color = AXES[j];
-            let end = triad + v * 27.;
-            paint.line_segment([triad, end], Stroke::new(1.5, color));
-            paint.circle_filled(end, 8., color);
-            paint.text(
-                end,
-                Align2::CENTER_CENTER,
-                ["X", "Y", "Z"][j],
-                FontId::proportional(11.),
-                Color32::BLACK,
-            );
+            if !self.compact {
+                let end = triad + v * 27.;
+                paint.line_segment([triad, end], Stroke::new(1.5, color));
+                paint.circle_filled(end, 8., color);
+                paint.text(
+                    end,
+                    Align2::CENTER_CENTER,
+                    ["X", "Y", "Z"][j],
+                    FontId::proportional(11.),
+                    Color32::BLACK,
+                );
+            }
             if !part.hidden && matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Scale) {
-                let dir = screen(std::array::from_fn(|k| center[k] + axis[k] * 0.05)) - origin;
+                let direction = part
+                    .parent
+                    .and_then(|i| world.get(i))
+                    .map_or(axis, |m| m.vector(axis));
+                let direction = self
+                    .model
+                    .shot
+                    .as_ref()
+                    .and_then(|shot| shot.placement(&part.name, shot.sample(self.seq.time())))
+                    .map_or(direction, |track| track.vector(direction));
+                let dir = screen(std::array::from_fn(|k| center[k] + direction[k] * 0.05)) - origin;
                 if dir.length() > 1.0 {
                     let tip = origin + dir.normalized() * 57.;
                     paint.line_segment([origin, tip], Stroke::new(2., color));
@@ -723,8 +1021,16 @@ impl Studio {
                 i.smooth_scroll_delta.y,
             )
         });
+        let old_zoom = (self.zoom, self.pan);
         if response.hovered() || response.dragged() {
-            self.zoom = (self.zoom * pinch * (wheel * 0.002).exp()).clamp(0.35, 3.);
+            let anchor = ui
+                .input(|i| {
+                    i.multi_touch()
+                        .map(|m| m.center_pos)
+                        .or(i.pointer.hover_pos())
+                })
+                .unwrap_or(r.center());
+            self.zoom_at(pinch * (wheel * 0.002).exp(), anchor - r.center());
             let shift = ui
                 .input(|i| i.multi_touch().map(|t| t.translation_delta))
                 .unwrap_or_else(|| {
@@ -734,7 +1040,8 @@ impl Studio {
                         Vec2::ZERO
                     }
                 });
-            self.pan = (self.pan + shift).clamp(-r.size() * 0.5, r.size() * 0.5);
+            let limit = size * (self.zoom / old_zoom.0);
+            self.pan = (self.pan + shift).clamp(-limit, limit);
         }
         if response.drag_started() {
             self.axis = start.and_then(|pos| {
@@ -760,6 +1067,7 @@ impl Studio {
                         .clamp(-1., 1.)
                     }
                 }
+                self.record(false);
             } else {
                 self.view[0] = (self.view[0] - delta.y * 0.45).clamp(-90., 90.);
                 self.view[1] = (self.view[1] + delta.x * 0.45 + 180.).rem_euclid(360.) - 180.;
@@ -769,9 +1077,9 @@ impl Studio {
         if response.clicked() {
             if let Some(pos) = response
                 .interact_pointer_pos()
-                .filter(|p| area.contains(*p))
+                .filter(|p| draw.contains(*p))
             {
-                let v = (pos - area.min) / area.size() * (n as f32);
+                let v = (pos - draw.min) / draw.size() * (n as f32);
                 let id =
                     self.ids[(v.y as usize).min(n - 1) * n + (v.x as usize).min(n - 1)] as usize;
                 if id < self.model.parts.len() {
@@ -789,7 +1097,7 @@ impl Studio {
                     continue;
                 };
                 for (tri, _) in faces.iter().step_by((self.model.faces.len() / 1800).max(1)) {
-                    let q = tri.map(|v| screen(p.point(v)));
+                    let q = tri.map(|v| screen(world[idx].point(v)));
                     for j in 0..3 {
                         paint.line_segment(
                             [q[j], q[(j + 1) % 3]],
@@ -806,90 +1114,94 @@ impl Studio {
                 }
             }
         }
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(7.)), |ui| {
-            let old = (self.view, self.ortho);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.;
-                ui.menu_button(if self.ortho { "Ortho" } else { "Perspective" }, |ui| {
-                    for (name, a, b) in [
-                        ("Perspective", -16., 28.),
-                        ("Front", 0., 0.),
-                        ("Back", 0., 180.),
-                        ("Left", 0., 90.),
-                        ("Right", 0., -90.),
-                        ("Top", -90., 0.),
-                        ("Bottom", 90., 0.),
-                    ] {
-                        if ui.add_sized([105., 30.], egui::Button::new(name)).clicked() {
-                            self.view = [a, b, 20.];
-                            self.ortho = name != "Perspective";
-                            ui.close();
+        if self.compact {
+            self.mobile_overlay(ui, r, proj);
+        } else {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(7.)), |ui| {
+                let old = (self.view, self.ortho);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.;
+                    ui.menu_button(if self.ortho { "Ortho" } else { "Perspective" }, |ui| {
+                        self.view_choices(ui);
+                    });
+                    if ui.button("Reset").clicked() {
+                        self.view = self.pose;
+                        self.ortho = false;
+                        self.zoom = 1.;
+                        self.pan = Vec2::ZERO;
+                        self.focus_point = None;
+                    }
+                    // The viewport stays charcoal even when the inspector is light.
+                    for (value, name) in [(&mut self.grid, "Grid"), (&mut self.xray, "X-ray")] {
+                        let (background, ink) = if *value {
+                            (
+                                Color32::from_rgb(33, 221, 174),
+                                Color32::from_rgb(7, 35, 34),
+                            )
+                        } else {
+                            (Color32::from_rgb(48, 55, 72), Color32::WHITE)
+                        };
+                        let label = egui::RichText::new(name).color(ink);
+                        if ui
+                            .add(egui::Button::selectable(*value, label).fill(background))
+                            .clicked()
+                        {
+                            *value ^= true;
+                        }
+                    }
+                    if ui
+                        .button(if self.panel && !self.lanes.expanded {
+                            "Hide panel"
+                        } else {
+                            "Panel"
+                        })
+                        .clicked()
+                    {
+                        if self.lanes.expanded {
+                            self.toggle_tracks();
+                            self.panel = true;
+                        } else {
+                            self.panel ^= true;
                         }
                     }
                 });
-                if ui.button("Reset").clicked() {
-                    self.view = self.pose;
-                    self.ortho = false;
-                    self.zoom = 1.;
-                    self.pan = Vec2::ZERO;
-                }
-                // The viewport stays charcoal even when the inspector is light.
-                for (value, name) in [(&mut self.grid, "Grid"), (&mut self.xray, "X-ray")] {
-                    let (background, ink) = if *value {
-                        (
-                            Color32::from_rgb(33, 221, 174),
-                            Color32::from_rgb(7, 35, 34),
-                        )
-                    } else {
-                        (Color32::from_rgb(48, 55, 72), Color32::WHITE)
-                    };
-                    let label = egui::RichText::new(name).color(ink);
-                    if ui
-                        .add(egui::Button::selectable(*value, label).fill(background))
-                        .clicked()
-                    {
-                        *value ^= true;
-                    }
-                }
-                if ui
-                    .button(if self.panel { "Hide panel" } else { "Panel" })
-                    .clicked()
-                {
-                    self.panel ^= true;
-                }
-            });
-            self.dirty |= old != (self.view, self.ortho);
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("−").clicked() {
-                        self.zoom = (self.zoom / 1.2).max(0.35);
-                    }
-                    if ui.button("+").clicked() {
-                        self.zoom = (self.zoom * 1.2).min(3.);
-                    }
-                    if ui.button("Use view").clicked() {
-                        self.pose = self.view;
-                        self.ortho = false;
-                        self.dirty = true;
-                        self.message = "Angle set for the timeline".into();
-                    }
+                self.dirty |= old != (self.view, self.ortho);
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("−").clicked() {
+                            self.zoom_at(1. / 1.2, Vec2::ZERO);
+                        }
+                        if ui.button("+").clicked() {
+                            self.zoom_at(1.2, Vec2::ZERO);
+                        }
+                        if ui.button("Use view").clicked() {
+                            self.use_view();
+                        }
+                        if ui.button("Camera").clicked() {
+                            self.select_camera();
+                        }
+                        ui.label(format!("{:.0}%", self.zoom * 100.));
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&self.model.parts[self.active].name)
+                                    .color(Color32::WHITE),
+                            )
+                            .truncate(),
+                        );
+                    });
                     ui.label(
-                        egui::RichText::new(&self.model.parts[self.active].name)
-                            .color(Color32::WHITE),
+                        egui::RichText::new(if self.message.is_empty() {
+                            "Drag to orbit · Tap an object to select"
+                        } else {
+                            &self.message
+                        })
+                        .size(12.)
+                        .color(Color32::LIGHT_GRAY),
                     );
                 });
-                ui.label(
-                    egui::RichText::new(if self.message.is_empty() {
-                        "Drag to orbit · Tap an object to select"
-                    } else {
-                        &self.message
-                    })
-                    .size(12.)
-                    .color(Color32::LIGHT_GRAY),
-                );
             });
-        });
-        if self.dirty {
+        }
+        if self.dirty || old_zoom != (self.zoom, self.pan) {
             ui.ctx().request_repaint();
         }
     }

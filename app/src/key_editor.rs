@@ -183,7 +183,8 @@ pub fn panel(ui: &mut egui::Ui, state: &mut EditorState) {
     ui.spacing_mut().button_padding.x = 6.;
     let width = ui.available_width();
     ui.horizontal(|ui| {
-        let summary = if width < 284. {
+        crate::animation::track_menu_button(ui, state);
+        let summary = if width < 355. {
             format!("{count}/{}", times.len())
         } else {
             format!("{count} of {} selected", times.len())

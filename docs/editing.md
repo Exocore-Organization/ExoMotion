@@ -48,14 +48,46 @@ to zoom the canvas.
 
 ## Animate 3D type
 
-Select text, a shape, an image, or a video. Open **Move & Transform → Rotation → 3D Rotation**. Try **Angle**, then move **Tilt X** up or **Turn Y** sideways. **Roll Z** turns the artwork in its own plane. For a full turn, set **Turn Y** to 0° on the first key and 360° on the last key. **Lens** increases perspective. Choose **Front** to face the viewer again. At exactly 90° a flat title can become invisible.
+Select text, a shape, an image, or a video. Open **Move & Transform → Rotation → 3D Rotation**. Try **Angle**, then move **Tilt X** up or **Turn Y** sideways. **Roll Z** turns the artwork in its own plane. For a full turn, set **Turn Y** to 0° on the first key and 360° on the last key. **Lens** adjusts perspective. Drag the number or type a negative percentage to pull back. At −100% the subject is half as wide as at 0%. Values above 100% zoom in. Choose **Front** to face the viewer again. At exactly 90° a flat title can become invisible.
 
-To animate a turn, choose **Angle** and tap the keyframe diamond. Move the playhead forward, tap the diamond again and choose **Front**. Open the graph to change the easing. The channel strip appears in the graph and keyframe editor. The main panel keeps the four transform tools at the right edge. Older projects can still render their 3D effects.
+To animate a turn, choose **Angle** and tap the keyframe diamond. Move the playhead forward, tap the diamond again and choose **Front**. Open the graph to change the easing. Use **⋯ → Transform track** in the graph or the dropdown in **Edit Keyframes** to choose a property. The main panel keeps the four transform tools at the right edge. Older projects can still render their 3D effects.
 
 To stagger the letters, put each on its own text layer and offset the rotation
 keys by three frames per letter. Select the letters together and choose
 **+ New Null parent** in the linked circles menu. Animate the Null for the
 whole word's movement. Tap **Null ▶** to check the result without guides.
+
+## Animate a character in 3D Studio
+
+On a phone, tap the object name to search the scene. In portrait the controls sit below the viewport. On short landscape screens the controls and tracks share the right side. Pick a part and tap **Focus** to frame it. The timeline scrolls to its track. Pinch to zoom, pan with two fingers, or tap the percentage to restore the original framing. These controls leave the render camera unchanged. Tap the icon beside **Camera** to hide or restore the tools.
+
+In the mobile layout, object controls start folded so you can see more tracks. Tap the down arrow beside the three dots to adjust the current tool. You can also tap **Move** and choose **Move**, **Rotate**, **Scale**, **Color**, **Light**, or **Text** for a title. The selected tool opens immediately. Tap the up arrow to fold it again. The object picker stays available and the current frame, object and pose stay the same.
+
+In **Move**, **Rotate** or **Scale**, tap X, Y or Z. Drag the number or the **Swipe** pad for continuous changes. For small steps use **− / +**. One tap changes position by 0.001, rotation by 1° or scale by 0.01. In **Move**, tap **XY** to swipe freely in two dimensions. Tap any axis to return to single-axis editing.
+
+Tap **Type** or tap the highlighted value again for exact input. Use the number pad or a physical keyboard. Tap **±** to change the sign. **Apply** or Enter commits a valid number. **Cancel**, Escape or Android Back leaves the old value in place. The editor updates the current keyframe if the part has animation.
+
+Open **More** (the three dots on phones) for **Parent**, **Rotation pivot**, reset and deletion. On phones this menu also holds **Hide object** and **Show object**. The **Perspective** menu contains grid, X-ray, view presets and **Use view**.
+
+1. Open **+ → 3D → 3D Character**. In an existing scene, use **+ Add → Character**. The practice figure has a body, head, visor, two arms and two legs.
+2. Tap **Arm L** in the viewport, object list or timeline. Choose **Rotate**. At frame 0, tap the diamond. This records the starting position, angles and scale.
+3. Drag the ruler to frame 12. Type **90** into **Z**. Once a track has a key, editing its transform writes a key at the current frame. At frame 24 set **Z** back to **0**. Tap **Play** or press **Space**. Playback stops at the last frame. Use the arrows to step by one frame.
+4. Tap the first diamond on the arm track and open the curve icon. Choose the bottom S-shaped Bézier preset or drag the two white handles. The graph edits the interval starting at the selected key. **⋯ → Hold** jumps to the next pose. Tap the back arrow to return to the tracks.
+5. Select **Body** and add two position keys. Both arms now follow the body while keeping their own motion. On an imported model, choose a separate part and use **Parent** to link it. Set the pivot at the joint before animating. Use **More → Rotation pivot** on phones or **Rotate → Pivot** on desktop. One welded mesh has one track. Bone weights and skeletal animation are outside this editor.
+6. Select **Camera** to check the single render view. Key **Tilt X**, **Turn Y**, **Roll Z** and **Lens** the same way. Try a lens change from 0% to −50%. The camera uses the layer rotation track in **Move & Transform → Rotation → 3D Rotation**. **Work view** returns to inspection. Its zoom and pan do not change the render.
+7. Tap **Done** to commit the scene and marker edits as one undo step. **Cancel** discards this draft. In the main timeline, select the model and open **Edit 3D scene** to continue.
+
+### Read and navigate the 3D timeline
+
+Swipe up or down over track names, motion curves or diamonds to scroll through the scene. Drag a selected diamond horizontally to change its timing.
+
+Open **All** above the track names. **Animated tracks** shows objects with their own keys or imported motion. **Selected track** isolates the current row without hiding other objects in the render. To see more rows while keeping the viewport, choose **Expand timeline**. Open the same menu and choose **Restore timeline** to return to the tools.
+
+A blue trace shows changes in an imported object's pose. Purple shows the imported camera. Higher peaks mean larger changes between samples on that track. Each trace has its own scale. The traces are read-only. Diamonds are the keys you can edit. Tap a track name to select it without seeking. Tap the ruler to jump, or drag the timecode left or right for individual frames.
+
+The ruler starts at zero for this clip. The bookmark toggles a project marker at the corresponding composition time. The diamond button adds or removes a key on the active track. Drag an existing diamond on that track to retime it. Occupied frames keep their existing key. The timeline **− / +** changes ruler spacing. The viewport **− / +** changes inspection zoom. Extend the model layer in the main timeline for a longer animation.
+
+For a staggered title, add **3D Text**, finish spelling and setting depth, then choose **Split letters**. This turns the word into separate glyph meshes. Spaces keep their width. Each letter has its own pivot and track. For example, turn the first letter from −70° to 0° on Y over 12 frames. Start the next letter four frames later. Leave the text together for whole-word motion.
 
 ## Import a 3D model
 
@@ -64,9 +96,9 @@ Open a project and choose **+ Add → 3D**. On a phone, the plus button is at th
 1. Choose **Import model** and select one file. The picker also accepts the companion files listed below. Choose **3D Scene** for a starter cube or **3D Text** for raised letters.
 2. Drag the background to orbit. Pinch or use **− / +** to zoom. Pan with two fingers or the middle mouse button. Tap **Perspective** to inspect the front, back, sides, top or bottom. **Grid** and **X-ray** are workspace guides.
 3. Tap a visible part or pick it in **Objects**. On a wide screen, **Scene collection** lists the parts and their visibility. Choose **Move**, **Rotate** or **Scale** and drag a colored axis handle. Tap a number for a precise value. **Color** changes just that part. **Light** controls the whole scene. Use **Show** in the object list to recover a hidden part.
-4. Use **+ Add** to bring in another model, cube or title. For a title, choose **Text**, enter up to 32 characters and adjust **Depth**. Each new object starts at the scene origin. Move it to separate overlapping objects. Tap **Fit scene** to resize and reposition the visible parts together inside the square frame.
+4. Use **+ Add** to bring in another model, cube or title. For a title, choose **Text**, enter up to 32 characters and adjust **Depth**. Each new object starts at the scene origin. Move it to separate overlapping objects. Before linking or animating parts, tap **Fit scene** to resize and reposition the visible parts together inside the square frame.
 5. Choose **Use view** to transfer the current angle to the timeline. Zoom, pan, orthographic inspection and guides stay in the workspace. **Reset** returns to the last chosen angle. Tap **Done** to keep the scene as one editable layer or **Cancel** to discard the draft.
-6. Select the layer and choose **Edit 3D scene** to change its parts. For animation, open **Move & Transform → Rotation** and keyframe the whole layer. For independent animation, import objects as separate timeline layers.
+6. Select the layer and choose **Edit 3D scene** to change its parts. For animation, open **Move & Transform → Rotation** and keyframe the whole layer. Use the tracks inside **Edit 3D scene** to animate individual objects.
 
 **3D preview quality** is saved on this device. Tap **3D · Auto** in the scene header or open **Move & Transform → Rotation → 3D Rotation**. Both controls share one setting. Global Preview Quality still controls the overall composition.
 
@@ -169,10 +201,38 @@ commit one undo step, or press Escape to cancel. Scrubbing past the end keeps
 the layer selected. The action row then offers extension or movement to the
 playhead.
 
+## Shape the timing between keyframes
+
+Add two keyframes with different values, scrub between them and tap the
+curve icon. The graph edits the transition leaving the first key. Use the
+arrows below the graph to visit nearby keys. The dashed line follows the
+playhead. In 3D Studio, select the camera or a part first. Tap **Done** to
+keep the draft.
+
+The far-right column switches families. The adjacent column picks a preset.
+
+- **Cubic Bézier** has linear, ease in, ease out and smooth presets. Drag
+  the white handles to control how a movement starts and finishes.
+- **Bounce** also includes elastic, wave and random motion. Drag the yellow
+  handle horizontally for timing and vertically for intensity or shape.
+- **Steps** divides the change into equal jumps. Drag the handle sideways
+  for the number of jumps. Raise the yellow handle to soften each step.
+  The second preset gives each step a spring motion.
+
+Use the opposing arrows to reverse the easing. Open **⋯** for **Hold**,
+**Copy Curve**, **Paste Curve** or **Paste to all segments**. In a transform
+graph, **⋯ → Transform track** changes the property without adding a row of
+tabs. A curve changes timing while keeping the endpoint values.
+
+For a fade, set the first **Audio Volume** key to 0% and a later key to
+100%. In **Speed**, try 1× and 2×. Both use the same graph. Playback rate
+determines how much source audio or video is consumed, so a faster ramp
+can reach the end of a clip sooner.
+
 ## Edit several keyframes
 
-Open **Move & Transform**, choose a channel and tap **More** on the left
-of the transform pad. Tap frame numbers or timeline diamonds to select keys.
+Open **Move & Transform** and tap **More** on the left of the transform pad.
+Use the **All ▾** menu beside the selection count to choose a channel. Tap frame numbers or timeline diamonds to select keys.
 Drag across the active clip or **Drag to shift** to move the selection. Use
 **−1f** and **+1f** for single frames. To copy the selection, scrub the ruler
 to the new start and tap **Duplicate here**. The keys keep their spacing

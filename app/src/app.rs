@@ -7165,6 +7165,165 @@ mod editor_checks {
     }
 
     #[test]
+    fn phone_curve_audio_switches_family_and_persists() {
+        use crate::animation::Motion;
+        use crate::state::ScalarKeyframe;
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let size = Vec2::new(360., 740.);
+        render_size(&ctx, &mut app, size, vec![]);
+        let s = app.editor.as_mut().unwrap();
+        s.tab = InspectorTab::Audio;
+        s.audio_curve_open = true;
+        s.selected_mut().unwrap().volume_keyframes = [(0., 0.), (1., 100.), (2., 50.)]
+            .map(|(time_sec, value)| ScalarKeyframe {
+                time_sec,
+                value,
+                curve: None,
+            })
+            .to_vec();
+        s.seek(0.4);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(!labels
+            .iter()
+            .any(|(t, _)| matches!(t.as_str(), "All" | "Rot" | "Skew" | "Volume Curve")));
+        for (y, name, mode) in [
+            (610., "Bounce", Motion::Bounce),
+            (700., "Steps · 4", Motion::Steps),
+        ] {
+            let pt = egui::pos2(330., y);
+            phone_gesture(&ctx, &mut app, size, pt, pt);
+            phone_label(&ctx, &mut app, size, name);
+            let k = &app
+                .editor
+                .as_ref()
+                .unwrap()
+                .selected()
+                .unwrap()
+                .volume_keyframes;
+            assert_eq!(k[0].curve, Some(mode.curve()));
+            assert_eq!(k[1].curve, None);
+        }
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.selected().unwrap().volume, 25.);
+        s.sync_project().unwrap();
+        let loaded = EditorState::new(s.project.clone(), None);
+        assert_eq!(
+            loaded.layers[0].volume_keyframes[0].curve,
+            Some(Motion::Steps.curve())
+        );
+        s.undo();
+        assert_eq!(
+            s.selected().unwrap().volume_keyframes[0].curve,
+            Some(Motion::Bounce.curve())
+        );
+    }
+
+    #[test]
+    #[ignore = "Set EXO_DEMO_OUTPUT to render the native easing panels"]
+    fn curve_screenshots() {
+        use crate::animation::{Curve, Motion};
+        use crate::state::ScalarKeyframe;
+        let out = std::path::PathBuf::from(std::env::var_os("EXO_DEMO_OUTPUT").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        for (name, curve, tab) in [
+            (
+                "transform",
+                Curve::Cubic([0.25, 0.25, 0.75, 0.75]),
+                InspectorTab::Transform,
+            ),
+            ("audio", Motion::Bounce.curve(), InspectorTab::Audio),
+            ("speed", Motion::Steps.curve(), InspectorTab::Speed),
+            ("studio", Motion::Bounce.curve(), InspectorTab::Transform),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            let s = app.editor.as_mut().unwrap();
+            if name == "studio" {
+                let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/roblox/Lookout.rbxl");
+                let (label, model) = crate::spatial::load(&[path]).unwrap();
+                crate::spatial::open_import(s, label, model);
+                s.studio.as_mut().unwrap().sample_curve(curve);
+            } else {
+                if tab == InspectorTab::Transform {
+                    for t in [0., 1.] {
+                        s.seek(t);
+                        s.selected_mut().unwrap().rotation = 50. * t;
+                        inspector::keyframe(s);
+                    }
+                    s.selected_mut().unwrap().transform_keyframes[0].curve = Some(curve);
+                } else {
+                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    let url = format!(
+                        "data:video/mp4;base64,{}",
+                        STANDARD.encode(include_bytes!("server/tests/silent.mp4"))
+                    );
+                    crate::media::Asset::from_url("Recording", &url)
+                        .unwrap()
+                        .insert(&ctx, s)
+                        .unwrap();
+                    crate::audio::extract(s).unwrap();
+                    let l = s.selected_mut().unwrap();
+                    assert!(crate::audio::is_audio(l));
+                    let (start, end, list) = if tab == InspectorTab::Audio {
+                        (0., 100., &mut l.volume_keyframes)
+                    } else {
+                        (1., 2., &mut l.speed_keyframes)
+                    };
+                    *list = [(0., start), (0.4, end)]
+                        .map(|(time_sec, value)| ScalarKeyframe {
+                            time_sec,
+                            value,
+                            curve: Some(curve),
+                        })
+                        .to_vec();
+                }
+                app.inspector_selection = s.selected_layer.clone();
+                s.tab = tab;
+                inspector::open_curve(s);
+                s.seek(if tab == InspectorTab::Transform {
+                    0.7
+                } else {
+                    0.28
+                });
+            }
+            let size = Vec2::new(360., 740.);
+            let frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                },
+                |ui| app.editor_ui(ui, &ctx, 0.016),
+            );
+            let title = match name {
+                "audio" | "studio" => "Bounce",
+                "speed" => "Steps · 4",
+                _ => "Cubic Bézier",
+            };
+            assert!(
+                frame
+                    .shapes
+                    .iter()
+                    .any(|p| matches!(&p.shape,egui::Shape::Text(t) if t.galley.text()==title)),
+                "missing {title} in {name}"
+            );
+            let mut textures = std::collections::HashMap::new();
+            for (&id, deltas) in &frame.textures_delta.set {
+                let egui::ImageData::Color(image) = &deltas[0].image;
+                textures.insert(id, image.clone());
+            }
+            let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+            let mut pixels = image::RgbaImage::new(360, 740);
+            exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures).unwrap();
+            frame.drop_without_applying_deltas();
+            pixels.save(out.join(format!("{name}.png"))).unwrap();
+        }
+    }
+
+    #[test]
     fn phone_curve_drag_changes_one_segment_and_undo_restores_it() {
         use crate::animation::Curve;
         let ctx = egui::Context::default();
@@ -7185,8 +7344,8 @@ mod editor_checks {
         for _ in 0..3 {
             render_size(&ctx, &mut app, size, vec![]);
         }
-        let start = egui::pos2(166., 715.);
-        let end = egui::pos2(116., 643.);
+        let start = egui::pos2(144., 694.);
+        let end = egui::pos2(112., 611.);
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             pressed,
@@ -7246,14 +7405,80 @@ mod editor_checks {
         let root = std::path::PathBuf::from(std::env::var_os("EXO_MODELS").unwrap());
         let out = std::path::PathBuf::from(std::env::var_os("EXO_DEMO_OUTPUT").unwrap());
         std::fs::create_dir_all(&out).unwrap();
-        let (name, model) =
-            crate::spatial::load(&[root.join("Matched-ExoBot/ExoBot.blend")]).unwrap();
-        for (width, height) in [(360, 740), (1280, 800)] {
+        let project = std::env::var_os("EXO_STUDIO_SAMPLE")
+            .map(|zip| crate::archive::read(&std::fs::read(zip).unwrap()).unwrap());
+        let sample = project
+            .is_none()
+            .then(|| crate::spatial::load(&[root.join("Matched-ExoBot/ExoBot.blend")]).unwrap());
+        for (width, height) in [
+            (360, 740),
+            (320, 568),
+            (390, 664),
+            (518, 790),
+            (740, 360),
+            (1280, 800),
+        ] {
             let ctx = egui::Context::default();
-            theme::apply(&ctx);
+            if width < 760 {
+                ctx.set_os(egui::os::OperatingSystem::Android);
+            }
+            if width == 518 || width == 320 || width == 390 {
+                theme::apply_light(&ctx);
+            } else {
+                theme::apply(&ctx);
+            }
             let mut app = editor();
-            crate::spatial::open_import(app.editor.as_mut().unwrap(), name.clone(), model.clone());
+            if let Some(project) = &project {
+                let mut state = EditorState::new(project.clone(), None);
+                let id = state
+                    .layers
+                    .iter()
+                    .find(|l| l.model.is_some())
+                    .unwrap()
+                    .id
+                    .clone();
+                state.select_layer(Some(id));
+                state.seek_frame(55);
+                crate::spatial::edit(&mut state);
+                app.editor = Some(state);
+            } else if let Some((name, model)) = &sample {
+                crate::spatial::open_import(
+                    app.editor.as_mut().unwrap(),
+                    name.clone(),
+                    model.clone(),
+                );
+            }
             let size = Vec2::new(width as f32, height as f32);
+            if let Some(part) = std::env::var("EXO_STUDIO_PART")
+                .ok()
+                .filter(|_| width < 760)
+            {
+                app.editor
+                    .as_mut()
+                    .unwrap()
+                    .studio
+                    .as_mut()
+                    .unwrap()
+                    .focus_sample(&part);
+            }
+            if width < 760 {
+                app.editor
+                    .as_mut()
+                    .unwrap()
+                    .studio
+                    .as_mut()
+                    .unwrap()
+                    .set_sample_folded(std::env::var_os("EXO_FOLDED").is_some());
+            }
+            if std::env::var_os("EXO_TRACKS").is_some() {
+                app.editor
+                    .as_mut()
+                    .unwrap()
+                    .studio
+                    .as_mut()
+                    .unwrap()
+                    .toggle_tracks();
+            }
             let frame = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -7318,6 +7543,308 @@ mod editor_checks {
     }
 
     #[test]
+    fn studio_draft_phone_toolbar_reclaims_track_space_without_changing_the_pose() {
+        for size in [
+            Vec2::new(320., 568.),
+            Vec2::new(390., 664.),
+            Vec2::new(740., 360.),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.set_os(egui::os::OperatingSystem::Android);
+            theme::apply_light(&ctx);
+            let mut app = editor();
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/roblox/Lookout.rbxl");
+            let (name, model) = crate::spatial::load(&[file]).unwrap();
+            crate::spatial::open_import(app.editor.as_mut().unwrap(), name, model);
+            let tap = |app: &mut MotionApp, label: &str| {
+                let p = phone_label(&ctx, app, size, label);
+                assert!(p.x < size.x && p.y < size.y, "{label} {p:?}");
+                phone_gesture(&ctx, app, size, p, p);
+            };
+            render_size(&ctx, &mut app, size, vec![]);
+            tap(&mut app, "Move");
+            tap(&mut app, "Rotate");
+            tap(&mut app, "Type");
+            tap(&mut app, "4");
+            tap(&mut app, "5");
+            tap(&mut app, "Apply");
+            phone_label(&ctx, &mut app, size, "45.00°");
+            let y = phone_label(&ctx, &mut app, size, "Rotate").y;
+            let pos = egui::pos2(size.x - 26., y);
+            let before = phone_label(&ctx, &mut app, size, "00:00:00");
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+            let folded = phone_label(&ctx, &mut app, size, "00:00:00");
+            assert!(
+                before.y - folded.y >= 40.,
+                "fold on {size:?} {before:?} {folded:?}"
+            );
+            assert!(!render_size(&ctx, &mut app, size, vec![])
+                .iter()
+                .any(|(t, _)| t == "Type"));
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+            phone_label(&ctx, &mut app, size, "45.00°");
+            let more = pos - Vec2::X * 44.;
+            phone_gesture(&ctx, &mut app, size, more, more);
+            tap(&mut app, "Hide object");
+            phone_gesture(&ctx, &mut app, size, more, more);
+            tap(&mut app, "Show object");
+            tap(&mut app, "Cancel");
+            assert!(app.editor.as_ref().unwrap().studio.is_none());
+        }
+    }
+
+    #[test]
+    fn studio_draft_mobile_scrolls_labels_curves_and_keys_without_seeking() {
+        let size = Vec2::new(360., 568.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply_light(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.tab = InspectorTab::Add;
+        s.inspector_open = true;
+        app.inspector_open = true;
+        let tap = |app: &mut MotionApp, label: &str| {
+            let p = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, p, p);
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "3D");
+        tap(&mut app, "3D Character");
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(!labels.iter().any(|(t, _)| t == "Type" || t == "Rotate"));
+        let clock = phone_label(&ctx, &mut app, size, "00:00:00");
+        let key = egui::pos2(286., clock.y);
+        phone_gesture(&ctx, &mut app, size, key, key);
+        let body = phone_label(&ctx, &mut app, size, "Body");
+        let diamond = egui::pos2(137., body.y);
+        phone_gesture(
+            &ctx,
+            &mut app,
+            size,
+            diamond,
+            diamond + Vec2::new(11., -85.),
+        );
+        phone_label(&ctx, &mut app, size, "Leg R");
+        phone_label(&ctx, &mut app, size, "00:00:00");
+        let reset = |app: &mut MotionApp| {
+            let arm = phone_label(&ctx, app, size, "Arm L");
+            let p = egui::pos2(260., arm.y);
+            phone_gesture(&ctx, app, size, p, p + Vec2::new(2., 95.));
+            for _ in 0..12 {
+                render_size(&ctx, app, size, vec![]);
+            }
+            phone_label(&ctx, app, size, "Body");
+        };
+        reset(&mut app);
+        let arm = phone_label(&ctx, &mut app, size, "Arm L");
+        phone_gesture(&ctx, &mut app, size, arm, arm - Vec2::Y * 88.);
+        phone_label(&ctx, &mut app, size, "Leg R");
+        reset(&mut app);
+        phone_label(&ctx, &mut app, size, "1   Body");
+        phone_label(&ctx, &mut app, size, "00:00:00");
+        let diamond = egui::pos2(137., phone_label(&ctx, &mut app, size, "Body").y);
+        phone_gesture(&ctx, &mut app, size, diamond, diamond + Vec2::new(55., 1.));
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(labels
+            .iter()
+            .any(|(t, _)| t.len() == 8 && t.starts_with("00:") && t != "00:00:00"));
+    }
+
+    #[test]
+    fn studio_draft_swipe_step_and_exact_input() {
+        for size in [
+            Vec2::new(320., 568.),
+            Vec2::new(740., 360.),
+            Vec2::new(1280., 800.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/roblox/Lookout.rbxl");
+            let (name, model) = crate::spatial::load(&[file]).unwrap();
+            crate::spatial::open_import(app.editor.as_mut().unwrap(), name, model);
+            let tap = |app: &mut MotionApp, label: &str| {
+                let pos = phone_label(&ctx, app, size, label);
+                assert!(
+                    egui::Rect::from_min_size(egui::Pos2::ZERO, size).contains(pos),
+                    "{size:?} {label} {pos:?}"
+                );
+                phone_gesture(&ctx, app, size, pos, pos);
+            };
+            let key = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render_size(&ctx, &mut app, size, vec![]);
+            if is_mobile_layout(size.x) {
+                let y = phone_label(&ctx, &mut app, size, "Move").y;
+                let arrow = egui::pos2(size.x - 26., y);
+                phone_gesture(&ctx, &mut app, size, arrow, arrow);
+            }
+            tap(&mut app, "Type");
+            for text in ["0", ".", "2", "5", "±", "Apply"] {
+                tap(&mut app, text);
+            }
+            phone_label(&ctx, &mut app, size, "-0.250");
+            tap(&mut app, "XY");
+            let pos = phone_label(&ctx, &mut app, size, "Swipe to move X / Y");
+            phone_gesture(&ctx, &mut app, size, pos, pos + Vec2::new(35., -16.));
+            phone_label(&ctx, &mut app, size, "-0.215");
+            phone_label(&ctx, &mut app, size, "-0.016");
+            tap(&mut app, "XY");
+            if is_mobile_layout(size.x) {
+                tap(&mut app, "Move");
+            }
+            tap(&mut app, "Rotate");
+            tap(&mut app, "Type");
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Text("-37.5".into()), key(egui::Key::Enter)],
+            );
+            phone_label(&ctx, &mut app, size, "-37.50°");
+            let row = phone_label(&ctx, &mut app, size, "Swipe X");
+            let inc = render_size(&ctx, &mut app, size, vec![])
+                .into_iter()
+                .find(|(s, r)| s == "+" && (r.center().y - row.y).abs() < 5.)
+                .unwrap()
+                .1
+                .center();
+            phone_gesture(&ctx, &mut app, size, inc, inc);
+            phone_label(&ctx, &mut app, size, "-36.50°");
+            if is_mobile_layout(size.x) {
+                tap(&mut app, "Rotate");
+            }
+            tap(&mut app, "Scale");
+            tap(&mut app, "Type");
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Text("12".into()), key(egui::Key::Enter)],
+            );
+            phone_label(&ctx, &mut app, size, "Scale X");
+            render_size(&ctx, &mut app, size, vec![key(egui::Key::BrowserBack)]);
+            phone_label(&ctx, &mut app, size, "1.000");
+            assert!(app.editor.as_ref().unwrap().studio.is_some());
+        }
+    }
+
+    #[test]
+    fn studio_draft_track_filters_zoom_and_precision_scrub() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = Vec2::new(360., 740.);
+        let mut app = editor();
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/roblox/Lookout.rbxl");
+        let (name, model) = crate::spatial::load(&[file]).unwrap();
+        crate::spatial::open_import(app.editor.as_mut().unwrap(), name, model);
+        let tap = |app: &mut MotionApp, text: &str| {
+            let pos = phone_label(&ctx, app, size, text);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "All");
+        tap(&mut app, "Selected track");
+        tap(&mut app, "Solo");
+        tap(&mut app, "Expand timeline");
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(!labels.iter().any(|(s, _)| s == "Rotate"));
+        let clock = phone_label(&ctx, &mut app, size, "00:00:00");
+        phone_gesture(&ctx, &mut app, size, clock, clock + Vec2::new(40., 0.));
+        phone_label(&ctx, &mut app, size, "00:00:10");
+        let diamond = egui::pos2(286., clock.y);
+        phone_gesture(&ctx, &mut app, size, diamond, diamond);
+        tap(&mut app, "Solo");
+        tap(&mut app, "Animated tracks");
+        let filter = phone_label(&ctx, &mut app, size, "Motion");
+        let plus = egui::pos2(113., filter.y);
+        phone_gesture(&ctx, &mut app, size, plus, plus);
+        assert!(render_size(&ctx, &mut app, size, vec![])
+            .iter()
+            .any(|(text, _)| text == "2s"));
+        tap(&mut app, "Motion");
+        tap(&mut app, "Restore timeline");
+        tap(&mut app, "Move");
+        tap(&mut app, "Rotate");
+        phone_label(&ctx, &mut app, size, "Rotate");
+        tap(&mut app, "Done");
+        assert!(app.editor.as_ref().unwrap().studio.is_none());
+    }
+
+    #[test]
+    fn studio_draft_motion_controls_commit_and_cancel() {
+        let size = Vec2::new(360., 740.);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.markers.clear();
+        s.seek_frame(0);
+        let count = s.layers.len();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/roblox/Lookout.rbxl");
+        let (name, m) = crate::spatial::load(&[path]).unwrap();
+        crate::spatial::open_import(s, name, m);
+        let tap = |app: &mut MotionApp, p: egui::Pos2| {
+            phone_gesture(&ctx, app, size, p, p);
+        };
+        let named = |app: &mut MotionApp, label: &str| {
+            let p = phone_label(&ctx, app, size, label);
+            tap(app, p);
+        };
+        let time = phone_label(&ctx, &mut app, size, "00:00:00");
+        tap(&mut app, egui::pos2(246., time.y));
+        named(&mut app, "Camera");
+        named(&mut app, "Reset camera");
+        let time = phone_label(&ctx, &mut app, size, "00:00:00");
+        tap(&mut app, egui::pos2(286., time.y));
+        tap(&mut app, egui::pos2(142., time.y));
+        phone_label(&ctx, &mut app, size, "00:00:01");
+        tap(&mut app, egui::pos2(286., time.y));
+        tap(&mut app, egui::pos2(325., time.y));
+        let label = phone_label(&ctx, &mut app, size, "Cubic Bézier");
+        tap(&mut app, egui::pos2(270., label.y - 20.));
+        tap(&mut app, egui::pos2(32., label.y - 237.));
+        named(&mut app, "Done");
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.markers, vec![0.]);
+        assert_eq!(s.layers.len(), count + 1);
+        let keys = &s.selected().unwrap().transform_keyframes;
+        assert_eq!(keys.len(), 2);
+        assert_eq!(
+            keys[0].curve,
+            Some(crate::animation::Curve::Cubic([0.42, 0., 0.58, 1.]))
+        );
+        crate::spatial::edit(s);
+        let time = phone_label(&ctx, &mut app, size, "00:00:01");
+        tap(&mut app, egui::pos2(246., time.y));
+        named(&mut app, "Cancel");
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.markers, vec![0.]);
+        s.undo();
+        assert_eq!(s.layers.len(), count);
+        assert!(s.markers.is_empty());
+        s.redo();
+        assert_eq!(s.layers.len(), count + 1);
+        assert_eq!(s.markers, vec![0.]);
+    }
+
+    fn open_phone_object_settings(ctx: &egui::Context, app: &mut MotionApp, size: Vec2) {
+        let y = phone_label(ctx, app, size, "Move").y;
+        let pos = egui::pos2(size.x - 70., y);
+        phone_gesture(ctx, app, size, pos, pos);
+    }
+
+    #[test]
     fn studio_draft_roblox_on_phone_and_desktop() {
         for size in [Vec2::new(360., 740.), Vec2::new(1280., 820.)] {
             let ctx = egui::Context::default();
@@ -7342,7 +7869,12 @@ mod editor_checks {
             assert_eq!(state.selected().unwrap().name, "Lookout 1");
             crate::spatial::edit(state);
             render_size(&ctx, &mut app, size, vec![]);
-            tap(&mut app, "Hide");
+            if is_mobile_layout(size.x) {
+                open_phone_object_settings(&ctx, &mut app, size);
+                tap(&mut app, "Hide object");
+            } else {
+                tap(&mut app, "Hide");
+            }
             tap(&mut app, "Done");
             let state = app.editor.as_mut().unwrap();
             assert!(state.studio.is_none());
@@ -7376,14 +7908,38 @@ mod editor_checks {
             assert!(app.editor.as_ref().unwrap().studio.is_some());
             tap(&mut app, "Cancel");
             assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
+            if size.x < 500. {
+                tap(&mut app, "3D Character");
+                tap(&mut app, "1   Body");
+                tap(&mut app, "4   Arm L");
+                phone_label(&ctx, &mut app, size, "4   Arm L");
+                tap(&mut app, "Focus");
+                let labels = render_size(&ctx, &mut app, size, vec![]);
+                assert!(labels
+                    .iter()
+                    .any(|(text, _)| text.ends_with('%') && text != "100%"));
+                open_phone_object_settings(&ctx, &mut app, size);
+                phone_label(&ctx, &mut app, size, "Rotation pivot");
+                tap(&mut app, "Reset transform");
+                tap(&mut app, "Cancel");
+                assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
+            }
             tap(&mut app, "3D Scene");
+            if is_mobile_layout(size.x) {
+                tap(&mut app, "Move");
+            }
             tap(&mut app, "Rotate");
             tap(&mut app, "Done");
             let state = app.editor.as_ref().unwrap();
             assert_eq!(state.layers.len(), n + 1);
             assert!(state.selected().unwrap().model.is_some());
             tap(&mut app, "Edit 3D scene");
-            tap(&mut app, "Hide");
+            if is_mobile_layout(size.x) {
+                open_phone_object_settings(&ctx, &mut app, size);
+                tap(&mut app, "Hide object");
+            } else {
+                tap(&mut app, "Hide");
+            }
             tap(&mut app, "Cancel");
             let state = app.editor.as_mut().unwrap();
             assert!(state.studio.is_none());

@@ -42,6 +42,9 @@ impl ttf_parser::OutlineBuilder for Outline {
     fn close(&mut self) {}
 }
 pub(super) fn make(text: &str, depth: f32) -> Result<Model, String> {
+    build(text, depth, false)
+}
+pub(super) fn build(text: &str, depth: f32, split: bool) -> Result<Model, String> {
     if text.chars().count() > 32 || text.trim().is_empty() {
         return Err("Enter 1–32 characters".into());
     }
@@ -51,6 +54,7 @@ pub(super) fn make(text: &str, depth: f32) -> Result<Model, String> {
     let mut m = Model::default();
     let mut x = 0.;
     for ch in text.chars() {
+        let start = m.faces.len();
         let id = font
             .glyph_index(ch)
             .ok_or_else(|| format!("Unsupported character {ch}"))?;
@@ -78,11 +82,18 @@ pub(super) fn make(text: &str, depth: f32) -> Result<Model, String> {
                 }
             }
         }
+        if split && start < m.faces.len() {
+            m.parts.push(Part::new(start, &ch.to_string()));
+        }
         if m.faces.len() > MAX_TRIANGLES {
             return Err("Too many triangles. Shorten the text.".into());
         }
     }
     m.normalize()?;
+    if split {
+        m.centers()?;
+        return Ok(m);
+    }
     let mut part = Part::new(0, text);
     part.text = Some((text.to_owned(), depth));
     m.parts.push(part);

@@ -71,7 +71,8 @@ fn layout(area: Rect, state: &EditorState) -> (Rect, Rect, Rect) {
     let h = area.height();
     let dock = state.inspector_open && !state.is_multi();
     let add = dock && state.tab == InspectorTab::Add;
-    let compact = matches!(state.tab, InspectorTab::Transform);
+    let compact =
+        matches!(state.tab, InspectorTab::Transform) || crate::animation::graph_open(state);
     let min_tools = if add {
         181.
     } else if compact {

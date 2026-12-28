@@ -2,7 +2,73 @@
 //! time by the current speed makes a slowing clip jump backwards.
 use crate::state::{BorderShadowEasing as Ease, Layer};
 
+use crate::animation::{Curve, Motion};
+use std::{cell::RefCell, sync::Arc};
+
+// Prefix integrals keep arbitrary easing O(1) per waveform pixel and mix block.
+// The same curves recur as the editor rebuilds the clock during scrubbing.
+const N: usize = 256;
+type Table = Arc<[f64; N + 1]>;
+thread_local! {
+    static TABLES: RefCell<std::collections::VecDeque<(Curve, Table)>> = const { RefCell::new(std::collections::VecDeque::new()) };
+}
+fn table(curve: Curve) -> Table {
+    TABLES.with_borrow_mut(|cache| {
+        if let Some((_, v)) = cache.iter().find(|(c, _)| *c == curve) {
+            return v.clone();
+        }
+        let mut sum = [0.; N + 1];
+        for i in 0..N {
+            let t = (i as f32 + 0.5) / N as f32;
+            sum[i + 1] = sum[i] + f64::from(curve.sample(t).clamp(0., 1.)) / N as f64;
+        }
+        let v = Arc::new(sum);
+        if cache.len() == 16 {
+            cache.pop_front();
+        }
+        cache.push_back((curve, v.clone()));
+        v
+    })
+}
+
+enum Integral {
+    Preset(Ease),
+    Hold,
+    Steps(f64, bool),
+    Custom(Table),
+}
+impl Integral {
+    fn new(c: Curve) -> Self {
+        match c {
+            Curve::Preset(p) => Self::Preset(p),
+            Curve::Hold => Self::Hold,
+            Curve::Motion {
+                mode: Motion::Steps,
+                handle: [x, 0.],
+                reversed,
+            } => Self::Steps((1. / x.clamp(0.04, 1.)).round().min(24.) as f64, reversed),
+            _ => Self::Custom(table(c)),
+        }
+    }
+    fn at(&self, x: f64) -> f64 {
+        match self {
+            Self::Preset(e) => area(*e, x),
+            Self::Hold => 0.,
+            Self::Steps(n, rev) => {
+                let k = (x * n).floor();
+                k / n * (x - (k + 1.) / (2. * n)) + if *rev { x / n } else { 0. }
+            }
+            Self::Custom(table) => {
+                let q = x.clamp(0., 1.) * N as f64;
+                let i = (q as usize).min(N - 1);
+                table[i] + (q - i as f64) * (table[i + 1] - table[i])
+            }
+        }
+    }
+}
+
 struct Point {
+    integral: Integral,
     time: f64,
     speed: f64,
     elapsed: f64,
@@ -20,16 +86,15 @@ fn area(ease: Ease, x: f64) -> f64 {
 }
 
 impl Point {
-    fn through(&self, next: &Point, ease: Ease, t: f64) -> f64 {
+    fn through(&self, next: &Point, t: f64) -> f64 {
         let span = next.time - self.time;
         let x = (t - self.time) / span;
-        self.elapsed + span * (self.speed * x + (next.speed - self.speed) * area(ease, x))
+        self.elapsed + span * (self.speed * x + (next.speed - self.speed) * self.integral.at(x))
     }
 }
 
 pub(crate) struct SourceClock {
     keys: Vec<Point>,
-    ease: Ease,
     base: f64,
     start: f64,
     initial: f64,
@@ -41,6 +106,7 @@ impl SourceClock {
             .speed_keyframes
             .iter()
             .map(|k| Point {
+                integral: Integral::new(k.curve.unwrap_or(Curve::Preset(layer.speed_easing))),
                 time: k.time_sec.into(),
                 speed: k.value.clamp(0.25, 4.).into(),
                 elapsed: 0.,
@@ -49,11 +115,10 @@ impl SourceClock {
         keys.sort_by(|a, b| a.time.total_cmp(&b.time));
         keys.dedup_by(|a, b| a.time == b.time);
         for i in 1..keys.len() {
-            keys[i].elapsed = keys[i - 1].through(&keys[i], layer.speed_easing, keys[i].time);
+            keys[i].elapsed = keys[i - 1].through(&keys[i], keys[i].time);
         }
         let mut result = Self {
             keys,
-            ease: layer.speed_easing,
             base: layer.speed.clamp(0.25, 4.).into(),
             start: layer.start_sec.into(),
             initial: 0.,
@@ -70,7 +135,7 @@ impl SourceClock {
         ) {
             (None, None) => t * self.base,
             (Some(k), None) | (None, Some(k)) => k.elapsed + (t - k.time) * k.speed,
-            (Some(a), Some(b)) => a.through(b, self.ease, t),
+            (Some(a), Some(b)) => a.through(b, t),
         }
     }
 

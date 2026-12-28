@@ -2,10 +2,10 @@ pub(crate) mod compact;
 pub(crate) mod effect_browser;
 pub(crate) mod effect_panel;
 use crate::state::{
-    fill_preview_key, AddSubTab, BlendMode, BorderPosition, BorderShadowEasing,
-    BorderShadowKeyframe, BorderShadowTab, DrawTool, EditorState, FillMediaFit, FillMode,
-    GradientStop, GradientType, InspectorTab, Layer, LayerKind, OpacityKeyframe, ScalarKeyframe,
-    StrokeCap, StrokeJoin, StrokeTrimTarget, TransformKeyframe, TransformSubTab,
+    fill_preview_key, AddSubTab, BlendMode, BorderPosition, BorderShadowKeyframe, BorderShadowTab,
+    DrawTool, EditorState, FillMediaFit, FillMode, GradientStop, GradientType, InspectorTab, Layer,
+    LayerKind, OpacityKeyframe, ScalarKeyframe, StrokeCap, StrokeJoin, StrokeTrimTarget,
+    TransformKeyframe, TransformSubTab,
 };
 use crate::theme;
 use crate::widgets::{self, Icon};
@@ -148,6 +148,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     if state.tab == InspectorTab::Effects && effect_panel::draw(ui, state) {
         return;
     }
+    if crate::animation::graph_open(state) && state.selected().is_some() {
+        crate::animation::graph(ui, state);
+        return;
+    }
     if mobile && compact::draw(ui, state) {
         return;
     }
@@ -213,7 +217,7 @@ pub(crate) fn panel_title(state: &EditorState) -> &str {
     if crate::vector::editing(state) {
         return "Edit Points";
     }
-    if state.tab == InspectorTab::Transform && state.transform_curve_open {
+    if crate::animation::graph_open(state) {
         return "Easing Curve";
     }
     if state.tab == InspectorTab::EditShape
@@ -271,6 +275,7 @@ pub fn open_curve(state: &mut EditorState) {
     }
     state.inspector_open = true;
     match state.tab {
+        InspectorTab::ColorFill => state.color_curve_open = !state.color_curve_open,
         InspectorTab::Speed => state.speed_curve_open = !state.speed_curve_open,
         InspectorTab::Audio => state.audio_curve_open = !state.audio_curve_open,
         InspectorTab::Blending => state.blending_curve_open = !state.blending_curve_open,
@@ -285,6 +290,23 @@ pub fn open_curve(state: &mut EditorState) {
         }
     }
 }
+fn transform_track(state: &EditorState) -> crate::animation::Channel {
+    use crate::animation::Channel;
+    if state.transform_channel == Channel::All
+        && state.orbit_open
+        && state.transform_subtab == crate::state::TransformSubTab::Rotation
+        && state.selected().is_some_and(|l| {
+            l.model.is_some()
+                && l.transform_keyframes
+                    .iter()
+                    .any(|k| k.channel == Channel::Rotation)
+        })
+    {
+        Channel::Rotation
+    } else {
+        state.transform_channel
+    }
+}
 pub fn keyframe(state: &mut EditorState) {
     if crate::vector::editing(state) {
         crate::vector::toggle_key(state);
@@ -295,7 +317,7 @@ pub fn keyframe(state: &mut EditorState) {
     }
     state.key_selection = None;
     let time = state.playhead_sec;
-    let channel = state.transform_channel;
+    let channel = transform_track(state);
     let fps = state.fps();
     state.record_history();
     if let Some(layer) = state.selected_mut() {
@@ -2060,10 +2082,6 @@ fn blending(ui: &mut egui::Ui, state: &mut EditorState) {
                         draw_opacity_keyframe_strip(main, layer, &mut changed, &mut status_message);
                         main.add_space(8.0);
                     }
-                    if curve_open {
-                        draw_opacity_curve_panel(main, layer, &mut changed, &mut status_message);
-                        main.add_space(8.0);
-                    }
                     draw_blend_categories(main, layer, &mut open_group, &mut changed);
                 },
             );
@@ -2289,139 +2307,6 @@ fn draw_opacity_keyframe_strip(
                         *status_message = Some("Cleared opacity keyframes".to_owned());
                     }
                 });
-            });
-        });
-}
-
-fn draw_opacity_curve_panel(
-    ui: &mut egui::Ui,
-    layer: &mut Layer,
-    changed: &mut bool,
-    status_message: &mut Option<String>,
-) {
-    let palette = theme::palette();
-    egui::Frame::new()
-        .fill(palette.card)
-        .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(8, 7))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("Opacity Curve / Easing")
-                        .size(10.5)
-                        .strong()
-                        .color(palette.text),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(border_shadow_easing_label(layer.opacity_easing))
-                            .size(9.5)
-                            .color(palette.accent),
-                    );
-                });
-            });
-            ui.add_space(6.0);
-            let (graph_rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
-            let painter = ui.painter();
-            painter.rect_filled(graph_rect, 5.0, palette.canvas);
-            painter.rect_stroke(
-                graph_rect,
-                5.0,
-                Stroke::new(1.0, palette.border),
-                egui::StrokeKind::Inside,
-            );
-            for step in 1..4 {
-                let x = egui::lerp(graph_rect.x_range(), step as f32 / 4.0);
-                let y = egui::lerp(graph_rect.y_range(), step as f32 / 4.0);
-                painter.line_segment(
-                    [
-                        Pos2::new(x, graph_rect.top()),
-                        Pos2::new(x, graph_rect.bottom()),
-                    ],
-                    Stroke::new(1.0, palette.border),
-                );
-                painter.line_segment(
-                    [
-                        Pos2::new(graph_rect.left(), y),
-                        Pos2::new(graph_rect.right(), y),
-                    ],
-                    Stroke::new(1.0, palette.border),
-                );
-            }
-            let points = (0..=32)
-                .map(|index| {
-                    let t = index as f32 / 32.0;
-                    Pos2::new(
-                        egui::lerp(graph_rect.x_range(), t),
-                        egui::lerp(
-                            graph_rect.y_range(),
-                            1.0 - easing_value(layer.opacity_easing, t),
-                        ),
-                    )
-                })
-                .collect::<Vec<_>>();
-            painter.add(egui::Shape::line(points, Stroke::new(2.0, palette.accent)));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let spacing = 4.0;
-                ui.spacing_mut().item_spacing.x = spacing;
-                let available_width = ui.available_width();
-                let compact_labels = available_width < 180.0;
-                let width = ((available_width - spacing * 3.0) / 4.0).max(28.0);
-                for (easing, label, compact_label) in [
-                    (BorderShadowEasing::Linear, "Linear", "Linear"),
-                    (BorderShadowEasing::EaseIn, "Ease In", "In"),
-                    (BorderShadowEasing::EaseOut, "Ease Out", "Out"),
-                    (BorderShadowEasing::EaseInOut, "Ease In-Out", "In-Out"),
-                ] {
-                    let active = layer.opacity_easing == easing;
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::new(width, 24.0), Sense::click());
-                    ui.painter().rect_filled(
-                        rect,
-                        5.0,
-                        if active {
-                            palette.accent_soft
-                        } else {
-                            palette.surface
-                        },
-                    );
-                    ui.painter().rect_stroke(
-                        rect,
-                        5.0,
-                        Stroke::new(
-                            1.0,
-                            if active {
-                                palette.accent
-                            } else {
-                                palette.border
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        if compact_labels { compact_label } else { label },
-                        egui::FontId::proportional(9.0),
-                        if active {
-                            palette.accent
-                        } else {
-                            palette.text_muted
-                        },
-                    );
-                    if response.clicked() && !active {
-                        layer.opacity_easing = easing;
-                        *changed = true;
-                        *status_message = Some(format!(
-                            "Opacity easing: {}",
-                            border_shadow_easing_label(easing)
-                        ));
-                    }
-                    response.on_hover_text(label);
-                }
             });
         });
 }
@@ -2813,10 +2698,9 @@ fn border_shadow(ui: &mut egui::Ui, state: &mut EditorState) {
                                 layer.border_shadow_keyframes.remove(index);
                                 status_message = Some("Removed keyframe".to_owned());
                             } else {
-                                layer.border_shadow_keyframes.push(BorderShadowKeyframe {
-                                    time_sec: playhead_sec,
-                                    tab,
-                                });
+                                layer
+                                    .border_shadow_keyframes
+                                    .push(BorderShadowKeyframe::capture(layer, tab, playhead_sec));
                                 layer.border_shadow_keyframes.sort_by(|left, right| {
                                     left.time_sec.total_cmp(&right.time_sec)
                                 });
@@ -2840,10 +2724,6 @@ fn border_shadow(ui: &mut egui::Ui, state: &mut EditorState) {
                     main.set_width(main_width);
                     if !layer.border_shadow_keyframes.is_empty() {
                         draw_bs_keyframe_strip(main, layer, &mut changed, &mut status_message);
-                        main.add_space(10.0);
-                    }
-                    if curve_open {
-                        draw_bs_curve_panel(main, layer, &mut changed, &mut status_message);
                         main.add_space(10.0);
                     }
                     main.push_id(("border-shadow-pane", tab as u8), |main| match tab {
@@ -2887,6 +2767,9 @@ fn border_shadow(ui: &mut egui::Ui, state: &mut EditorState) {
             }
         },
     );
+    if changed {
+        layer.update_style_key(tab, playhead_sec, 0.015);
+    }
     state.border_shadow_tab = tab;
     state.border_shadow_curve_open = curve_open;
     state.stroke_trim_target = trim_target;
@@ -2922,6 +2805,7 @@ const BORDER_SHADOW_RIGHT_RAIL_WIDTH: f32 = 44.0;
 const BORDER_SHADOW_RAIL_GAP: f32 = 8.0;
 const BORDER_SHADOW_STYLE_GAP: f32 = 4.0;
 const BORDER_SHADOW_STYLE_SEPARATOR: f32 = 6.0;
+#[cfg(test)]
 const BORDER_SHADOW_CURVE_GAP: f32 = 4.0;
 
 fn border_shadow_main_width(shell_width: f32) -> f32 {
@@ -2937,6 +2821,7 @@ fn border_shadow_style_button_width(available_width: f32) -> f32 {
         .max(0.0)
 }
 
+#[cfg(test)]
 fn border_shadow_curve_button_width(available_width: f32) -> f32 {
     ((available_width - 3.0 * BORDER_SHADOW_CURVE_GAP) / 4.0).max(0.0)
 }
@@ -3110,145 +2995,6 @@ fn draw_bs_keyframe_strip(
                         *status_message = Some("Cleared keyframes".to_owned());
                     }
                 });
-            });
-        });
-}
-
-fn draw_bs_curve_panel(
-    ui: &mut egui::Ui,
-    layer: &mut Layer,
-    changed: &mut bool,
-    status_message: &mut Option<String>,
-) {
-    let palette = theme::palette();
-    egui::Frame::NONE
-        .fill(palette.card)
-        .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(8.0)
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            let header_width = ui.available_width();
-            let (heading, heading_size, easing_size) = if header_width < 110.0 {
-                ("Curve", 10.5, 10.0)
-            } else if header_width < 145.0 {
-                ("Border & Shadow Curve", 8.0, 9.0)
-            } else {
-                ("Border & Shadow Curve", 10.5, 10.0)
-            };
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(
-                    egui::RichText::new(heading)
-                        .size(heading_size)
-                        .color(palette.text)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(border_shadow_easing_label(layer.border_shadow_easing))
-                            .size(easing_size)
-                            .color(palette.accent),
-                    );
-                });
-            });
-            ui.add_space(5.0);
-            let (graph, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
-            ui.painter().rect_filled(graph, 6.0, palette.canvas);
-            ui.painter().rect_stroke(
-                graph,
-                6.0,
-                Stroke::new(1.0, palette.border),
-                egui::StrokeKind::Inside,
-            );
-            let plot = graph.shrink2(Vec2::new(10.0, 6.0));
-            ui.painter().line_segment(
-                [Pos2::new(plot.left(), plot.bottom()), plot.right_bottom()],
-                Stroke::new(1.0, palette.border),
-            );
-            ui.painter().line_segment(
-                [plot.left_bottom(), plot.left_top()],
-                Stroke::new(1.0, palette.border),
-            );
-            let points = (0..=24).map(|step| {
-                let t = step as f32 / 24.0;
-                let value = easing_value(layer.border_shadow_easing, t);
-                Pos2::new(
-                    plot.left() + t * plot.width(),
-                    plot.bottom() - value * plot.height(),
-                )
-            });
-            ui.painter().add(egui::Shape::line(
-                points.collect(),
-                Stroke::new(2.2, palette.accent),
-            ));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let button_width = border_shadow_curve_button_width(ui.available_width());
-                for (easing, label) in [
-                    (BorderShadowEasing::Linear, "Linear"),
-                    (BorderShadowEasing::EaseIn, "Ease In"),
-                    (BorderShadowEasing::EaseOut, "Ease Out"),
-                    (BorderShadowEasing::EaseInOut, "In-Out"),
-                ] {
-                    let active = layer.border_shadow_easing == easing;
-                    let display_label = if button_width < 30.0 {
-                        match easing {
-                            BorderShadowEasing::Linear => "Linear",
-                            BorderShadowEasing::EaseIn => "Ease\nIn",
-                            BorderShadowEasing::EaseOut => "Ease\nOut",
-                            BorderShadowEasing::EaseInOut => "In-\nOut",
-                        }
-                    } else {
-                        label
-                    };
-                    let font_size = if button_width < 26.0 { 8.0 } else { 9.0 };
-                    let (rect, response) =
-                        ui.allocate_exact_size(Vec2::new(button_width, 24.0), Sense::click());
-                    ui.painter().rect_filled(
-                        rect,
-                        5.0,
-                        if active {
-                            Color32::from_rgba_unmultiplied(0, 242, 169, 40)
-                        } else {
-                            Color32::from_rgb(37, 44, 63)
-                        },
-                    );
-                    ui.painter().rect_stroke(
-                        rect,
-                        5.0,
-                        Stroke::new(
-                            1.0,
-                            if active {
-                                palette.accent_soft
-                            } else {
-                                palette.border
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        display_label,
-                        egui::FontId::proportional(font_size),
-                        if active {
-                            palette.accent
-                        } else {
-                            palette.text_muted
-                        },
-                    );
-                    if response.on_hover_text(label).clicked() && !active {
-                        layer.border_shadow_easing = easing;
-                        *changed = true;
-                        *status_message =
-                            Some(format!("Curve: {}", border_shadow_easing_label(easing)));
-                    }
-                    if easing != BorderShadowEasing::EaseInOut {
-                        ui.add_space(BORDER_SHADOW_CURVE_GAP);
-                    }
-                }
             });
         });
 }
@@ -3832,19 +3578,6 @@ fn paint_bs_button(painter: &egui::Painter, rect: Rect, label: &str, active: boo
     );
 }
 
-fn border_shadow_easing_label(easing: BorderShadowEasing) -> &'static str {
-    match easing {
-        BorderShadowEasing::Linear => "Linear",
-        BorderShadowEasing::EaseIn => "Ease In",
-        BorderShadowEasing::EaseOut => "Ease Out",
-        BorderShadowEasing::EaseInOut => "In-Out",
-    }
-}
-
-fn easing_value(easing: BorderShadowEasing, t: f32) -> f32 {
-    easing.sample(t)
-}
-
 const INSPECTOR_ACTION_RAIL_WIDTH: f32 = 38.0;
 const INSPECTOR_RAIL_GAP: f32 = 8.0;
 
@@ -3948,75 +3681,6 @@ fn draw_keyframe_strip<T>(
     changed
 }
 
-fn draw_easing_panel(ui: &mut egui::Ui, title: &str, easing: &mut BorderShadowEasing) -> bool {
-    let palette = theme::palette();
-    let old = *easing;
-    egui::Frame::new()
-        .fill(palette.surface)
-        .stroke(Stroke::new(1.0, palette.border))
-        .corner_radius(8.0)
-        .inner_margin(8.0)
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(title)
-                        .size(10.5)
-                        .strong()
-                        .color(palette.text),
-                );
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        egui::RichText::new(border_shadow_easing_label(*easing))
-                            .size(10.0)
-                            .color(palette.accent_dark),
-                    );
-                });
-            });
-            let (graph, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
-            ui.painter().rect_filled(graph, 5.0, palette.canvas);
-            ui.painter().rect_stroke(
-                graph,
-                5.0,
-                Stroke::new(1.0, palette.border),
-                egui::StrokeKind::Inside,
-            );
-            ui.painter().line_segment(
-                [
-                    graph.left_bottom() + Vec2::new(7.0, -6.0),
-                    graph.right_top() - Vec2::new(7.0, -6.0),
-                ],
-                Stroke::new(1.0, palette.border),
-            );
-            let points = (0..=24)
-                .map(|step| {
-                    let t = step as f32 / 24.0;
-                    Pos2::new(
-                        graph.left() + 7.0 + t * (graph.width() - 14.0),
-                        graph.bottom()
-                            - 6.0
-                            - easing_value(*easing, t).clamp(0.0, 1.0) * (graph.height() - 12.0),
-                    )
-                })
-                .collect();
-            ui.painter()
-                .add(egui::Shape::line(points, Stroke::new(2.0, palette.accent)));
-            ui.horizontal(|ui| {
-                for (mode, label) in [
-                    (BorderShadowEasing::Linear, "Linear"),
-                    (BorderShadowEasing::EaseIn, "Ease In"),
-                    (BorderShadowEasing::EaseOut, "Ease Out"),
-                    (BorderShadowEasing::EaseInOut, "In-Out"),
-                ] {
-                    if widgets::surface_button(ui, label, *easing == mode).clicked() {
-                        *easing = mode;
-                    }
-                }
-            });
-        });
-    *easing != old
-}
-
 fn toggle_transform_keyframe(
     layer: &mut Layer,
     time_sec: f32,
@@ -4058,7 +3722,11 @@ fn toggle_scalar_keyframe(keyframes: &mut Vec<ScalarKeyframe>, time_sec: f32, va
     {
         keyframes.remove(index);
     } else {
-        keyframes.push(ScalarKeyframe { time_sec, value });
+        keyframes.push(ScalarKeyframe {
+            time_sec,
+            value,
+            curve: None,
+        });
         keyframes.sort_by(|left, right| left.time_sec.total_cmp(&right.time_sec));
     }
 }
@@ -4302,9 +3970,6 @@ fn edit_shape(ui: &mut egui::Ui, state: &mut EditorState) {
         }) {
             changed = true;
         }
-        if curve_open {
-            changed |= draw_easing_panel(main, "Shape Curve", &mut layer.transform_easing);
-        }
         main.horizontal(|main| {
             main.label(
                 egui::RichText::new(&layer.shape)
@@ -4423,6 +4088,7 @@ fn speed(ui: &mut egui::Ui, state: &mut EditorState) {
     let Some(layer) = state.selected_mut() else {
         return;
     };
+    let previous_value = layer.speed;
     let has_keyframe = layer
         .speed_keyframes
         .iter()
@@ -4441,9 +4107,6 @@ fn speed(ui: &mut egui::Ui, state: &mut EditorState) {
         changed |= draw_keyframe_strip(main, &mut layer.speed_keyframes, |frame| {
             Some(frame.time_sec)
         });
-        if curve_open {
-            changed |= draw_easing_panel(main, "Speed Curve", &mut layer.speed_easing);
-        }
         main.horizontal(|main| {
             main.spacing_mut().item_spacing.x = 2.0;
             for (action, (icon, tip)) in [
@@ -4478,6 +4141,15 @@ fn speed(ui: &mut egui::Ui, state: &mut EditorState) {
         }
         widgets::scale_labels(main, ["0.25x", "1.00x", "4.00x"]);
     });
+    if previous_value != layer.speed {
+        if let Some(k) = layer
+            .speed_keyframes
+            .iter_mut()
+            .find(|k| (k.time_sec - playhead_sec).abs() < 0.015)
+        {
+            k.value = layer.speed;
+        }
+    }
     if activated[0] {
         toggle_scalar_keyframe(&mut layer.speed_keyframes, playhead_sec, layer.speed);
         changed = true;
@@ -4511,6 +4183,7 @@ fn audio(ui: &mut egui::Ui, state: &mut EditorState) {
     let Some(layer) = state.selected_mut() else {
         return;
     };
+    let previous_value = layer.volume;
     let has_keyframe = layer
         .volume_keyframes
         .iter()
@@ -4529,9 +4202,6 @@ fn audio(ui: &mut egui::Ui, state: &mut EditorState) {
         changed |= draw_keyframe_strip(main, &mut layer.volume_keyframes, |frame| {
             Some(frame.time_sec)
         });
-        if curve_open {
-            changed |= draw_easing_panel(main, "Volume Curve", &mut layer.volume_easing);
-        }
         main.horizontal(|main| {
             main.label(
                 egui::RichText::new("Audio Volume")
@@ -4551,6 +4221,15 @@ fn audio(ui: &mut egui::Ui, state: &mut EditorState) {
         }
         widgets::scale_labels(main, ["0%", "100%", "200%"]);
     });
+    if previous_value != layer.volume {
+        if let Some(k) = layer
+            .volume_keyframes
+            .iter_mut()
+            .find(|k| (k.time_sec - playhead_sec).abs() < 0.015)
+        {
+            k.value = layer.volume;
+        }
+    }
     if activated[0] {
         toggle_scalar_keyframe(&mut layer.volume_keyframes, playhead_sec, layer.volume);
         changed = true;
@@ -5865,18 +5544,11 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
         ui.label("Select a layer to edit its transform.");
         return;
     }
-    if state.editing_keys() || state.transform_curve_open {
-        crate::animation::track_picker(ui, state);
-    }
-    if state.transform_curve_open {
-        crate::animation::graph(ui, state);
-        return;
-    }
     if state.editing_keys() {
         crate::key_editor::panel(ui, state);
         return;
     }
-    let channel = state.transform_channel;
+    let channel = transform_track(state);
     let fps = state.fps();
     let before = state.edit_snapshot(ui);
     let playhead_sec = state.playhead_sec;
@@ -6400,7 +6072,7 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     if let Some(axis) = picked_axis.filter(|_| channel != Channel::All) {
         state.transform_channel = axis;
     }
-    if tab != state.transform_subtab && channel != Channel::All {
+    if tab != state.transform_subtab && state.transform_channel != Channel::All {
         state.transform_channel = match tab {
             TransformSubTab::Position => Channel::X,
             TransformSubTab::Rotation => Channel::Rotation,
@@ -6417,6 +6089,9 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     if go_back {
         crate::mobile::back(state);
         return;
+    }
+    if curve_open {
+        state.transform_channel = channel;
     }
     state.transform_curve_open = curve_open;
     if more_open {

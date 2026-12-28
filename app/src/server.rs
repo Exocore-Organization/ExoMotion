@@ -783,7 +783,7 @@ fn valid_orbit(value: &Value) -> bool {
             && a.iter().enumerate().all(|(i, v)| {
                 v.as_f64().is_some_and(|n| {
                     if i == 2 {
-                        (0.0..=100.).contains(&n)
+                        (n as f32).is_finite()
                     } else {
                         (-360.0..=360.).contains(&n)
                     }

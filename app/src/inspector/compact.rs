@@ -137,15 +137,6 @@ fn properties(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             l.opacity_keyframes.len(),
         )
     };
-    let curve_open = if color {
-        s.color_curve_open
-    } else {
-        s.blending_curve_open
-    };
-    if curve_open {
-        block(ui, area.shrink(5.), |ui| crate::animation::graph(ui, s));
-        return;
-    }
     let toggle = button(ui, row(left, 3, 1), Icon::Keyframe, "Toggle keyframe", has);
     let alert = ui.make_persistent_id("two-keys");
     if button(ui, row(left, 3, 2), Icon::Curve, "Edit easing", false) {
@@ -772,7 +763,6 @@ fn shape(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     ) {
         s.shape_curve_open = !s.shape_curve_open;
     }
-    let curve = s.shape_curve_open;
     let before = s.edit_snapshot(ui);
     let dims = [s.project.width as f32, s.project.height as f32];
     let l = s.selected_mut().unwrap();
@@ -782,10 +772,6 @@ fn shape(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         changed = true;
     }
     block(ui, main, |ui| {
-        if curve {
-            changed |= draw_easing_panel(ui, "Shape Curve", &mut l.transform_easing);
-            return;
-        }
         if l.kind == LayerKind::Text {
             ui.label("Text");
             changed |= ui
@@ -996,10 +982,12 @@ fn border(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         if let Some(i) = index {
             l.border_shadow_keyframes.remove(i);
         } else {
-            l.border_shadow_keyframes.push(BorderShadowKeyframe {
-                tab,
-                time_sec: (t * fps).round() / fps,
-            });
+            l.border_shadow_keyframes
+                .push(BorderShadowKeyframe::capture(
+                    l,
+                    tab,
+                    (t * fps).round() / fps,
+                ));
         }
         changed = true;
     }
@@ -1009,18 +997,15 @@ fn border(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     block(ui, main, |ui| {
         egui::ScrollArea::vertical()
             .id_salt(("style", tab as u8, curve))
-            .show(ui, |ui| {
-                if curve {
-                    changed |= draw_easing_panel(ui, "Easing", &mut l.border_shadow_easing);
-                } else {
-                    match tab {
-                        BorderShadowTab::Stroke => draw_stroke_pane(ui, l, &mut trim, &mut changed),
-                        BorderShadowTab::Border => draw_border_pane(ui, l, &mut changed),
-                        BorderShadowTab::Shadow => draw_shadow_pane(ui, l, &mut changed),
-                    }
-                }
+            .show(ui, |ui| match tab {
+                BorderShadowTab::Stroke => draw_stroke_pane(ui, l, &mut trim, &mut changed),
+                BorderShadowTab::Border => draw_border_pane(ui, l, &mut changed),
+                BorderShadowTab::Shadow => draw_shadow_pane(ui, l, &mut changed),
             });
     });
+    if changed {
+        l.update_style_key(tab, t, 0.5 / fps);
+    }
     s.border_shadow_curve_open = curve;
     s.stroke_trim_target = trim;
     if changed {

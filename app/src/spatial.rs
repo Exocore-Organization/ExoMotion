@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 mod import;
 mod lettering;
+mod motion;
 mod quality;
 pub(crate) use quality::{quality_button, Preview3d};
 mod shot;
@@ -38,6 +39,10 @@ struct Part {
     scale: Point,
     color: Option<[u8; 3]>,
     hidden: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<motion::Key>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent: Option<usize>,
     #[serde(default)]
     text: Option<(String, f32)>,
 }
@@ -52,6 +57,8 @@ impl Part {
             scale: [1.; 3],
             color: None,
             hidden: false,
+            keys: Vec::new(),
+            parent: None,
             text: None,
         }
     }
@@ -132,12 +139,15 @@ pub fn controls(ui: &mut egui::Ui, l: &mut Layer) -> bool {
             }
         }
     });
+    if l.model.is_some() {
+        ui.strong("Scene camera");
+    }
     let [tilt, turn, lens] = &mut l.orbit;
     for (label, value, suffix, range) in [
         ("Tilt X", tilt, "°", -360.0..=360.),
         ("Turn Y", turn, "°", -360.0..=360.),
         ("Roll Z", &mut l.rotation, "°", -360.0..=360.),
-        ("Lens", lens, "%", 0.0..=100.),
+        ("Lens", lens, "%", -200.0..=200.),
     ] {
         ui.horizontal(|ui| {
             ui.add_sized([45., 22.], egui::Label::new(label));
@@ -150,7 +160,11 @@ pub fn controls(ui: &mut egui::Ui, l: &mut Layer) -> bool {
             ui.add(
                 egui::DragValue::new(value)
                     .speed(0.5)
-                    .range(range)
+                    .range(if label == "Lens" {
+                        f32::MIN..=f32::MAX
+                    } else {
+                        range
+                    })
                     .clamp_existing_to_range(false)
                     .suffix(suffix)
                     .max_decimals(1),
@@ -167,6 +181,8 @@ pub struct Projection {
     sy: f32,
     cy: f32,
     lens: f32,
+    zoom: f32,
+    raster_offset: Vec2,
 }
 impl Projection {
     fn new([x, y, lens]: Point, span: f32) -> Self {
@@ -177,12 +193,19 @@ impl Projection {
             cx,
             sy,
             cy,
+            // Preserve legacy 0..100 optics. Outside that band the lens
+            // changes magnification continuously without crossing the eye.
+            raster_offset: Vec2::ZERO,
+            zoom: ((lens - lens.clamp(0., 100.)) / 100.)
+                .clamp(-12., 12.)
+                .exp2(),
             lens: (0.32 + 0.006 * lens.clamp(0., 100.)) / span.max(1.),
         }
     }
     pub fn plane(l: &Layer, stage: Rect) -> Option<Self> {
-        (l.model.is_none() && (l.orbit[0] != 0. || l.orbit[1] != 0.))
-            .then(|| Self::new(l.orbit, (stage.size() * Vec2::from(l.scale)).length()))
+        (l.model.is_none()
+            && (l.orbit[0] != 0. || l.orbit[1] != 0. || !(0.0..=100.).contains(&l.orbit[2])))
+        .then(|| Self::new(l.orbit, (stage.size() * Vec2::from(l.scale)).length()))
     }
     fn rotate(self, [x, y, z]: Point) -> Point {
         let (y, z) = (self.cx * y - self.sx * z, self.sx * y + self.cx * z);
@@ -190,10 +213,10 @@ impl Projection {
     }
     pub fn map(self, c: Pos2, p: Pos2) -> Pos2 {
         let [x, y, z] = self.rotate([p.x - c.x, p.y - c.y, 0.]);
-        c + Vec2::new(x, y) / (1. - self.lens * z).max(0.1)
+        c + Vec2::new(x, y) * self.zoom / (1. - self.lens * z).max(0.1)
     }
     pub fn unmap(self, c: Pos2, p: Pos2) -> Pos2 {
-        let v = p - c;
+        let v = (p - c) / self.zoom;
         let a = self.cy - v.x * self.lens * self.sy;
         let b = self.sx * (self.sy + v.x * self.lens * self.cy);
         let d = -v.y * self.lens * self.sy;
@@ -245,10 +268,30 @@ impl Projection {
 }
 
 impl Model {
+    #[cfg(test)]
     fn render(&self, orbit: Point, n: usize) -> egui::ColorImage {
         self.raster(Projection::new(orbit, 1.), n, None)
     }
-    fn raster(&self, proj: Projection, n: usize, mut ids: Option<&mut [u16]>) -> egui::ColorImage {
+    #[cfg(test)]
+    fn raster(&self, proj: Projection, n: usize, ids: Option<&mut [u16]>) -> egui::ColorImage {
+        self.raster_at(proj, n, ids, None)
+    }
+    fn raster_at(
+        &self,
+        proj: Projection,
+        n: usize,
+        ids: Option<&mut [u16]>,
+        time: Option<f32>,
+    ) -> egui::ColorImage {
+        self.raster_world(proj, n, ids, &self.transforms(time))
+    }
+    fn raster_world(
+        &self,
+        proj: Projection,
+        n: usize,
+        mut ids: Option<&mut [u16]>,
+        world: &[motion::Matrix],
+    ) -> egui::ColorImage {
         let mut depth = vec![f32::NEG_INFINITY; n * n];
         let mut image = egui::ColorImage::filled([n, n], Color32::TRANSPARENT);
         let pixels = image.pixels_mut();
@@ -265,7 +308,7 @@ impl Model {
                 continue;
             }
             let rgb = part.and_then(|p| p.color).unwrap_or(*rgb);
-            let rotated = face.map(|v| proj.rotate(part.map_or(v, |p| p.point(v))));
+            let rotated = face.map(|v| proj.rotate(world.get(index).map_or(v, |m| m.point(v))));
             if rotated.iter().any(|v| 1. - proj.lens * v[2] <= 0.1) {
                 continue;
             }
@@ -290,8 +333,8 @@ impl Model {
             let [[ax, ay, az], [bx, by, bz], [cx, cy, cz]] = rotated.map(|[x, y, z]| {
                 let q = 1. / (1. - proj.lens * z).max(0.1);
                 [
-                    (0.5 + x * q) * n as f32,
-                    (0.5 + y * q) * n as f32,
+                    (0.5 + proj.raster_offset.x + x * q * proj.zoom) * n as f32,
+                    (0.5 + proj.raster_offset.y + y * q * proj.zoom) * n as f32,
                     if proj.lens == 0. { z } else { q },
                 ]
             });
@@ -335,10 +378,13 @@ impl Model {
             usize,
             egui::TextureHandle,
         );
-        let frame = self
-            .shot
-            .as_ref()
-            .map_or(0, |s| s.sample(time - l.start_sec));
+        let local = time - l.model_origin_sec.unwrap_or(l.start_sec);
+        let shot_frame = self.shot.as_ref().map_or(0, |s| s.sample(local));
+        let frame = if self.parts.iter().any(|p| !p.keys.is_empty()) {
+            local.to_bits() as usize
+        } else {
+            shot_frame
+        };
         let ctx = p.ctx();
         let id = egui::Id::unique("mesh-preview");
         let pixels = (size.max_elem() * ctx.pixels_per_point()).ceil() as usize;
@@ -366,8 +412,8 @@ impl Model {
             ctx.load_texture(
                 "model",
                 self.shot.as_ref().map_or_else(
-                    || self.render(l.orbit, n),
-                    |s| s.image(self, frame, n, l.orbit),
+                    || self.raster_at(Projection::new(l.orbit, 1.), n, None, Some(local)),
+                    |s| s.image_at(self, shot_frame, n, l.orbit, Some(local)),
                 ),
                 egui::TextureOptions::LINEAR,
             )
@@ -406,6 +452,7 @@ pub(crate) fn insert(state: &mut crate::state::EditorState, name: &str, model: M
     let h = state.project.height.max(1) as f32;
     let side = w.min(h) * 0.85;
     if let Some(l) = state.selected_mut() {
+        l.model_origin_sec = Some(l.start_sec);
         l.model = Some(Arc::new(model));
         l.scale = [side / w, side / h];
     }

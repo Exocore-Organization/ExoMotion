@@ -13,10 +13,92 @@ pub(super) struct Shot {
     #[serde(default)]
     span: f32,
 }
+#[derive(Default)]
+pub(super) struct Activity {
+    pub spans: Vec<(f32, f32)>,
+    pub peaks: Vec<(f32, f32)>,
+}
 impl Shot {
     pub(super) fn sample(&self, t: f32) -> usize {
         ((t * self.fps as f32).round() as usize).min(self.lens.len().saturating_sub(1))
     }
+    // Run-length encode actual changes once per draft. Limit the number
+    // of bins for long imported clips, keeping gaps between stationary poses.
+    pub(super) fn activity(&self, name: Option<&str>) -> Activity {
+        fn changes<const N: usize>(samples: &[[f32; N]], fps: u32) -> Activity {
+            let mut result = Activity::default();
+            if fps == 0 || samples.len() < 2 {
+                return result;
+            }
+            let step = (samples.len() - 1).div_ceil(1024);
+            let mut start = None;
+            let mut max_change = 0.0_f32;
+            for i in (0..samples.len() - 1).step_by(step) {
+                let stop = (i + step).min(samples.len() - 1);
+                // Relative motion within one track only. A camera sample and
+                // a world matrix use different units and are never compared.
+                let peak = samples[i..=stop]
+                    .windows(2)
+                    .map(|v| {
+                        (0..N)
+                            .map(|j| (v[1][j] - v[0][j]).abs())
+                            .fold(0.0_f32, f32::max)
+                    })
+                    .fold(0.0_f32, f32::max);
+                result.peaks.push((i as f32 / fps as f32, peak));
+                max_change = max_change.max(peak);
+                if peak > 0. {
+                    start.get_or_insert(i);
+                } else if let Some(begin) = start.take() {
+                    result
+                        .spans
+                        .push((begin as f32 / fps as f32, i as f32 / fps as f32));
+                }
+            }
+            if let Some(begin) = start {
+                result.spans.push((
+                    begin as f32 / fps as f32,
+                    (samples.len() - 1) as f32 / fps as f32,
+                ));
+            }
+            if max_change > 0. {
+                for (_, peak) in &mut result.peaks {
+                    *peak = (*peak / max_change).sqrt();
+                }
+            }
+            result
+        }
+        match name {
+            None => changes(&self.lens, self.fps),
+            Some(key) => self
+                .tracks
+                .get(key)
+                .map(|v| changes(&v[..v.len().min(self.lens.len())], self.fps))
+                .unwrap_or_default(),
+        }
+    }
+    // The work view stores normalized Y-down vertices. Apply the same
+    // authored rigid track as the render camera and normalize back. Keep
+    // untracked geometry (terrain, buildings) in its original basis.
+    pub(super) fn placement(&self, name: &str, frame: usize) -> Option<motion::Matrix> {
+        let track = self.tracks.get(name)?;
+        let a = track.get(frame).or_else(|| track.last())?;
+        if !self.span.is_finite() || self.span <= 0. {
+            return None;
+        }
+        let [x, y, z] = self.origin;
+        let sign = [1., -1., 1.];
+        let mut cols = [[0.; 3]; 4];
+        for j in 0..3 {
+            for k in 0..3 {
+                cols[k][j] = sign[j] * a[4 * j + k] * sign[k];
+            }
+            let v = a[4 * j] * x - a[4 * j + 1] * y + a[4 * j + 2] * z + a[4 * j + 3];
+            cols[3][j] = (sign[j] * v - self.origin[j]) / self.span;
+        }
+        Some(motion::Matrix(cols))
+    }
+    #[cfg(test)]
     pub(super) fn image(
         &self,
         m: &Model,
@@ -24,14 +106,34 @@ impl Shot {
         w: usize,
         orbit: Point,
     ) -> egui::ColorImage {
+        self.image_at(
+            m,
+            frame,
+            w,
+            orbit,
+            Some(frame as f32 / self.fps.max(1) as f32),
+        )
+    }
+    pub(super) fn image_at(
+        &self,
+        m: &Model,
+        frame: usize,
+        w: usize,
+        orbit: Point,
+        time: Option<f32>,
+    ) -> egui::ColorImage {
         let mut triangles = Vec::with_capacity(m.faces.len());
+        let world = m.transforms(time);
         let turn = Projection::new(orbit, 1.);
         let mut camera = self
             .lens
             .get(frame)
             .copied()
             .unwrap_or([0., 1., 6., 0., 1., 0., 60., 0.]);
-        camera[6] -= orbit[2] * 0.25;
+        camera[6] -= orbit[2].clamp(0., 100.) * 0.25;
+        for i in 0..3 {
+            camera[i] = camera[i + 3] + (camera[i] - camera[i + 3]) / turn.zoom;
+        }
         // An imported archive may contain overlapping or reversed ranges.
         // Never expand a triangle more than once per frame.
         let mut consumed = 0;
@@ -53,7 +155,7 @@ impl Shot {
             consumed = end;
             for &(f, c) in faces {
                 let face = f.map(|v| {
-                    let q = p.point(v);
+                    let q = world[i].point(v);
                     let [x, y, z]: Point =
                         std::array::from_fn(|j| self.origin[j] + self.span * q[j]);
                     let v = if let Some(a) = track {
@@ -104,6 +206,15 @@ mod tests {
         let saved = serde_json::to_vec(&model).unwrap();
         let model: Model = serde_json::from_slice(&saved).unwrap();
         let shot = model.shot.as_ref().unwrap();
+        assert!(shot.activity(None).spans.is_empty());
+        assert_eq!(shot.activity(Some("Sword")).spans, vec![(0., 1. / 24.)]);
+        let point = [0.1, -0.2, 0.];
+        assert_eq!(shot.placement("Sword", 0).unwrap().point(point), point);
+        assert_eq!(
+            shot.placement("Sword", 1).unwrap().point(point),
+            [1.1, -0.2, 0.]
+        );
+        assert!(shot.placement("Ground", 1).is_none());
         let center =
             |sec| shot.image(&model, shot.sample(sec), 128, [0.; 3]).pixels()[36 * 128 + 64];
         let first = center(0.);

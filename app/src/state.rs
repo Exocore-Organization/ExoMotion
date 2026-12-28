@@ -93,6 +93,8 @@ pub struct Layer {
     pub(crate) pivot: Option<crate::rig::Pivot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<std::sync::Arc<crate::spatial::Model>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_origin_sec: Option<f32>,
     #[serde(default)]
     pub group_mode: GroupMode,
     #[serde(default)]
@@ -301,6 +303,10 @@ pub enum BorderShadowEasing {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BorderShadowKeyframe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<crate::animation::Curve>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<StylePose>,
     pub time_sec: f32,
     pub tab: BorderShadowTab,
 }
@@ -502,8 +508,26 @@ pub struct TransformKeyframe {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScalarKeyframe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<crate::animation::Curve>,
     pub time_sec: f32,
     pub value: f32,
+}
+
+impl ScalarKeyframe {
+    pub(crate) fn value(keys: &[Self], t: f32, ease: BorderShadowEasing, base: f32) -> f32 {
+        sample_pair(keys, t, |k| k.time_sec, BorderShadowEasing::Linear).map_or(
+            base,
+            |(a, b, u)| {
+                let w = a
+                    .curve
+                    .unwrap_or(crate::animation::Curve::Preset(ease))
+                    .sample(u)
+                    .clamp(0., 1.);
+                a.value + (b.value - a.value) * w
+            },
+        )
+    }
 }
 
 fn default_aspect_lock() -> bool {
@@ -734,6 +758,9 @@ impl Layer {
     }
 
     fn visit_times(&mut self, visit: &mut impl FnMut(&mut f32)) {
+        if let Some(t) = &mut self.model_origin_sec {
+            visit(t);
+        }
         visit(&mut self.start_sec);
         visit(&mut self.end_sec);
         for frame in &mut self.transform_keyframes {
@@ -861,6 +888,103 @@ pub(crate) fn sample_pair<T>(
     Some((a, b, ease.sample(t)))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StylePose {
+    color: [u8; 4],
+    size: f32,
+    trim: [f32; 2],
+    alpha: f32,
+}
+
+impl BorderShadowKeyframe {
+    pub fn capture(layer: &Layer, tab: BorderShadowTab, time_sec: f32) -> Self {
+        let (color, size) = match tab {
+            BorderShadowTab::Stroke => (layer.stroke_color, layer.stroke_width),
+            BorderShadowTab::Border => (layer.border_color, layer.border_width),
+            BorderShadowTab::Shadow => (layer.shadow_color, layer.shadow_size),
+        };
+        let style = StylePose {
+            color,
+            size,
+            trim: [layer.stroke_start, layer.stroke_end],
+            alpha: layer.shadow_alpha,
+        };
+        Self {
+            tab,
+            time_sec,
+            style: Some(style),
+            curve: None,
+        }
+    }
+}
+impl Layer {
+    pub fn update_style_key(&mut self, tab: BorderShadowTab, time: f32, tolerance: f32) {
+        let snapshot = BorderShadowKeyframe::capture(self, tab, time);
+        if let Some(k) = self
+            .border_shadow_keyframes
+            .iter_mut()
+            .find(|k| k.tab == tab && (k.time_sec - time).abs() < tolerance)
+        {
+            k.style = snapshot.style;
+        }
+    }
+    fn sample_styles(&mut self, t: f32) {
+        for tab in [
+            BorderShadowTab::Stroke,
+            BorderShadowTab::Border,
+            BorderShadowTab::Shadow,
+        ] {
+            let mut left: Option<&BorderShadowKeyframe> = None;
+            let mut right: Option<&BorderShadowKeyframe> = None;
+            for k in self
+                .border_shadow_keyframes
+                .iter()
+                .filter(|k| k.tab == tab && k.style.is_some())
+            {
+                if k.time_sec <= t && left.is_none_or(|l| l.time_sec < k.time_sec) {
+                    left = Some(k);
+                }
+                if k.time_sec >= t && right.is_none_or(|r| r.time_sec > k.time_sec) {
+                    right = Some(k);
+                }
+            }
+            let Some(a) = left.or(right) else { continue };
+            let b = right.unwrap_or(a);
+            let u = if b.time_sec > a.time_sec {
+                (t - a.time_sec) / (b.time_sec - a.time_sec)
+            } else {
+                0.
+            };
+            let v = a
+                .curve
+                .unwrap_or(crate::animation::Curve::Preset(self.border_shadow_easing))
+                .sample(u)
+                .clamp(0., 1.);
+            let (a, b) = (a.style.unwrap(), b.style.unwrap());
+            let lerp = |x: f32, y: f32| x + (y - x) * v;
+            let color =
+                std::array::from_fn(|i| lerp(a.color[i] as f32, b.color[i] as f32).round() as u8);
+            let size = lerp(a.size, b.size);
+            match tab {
+                BorderShadowTab::Stroke => {
+                    self.stroke_width = size;
+                    self.stroke_color = color;
+                    self.stroke_start = lerp(a.trim[0], b.trim[0]);
+                    self.stroke_end = lerp(a.trim[1], b.trim[1]);
+                }
+                BorderShadowTab::Border => {
+                    self.border_width = size;
+                    self.border_color = color;
+                }
+                BorderShadowTab::Shadow => {
+                    self.shadow_size = size;
+                    self.shadow_color = color;
+                    self.shadow_alpha = lerp(a.alpha, b.alpha);
+                }
+            }
+        }
+    }
+}
 impl Layer {
     pub(crate) fn sample(&mut self, playhead: f32, aspect: f32, fps: f32) {
         if self.children.is_empty()
@@ -870,6 +994,7 @@ impl Layer {
             && self.color_keyframes.is_empty()
             && self.speed_keyframes.is_empty()
             && self.volume_keyframes.is_empty()
+            && self.border_shadow_keyframes.is_empty()
         {
             return;
         }
@@ -877,6 +1002,9 @@ impl Layer {
         let old = self.pose();
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         self.sample_transform(time);
+        if !self.border_shadow_keyframes.is_empty() {
+            self.sample_styles(time);
+        }
         if let Some(v) = &mut self.vector {
             v.sample(time);
         }
@@ -903,22 +1031,18 @@ impl Layer {
                 lerp(f32::from(a.color[i]), f32::from(b.color[i]), t).round() as u8
             });
         }
-        if let Some((a, b, t)) = sample_pair(
+        self.speed = ScalarKeyframe::value(
             &self.speed_keyframes,
             playhead,
-            |k| k.time_sec,
             self.speed_easing,
-        ) {
-            self.speed = lerp(a.value, b.value, t);
-        }
-        if let Some((a, b, t)) = sample_pair(
+            self.speed,
+        );
+        self.volume = ScalarKeyframe::value(
             &self.volume_keyframes,
             playhead,
-            |k| k.time_sec,
             self.volume_easing,
-        ) {
-            self.volume = lerp(a.value, b.value, t);
-        }
+            self.volume,
+        );
         self.transform_contents(old, aspect);
         for child in &mut self.children {
             child.sample(playhead, aspect, fps);
@@ -941,6 +1065,7 @@ impl Layer {
             binding: None,
             pivot: None,
             model: None,
+            model_origin_sec: None,
             group_mode: GroupMode::Normal,
             children: Vec::new(),
             visible: true,
@@ -3664,6 +3789,8 @@ mod tests {
         layer.border_width = 8.0;
         layer.border_position = BorderPosition::Outside;
         layer.border_shadow_keyframes.push(BorderShadowKeyframe {
+            curve: None,
+            style: None,
             time_sec: 1.25,
             tab: BorderShadowTab::Border,
         });
@@ -3694,6 +3821,8 @@ mod tests {
         assert_eq!(
             decoded.border_shadow_keyframes,
             vec![BorderShadowKeyframe {
+                curve: None,
+                style: None,
                 time_sec: 1.25,
                 tab: BorderShadowTab::Border
             }]

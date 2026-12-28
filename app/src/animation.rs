@@ -2,10 +2,14 @@
 //! just its own values. Removing its last key restores the combined track.
 use crate::{
     state::{BorderShadowEasing, EditorState, Layer, TransformKeyframe},
-    theme, widgets,
+    theme,
 };
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
+mod motion_curve;
+pub use motion_curve::Motion;
+mod graph;
+pub(crate) use graph::panel;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -34,6 +38,11 @@ pub enum Curve {
     Preset(BorderShadowEasing),
     Hold,
     Cubic([f32; 4]),
+    Motion {
+        mode: Motion,
+        handle: [f32; 2],
+        reversed: bool,
+    },
 }
 impl Curve {
     pub(crate) fn sample(self, t: f32) -> f32 {
@@ -46,6 +55,17 @@ impl Curve {
         match self {
             Self::Preset(p) => p.sample(t),
             Self::Hold => 0.,
+            Self::Motion {
+                mode,
+                handle,
+                reversed,
+            } => {
+                if reversed {
+                    1. - mode.sample(handle, 1. - t)
+                } else {
+                    mode.sample(handle, t)
+                }
+            }
             Self::Cubic(points) => {
                 let [a, b, c, d] = points.map(|v| f64::from(v.clamp(0., 1.)));
                 exomotion_shared::easing::cubic_bezier(a, b, c, d, t.into()) as f32
@@ -216,301 +236,171 @@ impl Layer {
     }
 }
 
-pub fn track_picker(ui: &mut egui::Ui, state: &mut EditorState) {
-    let p = theme::palette();
-    let (strip, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 27.), Sense::hover());
-    let w = strip.width() / CHANNELS.len() as f32;
-    for (i, (c, name)) in CHANNELS.into_iter().enumerate() {
-        let rect = Rect::from_min_size(strip.min + Vec2::new(w * i as f32, 0.), Vec2::new(w, 27.))
-            .shrink(1.);
-        let response = ui.interact(rect, ui.make_persistent_id(("channel", i)), Sense::click());
-        if response.clicked() {
-            if c != state.transform_channel && state.key_selection.is_some() {
-                state.key_selection = Some(Default::default());
-            }
-            state.transform_channel = c;
-            state.depth_pad = c == Channel::Z;
-            state.transform_subtab = match c {
-                Channel::Rotation => crate::state::TransformSubTab::Rotation,
-                Channel::Scale => crate::state::TransformSubTab::Scale,
-                Channel::Skew => crate::state::TransformSubTab::Skew,
-                _ => crate::state::TransformSubTab::Position,
-            };
+fn track_menu(ui: &mut egui::Ui, current: Channel) -> Option<Channel> {
+    for (channel, name) in CHANNELS {
+        if ui.selectable_label(current == channel, name).clicked() {
+            ui.close();
+            return Some(channel);
         }
-        let active = c == state.transform_channel;
-        if active || response.hovered() {
-            ui.painter()
-                .rect_filled(rect, 5., if active { p.accent_soft } else { p.surface });
+    }
+    None
+}
+
+fn switch_track(s: &mut EditorState, c: Channel) {
+    if c != s.transform_channel && s.key_selection.is_some() {
+        s.key_selection = Some(Default::default());
+    }
+    s.transform_channel = c;
+    s.depth_pad = c == Channel::Z;
+    use crate::state::TransformSubTab::*;
+    s.transform_subtab = match c {
+        Channel::Rotation => Rotation,
+        Channel::Scale => Scale,
+        Channel::Skew => Skew,
+        _ => Position,
+    };
+}
+
+pub fn track_menu_button(ui: &mut egui::Ui, s: &mut EditorState) {
+    let current = s.transform_channel;
+    let name = CHANNELS.iter().find(|(c, _)| *c == current).unwrap().1;
+    let button = ui
+        .button(format!("{name} ▾"))
+        .on_hover_text("Transform track");
+    egui::Popup::menu(&button).show(|ui| {
+        if let Some(c) = track_menu(ui, current) {
+            switch_track(s, c);
         }
-        ui.painter().text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            name,
-            theme::font_semibold(if w < 35. { 9. } else { 11. }),
-            if active { p.accent } else { p.text },
-        );
-        if state
-            .selected()
-            .is_some_and(|l| l.transform_keyframes.iter().any(|k| k.channel == c))
-        {
-            ui.painter()
-                .circle_filled(rect.center_bottom() - Vec2::Y * 2., 1.4, p.accent);
-        }
+    });
+}
+
+pub fn graph_open(s: &EditorState) -> bool {
+    use crate::state::InspectorTab::*;
+    match s.tab {
+        Transform => s.transform_curve_open,
+        Blending => s.blending_curve_open,
+        ColorFill => s.color_curve_open,
+        EditShape => s.shape_curve_open,
+        Audio => s.audio_curve_open,
+        Speed => s.speed_curve_open,
+        BorderShadow => s.border_shadow_curve_open,
+        _ => false,
     }
 }
 
-pub fn graph(ui: &mut egui::Ui, state: &mut EditorState) {
-    let time = state.playhead_sec;
-    let channel = state.transform_channel;
-    let Some(layer) = state.selected() else {
-        return;
+pub fn graph(ui: &mut egui::Ui, s: &mut EditorState) {
+    use crate::state::InspectorTab::*;
+    let tab = s.tab;
+    let Some(l) = s.selected() else { return };
+    let channel = if tab == EditShape {
+        Channel::All
+    } else {
+        s.transform_channel
     };
-    use crate::state::InspectorTab;
-    let tab = state.tab;
-    let (count, default) = match tab {
-        InspectorTab::ColorFill => (layer.color_keyframes.len(), BorderShadowEasing::Linear),
-        InspectorTab::Blending => (layer.opacity_keyframes.len(), layer.opacity_easing),
-        _ => (layer.transform_keyframes.len(), layer.transform_easing),
-    };
-    let key = |i: usize| match tab {
-        InspectorTab::ColorFill => {
-            let k = &layer.color_keyframes[i];
-            (k.time_sec, k.curve)
+    let mut keys: Vec<(usize, f32, Option<Curve>)> = Vec::new();
+    macro_rules! read {
+        ($list:expr, $keep:expr) => {{
+            for (i, k) in $list.iter().enumerate() {
+                if ($keep)(k) {
+                    keys.push((i, k.time_sec, k.curve));
+                }
+            }
+        }};
+    }
+    let default = match tab {
+        ColorFill => {
+            read!(l.color_keyframes, |_| true);
+            BorderShadowEasing::Linear
         }
-        InspectorTab::Blending => {
-            let k = &layer.opacity_keyframes[i];
-            (k.time_sec, k.curve)
+        Blending => {
+            read!(l.opacity_keyframes, |_| true);
+            l.opacity_easing
+        }
+        Speed => {
+            read!(l.speed_keyframes, |_| true);
+            l.speed_easing
+        }
+        Audio => {
+            read!(l.volume_keyframes, |_| true);
+            l.volume_easing
+        }
+        BorderShadow => {
+            read!(
+                l.border_shadow_keyframes,
+                |k: &crate::state::BorderShadowKeyframe| k.tab == s.border_shadow_tab
+                    && k.style.is_some()
+            );
+            l.border_shadow_easing
         }
         _ => {
-            let k = &layer.transform_keyframes[i];
-            (k.time_sec, k.curve)
+            read!(l.transform_keyframes, |k: &TransformKeyframe| k.channel
+                == channel);
+            l.transform_easing
         }
     };
-    let mut indices: Vec<_> = (0..count)
-        .filter(|&i| {
-            tab != InspectorTab::Transform || layer.transform_keyframes[i].channel == channel
-        })
-        .collect();
-    indices.sort_by(|a, b| key(*a).0.total_cmp(&key(*b).0));
-    indices.dedup_by(|a, b| key(*a).0 == key(*b).0);
-    let p = theme::palette();
-    let h = if tab == InspectorTab::Transform {
-        (ui.clip_rect().height() - 46.).clamp(152., 280.)
-    } else {
-        ui.available_height().clamp(128., 280.)
-    };
-    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::hover());
-    let paint = ui.painter().clone();
-    let side = |i: usize, right: bool| {
-        let x = if right {
-            area.right() - 18.
-        } else {
-            area.left() + 18.
-        };
-        Rect::from_center_size(
-            Pos2::new(x, area.top() + (i as f32 + 0.5) * h / 4.),
-            Vec2::new(36., (h / 4.).min(46.)),
-        )
-    };
-    let back = widgets::transport_button(
-        ui,
-        side(0, false),
-        widgets::Icon::ArrowLeft,
-        18.,
-        false,
-        "Back to controls",
-    );
-    if back.clicked() {
-        match tab {
-            InspectorTab::Blending => state.blending_curve_open = false,
-            InspectorTab::ColorFill => state.color_curve_open = false,
-            _ => state.transform_curve_open = false,
-        }
-        return;
-    }
-    let graph = area.shrink2(Vec2::new(52., 16.));
-    if indices.len() < 2 {
-        paint.text(
-            graph.center(),
-            Align2::CENTER_CENTER,
-            "Add two keys on\nthis track first",
-            theme::font_medium(11.),
-            p.text,
-        );
-        return;
-    }
-    let pos = indices
-        .partition_point(|&i| key(i).0 <= time)
+    keys.sort_by(|a, b| a.1.total_cmp(&b.1));
+    keys.dedup_by(|a, b| a.1 == b.1);
+    let time = s.playhead_sec;
+    let pos = keys
+        .partition_point(|k| k.1 <= time)
         .saturating_sub(1)
-        .min(indices.len() - 2);
-    let index = indices[pos];
-    let from = key(index).0;
-    let to = key(indices[pos + 1]).0;
-    let initial = key(index).1.unwrap_or(Curve::Preset(default));
-    let mut curve = initial;
-    let mut jump = None;
-    for (i, at) in [from, to].into_iter().enumerate() {
-        let icon = if i == 0 {
-            widgets::Icon::Start
-        } else {
-            widgets::Icon::End
-        };
-        if widgets::transport_button(
-            ui,
-            side(i + 1, false),
-            icon,
-            17.,
-            false,
-            if i == 0 { "Previous key" } else { "Next key" },
+        .min(keys.len().saturating_sub(2));
+    let (initial, progress) = if keys.len() >= 2 {
+        let (_, a, c) = keys[pos];
+        (
+            Some(c.unwrap_or(Curve::Preset(default))),
+            (time - a) / (keys[pos + 1].1 - a),
         )
-        .clicked()
-        {
-            jump = Some(if i == 0 && time <= from && pos > 0 {
-                key(indices[pos - 1]).0
-            } else {
-                at
-            });
-        }
-    }
-    let menu = widgets::transport_button(
+    } else {
+        (None, 0.)
+    };
+    let out = panel(
         ui,
-        side(3, false),
-        widgets::Icon::More,
-        18.,
-        false,
-        "Curve actions",
+        initial,
+        progress,
+        s.curve_clipboard,
+        (tab == Transform).then_some(channel),
     );
-    let mut copy = false;
-    let mut paste_all = false;
-    egui::Popup::menu(&menu).show(|ui| {
-        if ui.button("Copy Curve").clicked() {
-            copy = true;
-            ui.close();
-        }
-        if let Some(saved) = state.curve_clipboard {
-            if ui.button("Paste Curve").clicked() {
-                curve = saved;
-                ui.close();
-            }
-            if ui.button("Paste to all segments").clicked() {
-                curve = saved;
-                paste_all = true;
-                ui.close();
-            }
-        }
-        if ui.button("Hold").clicked() {
-            curve = Curve::Hold;
-            ui.close();
-        }
-    });
-    let line = |r: Rect, curve: Curve, color: Color32, thickness: f32| {
-        let steps = if r.width() < 50. { 16 } else { 80 };
-        let points = (0..=steps)
-            .map(|i| {
-                let x = i as f32 / steps as f32;
-                Pos2::new(
-                    r.left() + x * r.width(),
-                    r.bottom() - curve.sample(x) * r.height(),
-                )
-            })
-            .collect();
-        paint.add(egui::Shape::line(points, Stroke::new(thickness, color)));
-    };
-    for (i, (preset, name)) in [
-        (Curve::Preset(BorderShadowEasing::Linear), "Linear"),
-        (Curve::Cubic([0.42, 0., 1., 1.]), "Ease in"),
-        (Curve::Cubic([0., 0., 0.58, 1.]), "Ease out"),
-        (Curve::Cubic([0.42, 0., 0.58, 1.]), "Ease in and out"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let r = side(i, true);
-        if ui
-            .interact(r, ui.make_persistent_id(("preset", i)), Sense::click())
-            .on_hover_text(name)
-            .clicked()
-        {
-            curve = preset;
-        }
-        let active = curve == preset;
-        let tile = Rect::from_center_size(r.center(), Vec2::splat(29.));
-        paint.rect_filled(tile, 5., if active { p.accent_soft } else { p.panel });
-        line(
-            tile.shrink(5.),
-            preset,
-            if active { p.accent } else { p.text },
-            1.6,
-        );
+    if out.back {
+        crate::mobile::back(s);
+        return;
     }
-    paint.rect_filled(graph.expand(11.), 6., p.effect_card);
-    for n in 0..=4 {
-        let f = n as f32 / 4.;
-        let stroke = Stroke::new(0.7, p.text_muted.gamma_multiply(0.35));
-        paint.hline(graph.x_range(), graph.top() + graph.height() * f, stroke);
-        paint.vline(graph.left() + graph.width() * f, graph.y_range(), stroke);
+    if let Some(c) = out.track {
+        switch_track(s, c);
+        return;
     }
-    let point = |x: f32, y: f32| {
-        Pos2::new(
-            graph.left() + x * graph.width(),
-            graph.bottom() - y * graph.height(),
-        )
-    };
-    let mut knobs = curve.handles();
-    for i in 0..2 {
-        let a = 2 * i;
-        let center = point(knobs[a], knobs[a + 1]);
-        let r = ui.interact(
-            Rect::from_center_size(center, Vec2::splat(30.)),
-            ui.make_persistent_id(("knot", i)),
-            Sense::drag(),
-        );
-        if r.dragged() && curve != Curve::Hold {
-            if let Some(pos) = r.interact_pointer_pos() {
-                knobs[a] = ((pos.x - graph.left()) / graph.width()).clamp(0., 1.);
-                knobs[a + 1] = ((graph.bottom() - pos.y) / graph.height()).clamp(0., 1.);
-                curve = Curve::Cubic(knobs);
-            }
-        }
+    if let Some(c) = out.copy {
+        s.curve_clipboard = Some(c);
     }
-    let progress = ((time - from) / (to - from)).clamp(0., 1.);
-    paint.vline(
-        point(progress, 0.).x,
-        graph.y_range(),
-        Stroke::new(1., p.text_muted),
-    );
-    line(graph, curve, p.accent, 2.5);
-    if curve != Curve::Hold {
-        for i in 0..2 {
-            let start = point(i as f32, i as f32);
-            let end = point(knobs[2 * i], knobs[2 * i + 1]);
-            paint.line_segment([start, end], Stroke::new(1.5, p.text));
-            paint.circle_filled(start, 3., p.accent);
-            paint.circle_filled(end, 7., Color32::WHITE);
-            paint.circle_stroke(end, 7., Stroke::new(1., p.ink));
-        }
+    if out.jump != 0 {
+        let next = if out.jump > 0 {
+            pos + 1
+        } else if time <= keys[pos].1 {
+            pos.saturating_sub(1)
+        } else {
+            pos
+        };
+        s.playing = false;
+        s.seek(keys[next].1);
     }
-    if copy {
-        state.curve_clipboard = Some(curve);
-    }
-    if let Some(t) = jump {
-        state.playing = false;
-        state.seek(t);
-    }
-    if curve != initial || paste_all {
-        let before = state.edit_snapshot(ui);
-        let layer = state.selected_mut().unwrap();
-        for &i in &indices[..indices.len() - 1] {
-            if paste_all || i == index {
+    if let Some(c) = out.change {
+        let before = s.edit_snapshot(ui);
+        let l = s.selected_mut().unwrap();
+        for &(i, _, _) in &keys[..keys.len() - 1] {
+            if out.all || i == keys[pos].0 {
                 match tab {
-                    InspectorTab::Blending => layer.opacity_keyframes[i].curve = Some(curve),
-                    InspectorTab::ColorFill => layer.color_keyframes[i].curve = Some(curve),
-                    _ => layer.transform_keyframes[i].curve = Some(curve),
+                    ColorFill => l.color_keyframes[i].curve = Some(c),
+                    Blending => l.opacity_keyframes[i].curve = Some(c),
+                    Audio => l.volume_keyframes[i].curve = Some(c),
+                    Speed => l.speed_keyframes[i].curve = Some(c),
+                    BorderShadow => l.border_shadow_keyframes[i].curve = Some(c),
+                    _ => l.transform_keyframes[i].curve = Some(c),
                 }
             }
         }
-        state.record_edit(ui, before);
-        state.seek(time);
+        s.record_edit(ui, before);
+        s.playing = false;
+        s.seek(time);
     }
 }
 

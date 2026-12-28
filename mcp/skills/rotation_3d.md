@@ -1,6 +1,6 @@
 # Rotate a word in perspective
 
-Use a fresh text layer $A. Read its current transform first. The orbit array holds Tilt X and Turn Y in degrees (−360 to 360) followed by Lens in percent (0 to 100). Roll Z uses rotation. Choose a rotation track for independent timing. Preserve existing keys when merging onto an animated layer. Key times are project seconds.
+Use a fresh text layer $A. Read its current transform first. The orbit array holds Tilt X and Turn Y in degrees (−360 to 360) followed by Lens in percent (negative pulls back, positive zooms in). Roll Z uses rotation. Choose a rotation track for independent timing. Preserve existing keys when merging onto an animated layer. Key times are project seconds.
 
 ```jsonl
 {"name":"layer_get","arguments":{"layer_id":"$A"}}

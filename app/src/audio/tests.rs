@@ -56,7 +56,11 @@ fn mixer(s: &EditorState) -> (Playback, rodio::mixer::MixerSource) {
 }
 
 fn keyframe(time_sec: f32, value: f32) -> ScalarKeyframe {
-    ScalarKeyframe { time_sec, value }
+    ScalarKeyframe {
+        time_sec,
+        value,
+        curve: None,
+    }
 }
 
 #[test]
@@ -560,4 +564,27 @@ fn audio_timeline_soak() {
         "frames {frames} elapsed {:?} max CPU-side tick {longest:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn audio_curve_source_integral_and_volume_match_the_editor() {
+    use crate::animation::{Curve, Motion};
+    let mut s = state(SILENT);
+    let l = &mut s.layers[0];
+    l.speed_keyframes = vec![keyframe(0., 1.), keyframe(1., 3.)];
+    l.volume_keyframes = vec![keyframe(0., 100.), keyframe(1., 0.)];
+    for (c, half, end) in [
+        (Motion::Steps.curve(), 0.625, 1.75),
+        (Curve::Hold, 0.5, 1.),
+        (Curve::Cubic([0.25, 0.25, 0.75, 0.75]), 0.75, 2.),
+    ] {
+        l.speed_keyframes[0].curve = Some(c);
+        l.volume_keyframes[0].curve = Some(c);
+        let clock = audio::SourceClock::new(l);
+        assert!((clock.elapsed(0.5) - half).abs() < 0.0001);
+        assert!((clock.elapsed(1.) - end).abs() < 0.0001);
+        l.sample(0.4, 1., 60.);
+        assert!((l.volume - (100. - 100. * c.sample(0.4))).abs() < 0.001);
+        assert!((l.speed - (1. + 2. * c.sample(0.4))).abs() < 0.001);
+    }
 }

@@ -264,53 +264,30 @@ fn kinetic_title(ui: &mut Ui, reduced: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(w, (w * 0.28).clamp(67., 120.)), Sense::hover());
     let t = clock(ui, r, reduced);
     let p = ui.painter_at(r);
-    let c = r.center() - vec2(0., 4.);
     let scale = (w / 306.).min(1.47);
-    let blue = if theme::palette().panel == Color32::WHITE {
-        Color32::from_rgb(35, 74, 158)
-    } else {
-        Color32::from_rgb(133, 181, 255)
-    };
-    let font = theme::font_extrabold(36. * scale);
-    let gap = 39. * scale;
-    let axis = c - vec2(21. * scale, 0.);
-    for (word, side) in [("Exo", -1.), ("Alight", 1.)] {
-        let g = p.layout_no_wrap(word.into(), font.clone(), blue);
-        let x = axis.x + gap * side - if side < 0. { g.size().x } else { 0. };
-        // Horizontal bands bend the actual glyphs into a travelling ripple.
-        let y = c.y - g.size().y * 0.5;
-        let top = r.top().floor() as i32;
-        for line in (top..r.bottom().ceil() as i32).step_by(2) {
-            let yy = line as f32;
-            let band = p.with_clip_rect(Rect::from_min_size(pos2(r.left(), yy), vec2(w, 2.)));
-            let wave =
-                (t * 2. + side + (yy - c.y) * 0.22).sin() * scale * (1. + (t * 2.).cos()) * 1.8;
-            band.galley(pos2(x + wave, y), g.clone(), blue);
-        }
-    }
-    for i in 0..5 {
-        let radius = scale * (31. - 4.8 * i as f32);
-        let f = i as f32 / 4.;
-        let points = (0..=74)
-            .map(|j| {
-                let u = j as f32 / 74.;
-                let a = TAU * (0.87 * u - 0.52 + 0.05 * f) + 0.37 * (t + f).sin();
-                let ripple = (a * 4. + t * 2. + f).sin() * scale * 2.2;
-                axis + Vec2::angled(a) * (radius + ripple)
-            })
-            .collect();
-        p.add(egui::Shape::line(
-            points,
-            Stroke::new(
-                scale * 2.8,
-                Color32::from_rgb(
-                    37 + (66. * f) as u8,
-                    181 + (49. * f) as u8,
-                    197 - (31. * f) as u8,
-                ),
-            ),
-        ));
-    }
+    let title = p.layout_no_wrap(
+        "ExoMotion".into(),
+        theme::font_extrabold(36. * scale),
+        ink(),
+    );
+    let side = 50. * scale;
+    let gap = 12. * scale;
+    let start = r.center().x - (side + gap + title.size().x) * 0.5;
+    let center = r.center().y - 4.;
+    widgets::paint_icon(
+        &p,
+        widgets::Icon::Brand,
+        Rect::from_center_size(
+            pos2(start + side * 0.5, center - t.sin() * 2. * scale),
+            Vec2::splat(side),
+        ),
+        Color32::WHITE,
+    );
+    p.galley(
+        pos2(start + side + gap, center - title.size().y * 0.5),
+        title,
+        ink(),
+    );
 }
 
 fn pill(ui: &mut Ui, label: &str) -> bool {

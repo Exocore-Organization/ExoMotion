@@ -5,6 +5,8 @@ use crate::animation::Curve;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Pose {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye: Option<Point>,
     pub offset: Point,
     pub angles: Point,
     pub scale: Point,
@@ -28,6 +30,11 @@ pub(super) fn sample(keys: &[Key], t: f32) -> Option<Pose> {
     let u = a.curve.sample((t - a.time) / (b.time - a.time));
     let mix = |x: Point, y: Point| std::array::from_fn(|j| x[j] + (y[j] - x[j]) * u);
     Some(Pose {
+        eye: match (a.pose.eye, b.pose.eye) {
+            (Some(x), Some(y)) => Some(mix(x, y)),
+            // Keep legacy orbit optics until the first free camera cut.
+            (eye, _) => eye,
+        },
         offset: mix(a.pose.offset, b.pose.offset),
         angles: mix(a.pose.angles, b.pose.angles),
         scale: mix(a.pose.scale, b.pose.scale),
@@ -37,6 +44,7 @@ pub(super) fn sample(keys: &[Key], t: f32) -> Option<Pose> {
 impl Part {
     pub(super) fn pose(&self) -> Pose {
         Pose {
+            eye: None,
             offset: self.offset,
             angles: self.angles,
             scale: self.scale,

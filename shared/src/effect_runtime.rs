@@ -821,6 +821,7 @@ mod tests {
             keyframes: BTreeMap::from([(
                 "parr".into(),
                 vec![Keyframe {
+                    curve: None,
                     frame: 12,
                     value: json!([60.0, 0.0]),
                     interpolation: Interpolation::Bezier,
@@ -854,6 +855,7 @@ mod tests {
             keyframes: BTreeMap::from([(
                 "count".into(),
                 vec![Keyframe {
+                    curve: None,
                     frame: 8,
                     value: json!(4),
                     interpolation: Interpolation::Bezier,

@@ -7,6 +7,30 @@ use eframe::egui::{self, Vec2};
 use exomotion_shared::effects::EffectParam;
 use exomotion_shared::project::{Effect, Interpolation, Keyframe};
 
+pub(crate) fn curve(k: &Keyframe) -> crate::animation::Curve {
+    use crate::animation::Curve;
+    use crate::state::BorderShadowEasing;
+    if k.interpolation == Interpolation::Hold {
+        return Curve::Hold;
+    }
+    k.curve
+        .as_ref()
+        .and_then(|v| serde::Deserialize::deserialize(v).ok())
+        .unwrap_or_else(|| match k.interpolation {
+            Interpolation::Bezier => Curve::Cubic([1. / 3., 0., 2. / 3., 1.]),
+            _ => Curve::Preset(BorderShadowEasing::Linear),
+        })
+}
+fn ease(k: &Keyframe, t: f32) -> f32 {
+    if k.curve.is_some() {
+        curve(k).sample(t)
+    } else if k.interpolation == Interpolation::Bezier {
+        t * t * (3. - 2. * t)
+    } else {
+        t
+    }
+}
+
 pub fn key(effect: &Effect) -> &str {
     exomotion_shared::effects::resolve_key(&effect.effect_type)
 }
@@ -47,11 +71,7 @@ fn sample(
     }
     let to = number(&b.value);
     let t = ((frame - a.frame as f32) / (b.frame - a.frame) as f32).clamp(0., 1.);
-    let t = if a.interpolation == Interpolation::Bezier {
-        t * t * (3. - 2. * t)
-    } else {
-        t
-    };
+    let t = ease(a, t);
     from + (to - from) * t
 }
 
@@ -97,11 +117,7 @@ pub fn orientation(e: &Effect, id: &str, frame: f32) -> [f32; 4] {
         return a;
     }
     let t = ((frame - start.frame as f32) / (end.frame - start.frame) as f32).clamp(0., 1.);
-    let t = if start.interpolation == Interpolation::Bezier {
-        t * t * (3. - 2. * t)
-    } else {
-        t
-    };
+    let t = ease(start, t);
     let mut b = read(&end.value);
     let mut dot = a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     if dot < 0. {
@@ -232,6 +248,7 @@ pub fn edit_value(e: &mut Effect, id: &str, frame: u64, v: serde_json::Value, ke
             k.value = v;
         } else {
             keys.push(Keyframe {
+                curve: None,
                 frame,
                 value: v,
                 interpolation: Interpolation::Linear,
@@ -910,8 +927,8 @@ pub(crate) fn problem(layer: Option<&Layer>, key: &str) -> Option<&'static str> 
     let Some(l) = layer else {
         return Some("Select a layer to use this effect");
     };
-    if l.model.is_some() {
-        return Some("For 3D models, use Move & Transform instead");
+    if l.model.is_some() && matches!(op, Stage::Text | Stage::Geometry | Stage::Stroke) {
+        return Some("Requires editable text, shape paths or strokes instead of a rendered model");
     }
     // A null has no pixels but its pose still drives attached layers.
     if l.kind == LayerKind::Null && (op == Stage::Rig || controller_motion(key)) {

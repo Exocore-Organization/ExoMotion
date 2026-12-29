@@ -99,7 +99,7 @@ final class ExportFiles {
         boolean video = name.endsWith(".mp4");
         boolean gif = name.endsWith(".gif");
         boolean media = Build.VERSION.SDK_INT >= 29 && (video || gif);
-        String mime = video ? "video/mp4" : gif ? "image/gif" : "application/zip";
+        String mime = video ? "video/mp4" : gif ? "image/gif" : name.endsWith(".exomodel") ? "application/octet-stream" : "application/zip";
         Uri uri = null;
         try {
             if (media) {

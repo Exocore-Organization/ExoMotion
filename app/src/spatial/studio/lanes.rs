@@ -17,6 +17,8 @@ enum Filter {
 pub(super) struct Lanes {
     filter: Filter,
     pub expanded: bool,
+    pub pinching: bool,
+    pub hold_consumed: bool,
     // Keep following a vertical drag even after its key scrolls off screen.
     pub key_scroll_origin: Option<f32>,
     pub scroll_y: f32,
@@ -155,6 +157,13 @@ impl Studio {
         let rows = &mut self.lanes.rows;
         rows.clear();
         for row in 0..=self.model.parts.len() {
+            if if row == 0 {
+                self.kit.level.is_some()
+            } else {
+                self.model.parts[row - 1].owner != self.kit.level
+            } {
+                continue;
+            }
             let show = match self.lanes.filter {
                 Filter::All => true,
                 Filter::Selected => row == active,
@@ -182,6 +191,7 @@ pub(super) fn track_label(
     label: Rect,
     name: &str,
     icon: Icon,
+    selecting: bool,
     active: bool,
     hidden: bool,
     tint: Color32,
@@ -204,12 +214,27 @@ pub(super) fn track_label(
         );
     }
     let c = label.left_center() + Vec2::X * 16.;
-    widgets::paint_icon(
-        paint,
-        icon,
-        Rect::from_center_size(c, Vec2::splat(15.)),
-        if active { ink } else { tint },
-    );
+    if selecting {
+        paint.circle_stroke(c, 8., Stroke::new(1.4, ink));
+        if active {
+            paint.circle_filled(c, 8., p.accent);
+            paint.line_segment(
+                [c + Vec2::new(-4., 0.), c + Vec2::new(-1., 3.)],
+                Stroke::new(1.6, p.surface),
+            );
+            paint.line_segment(
+                [c + Vec2::new(-1., 3.), c + Vec2::new(4., -3.)],
+                Stroke::new(1.6, p.surface),
+            );
+        }
+    } else {
+        widgets::paint_icon(
+            paint,
+            icon,
+            Rect::from_center_size(c, Vec2::splat(15.)),
+            if active { ink } else { tint },
+        );
+    }
     let mut job = egui::text::LayoutJob::simple_singleline(
         name.to_owned(),
         if active {
@@ -231,6 +256,9 @@ pub(super) fn track_label(
 }
 
 impl Lanes {
+    pub(super) fn show_all(&mut self) {
+        self.filter = Filter::All;
+    }
     pub(super) fn prepare(&mut self, model: &Model) {
         if let Some(shot) = &model.shot {
             for name in

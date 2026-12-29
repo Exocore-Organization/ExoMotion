@@ -527,6 +527,12 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
             if action_category_button(&mut cols[1], Icon::Blend, "Blending & Opacity").clicked() {
                 state.tab = InspectorTab::Blending;
             }
+            if action_category_button(&mut cols[0], Icon::ColorFill, "Color & Fill").clicked() {
+                state.tab = InspectorTab::ColorFill;
+            }
+            if action_category_button(&mut cols[1], Icon::Effects, "Effects").clicked() {
+                state.tab = InspectorTab::Effects;
+            }
         });
         return;
     }
@@ -635,6 +641,29 @@ fn color_fill(ui: &mut egui::Ui, state: &mut EditorState) {
     let mut fill_changed = false;
     let mut open_media_picker = false;
     let mut selected_pattern = None;
+    let time = state.playhead_sec;
+    let fps = state.fps();
+    let has = state
+        .selected()
+        .unwrap()
+        .color_keyframes
+        .iter()
+        .any(|k| (k.time_sec * fps).round() == (time * fps).round());
+    let toggle = ui
+        .horizontal(|ui| {
+            let toggle = ui
+                .button(if has {
+                    "Remove color key"
+                } else {
+                    "Add color key"
+                })
+                .clicked();
+            if ui.button("Curve").clicked() {
+                state.color_curve_open = true;
+            }
+            toggle
+        })
+        .inner;
     let Some(layer) = state.selected_mut() else {
         return;
     };
@@ -662,8 +691,9 @@ fn color_fill(ui: &mut egui::Ui, state: &mut EditorState) {
         "Media / Pattern Fill",
     ];
     let gap = 4.0;
-    let tab_width = (tabs_rect.width() - 10.0 - gap * 3.0) / 4.0;
-    for (index, label) in labels.into_iter().enumerate() {
+    let count = if layer.model.is_some() { 2 } else { 4 };
+    let tab_width = (tabs_rect.width() - 10. - gap * (count - 1) as f32) / count as f32;
+    for (index, label) in labels.into_iter().take(count).enumerate() {
         let rect = Rect::from_min_size(
             Pos2::new(
                 tabs_rect.left() + 5.0 + index as f32 * (tab_width + gap),
@@ -1080,10 +1110,13 @@ fn color_fill(ui: &mut egui::Ui, state: &mut EditorState) {
     if color_changed {
         layer.color = selected_color.to_srgba_unmultiplied();
     }
+    if toggle || color_changed {
+        layer.write_color_key(time, fps, toggle);
+    }
     if sample {
         state.sample_color = true;
     }
-    if color_changed || mode_changed || fill_changed {
+    if toggle || color_changed || mode_changed || fill_changed {
         state.record_edit(ui, before);
         state.dirty = true;
     }
@@ -1978,6 +2011,7 @@ fn blending(ui: &mut egui::Ui, state: &mut EditorState) {
     let before = state.edit_snapshot(ui);
     let playhead_sec = state.playhead_sec;
     let mut open_group = state.blending_open_group.clone();
+    let opacity_fps = state.fps();
     let mut curve_open = state.blending_curve_open;
     let mut changed = false;
     let mut status_message = None;
@@ -2075,7 +2109,11 @@ fn blending(ui: &mut egui::Ui, state: &mut EditorState) {
                     main.spacing_mut().item_spacing.y = 0.0;
                     main.set_width(main_width);
                     main.add_space(0.0);
+                    let prev = layer.opacity;
                     draw_blending_opacity_row(main, layer, &mut changed);
+                    if prev != layer.opacity {
+                        layer.write_opacity_key(playhead_sec, opacity_fps);
+                    }
                     main.add_space(6.0);
                     main.add_space(8.0);
                     if !layer.opacity_keyframes.is_empty() {
@@ -2631,6 +2669,7 @@ fn border_shadow(ui: &mut egui::Ui, state: &mut EditorState) {
     let before = state.edit_snapshot(ui);
     let playhead_sec = state.playhead_sec;
     let mut tab = state.border_shadow_tab;
+    let style_fps = state.fps();
     let mut curve_open = state.border_shadow_curve_open;
     let mut trim_target = state.stroke_trim_target;
     let mut changed = false;
@@ -2638,6 +2677,7 @@ fn border_shadow(ui: &mut egui::Ui, state: &mut EditorState) {
     let Some(layer) = state.selected_mut() else {
         return;
     };
+    let prior = layer.border_shadow_keyframes.len();
     let shell_height = border_shadow_shell_height(
         tab,
         layer.border_added,
@@ -2767,8 +2807,8 @@ fn border_shadow(ui: &mut egui::Ui, state: &mut EditorState) {
             }
         },
     );
-    if changed {
-        layer.update_style_key(tab, playhead_sec, 0.015);
+    if changed && prior == layer.border_shadow_keyframes.len() {
+        layer.update_style_key(tab, playhead_sec, 0.5 / style_fps);
     }
     state.border_shadow_tab = tab;
     state.border_shadow_curve_open = curve_open;
@@ -3681,7 +3721,7 @@ fn draw_keyframe_strip<T>(
     changed
 }
 
-fn toggle_transform_keyframe(
+pub(crate) fn toggle_transform_keyframe(
     layer: &mut Layer,
     time_sec: f32,
     channel: crate::animation::Channel,
@@ -3695,30 +3735,43 @@ fn toggle_transform_keyframe(
     {
         layer.transform_keyframes.remove(index);
     } else {
-        layer.transform_keyframes.push(TransformKeyframe {
-            time_sec,
-            channel,
-            curve: None,
-            shape: layer.shape.clone(),
-            position: layer.position,
-            z: layer.z,
-            scale: layer.scale,
-            rotation: layer.rotation,
-            orbit: layer.orbit,
-            skew_x: layer.skew_x,
-            skew_y: layer.skew_y,
-            aspect_lock: layer.aspect_lock,
-        });
-        layer
-            .transform_keyframes
-            .sort_by(|left, right| left.time_sec.total_cmp(&right.time_sec));
+        insert_transform_key(layer, time_sec, channel);
     }
 }
+pub(crate) fn insert_transform_key(
+    layer: &mut Layer,
+    time_sec: f32,
+    channel: crate::animation::Channel,
+) {
+    layer.transform_keyframes.push(TransformKeyframe {
+        time_sec,
+        channel,
+        curve: None,
+        shape: layer.shape.clone(),
+        position: layer.position,
+        z: layer.z,
+        scale: layer.scale,
+        rotation: layer.rotation,
+        orbit: layer.orbit,
+        skew_x: layer.skew_x,
+        skew_y: layer.skew_y,
+        aspect_lock: layer.aspect_lock,
+    });
+    layer
+        .transform_keyframes
+        .sort_by(|left, right| left.time_sec.total_cmp(&right.time_sec));
+}
 
-fn toggle_scalar_keyframe(keyframes: &mut Vec<ScalarKeyframe>, time_sec: f32, value: f32) {
+fn toggle_scalar_keyframe(
+    keyframes: &mut Vec<ScalarKeyframe>,
+    time_sec: f32,
+    value: f32,
+    fps: f32,
+) {
+    let time_sec = (time_sec * fps).round() / fps;
     if let Some(index) = keyframes
         .iter()
-        .position(|frame| (frame.time_sec - time_sec).abs() < 0.015)
+        .position(|frame| (frame.time_sec - time_sec).abs() < 0.5 / fps)
     {
         keyframes.remove(index);
     } else {
@@ -4082,6 +4135,7 @@ fn speed(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     let before = state.edit_snapshot(ui);
     let playhead_sec = state.playhead_sec;
+    let fps = state.fps();
     let mut curve_open = state.speed_curve_open;
     let mut changed = false;
     let mut trim_action = None;
@@ -4092,7 +4146,7 @@ fn speed(ui: &mut egui::Ui, state: &mut EditorState) {
     let has_keyframe = layer
         .speed_keyframes
         .iter()
-        .any(|frame| (frame.time_sec - playhead_sec).abs() < 0.015);
+        .any(|frame| (frame.time_sec - playhead_sec).abs() < 0.5 / fps);
     let rail_buttons = [
         (
             BorderRailIcon::Keyframe,
@@ -4145,13 +4199,15 @@ fn speed(ui: &mut egui::Ui, state: &mut EditorState) {
         if let Some(k) = layer
             .speed_keyframes
             .iter_mut()
-            .find(|k| (k.time_sec - playhead_sec).abs() < 0.015)
+            .find(|k| (k.time_sec - playhead_sec).abs() < 0.5 / fps)
         {
             k.value = layer.speed;
+        } else if !layer.speed_keyframes.is_empty() {
+            toggle_scalar_keyframe(&mut layer.speed_keyframes, playhead_sec, layer.speed, fps);
         }
     }
     if activated[0] {
-        toggle_scalar_keyframe(&mut layer.speed_keyframes, playhead_sec, layer.speed);
+        toggle_scalar_keyframe(&mut layer.speed_keyframes, playhead_sec, layer.speed, fps);
         changed = true;
     }
     if activated[1] {
@@ -4178,6 +4234,7 @@ fn audio(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     let before = state.edit_snapshot(ui);
     let playhead_sec = state.playhead_sec;
+    let fps = state.fps();
     let mut curve_open = state.audio_curve_open;
     let mut changed = false;
     let Some(layer) = state.selected_mut() else {
@@ -4187,7 +4244,7 @@ fn audio(ui: &mut egui::Ui, state: &mut EditorState) {
     let has_keyframe = layer
         .volume_keyframes
         .iter()
-        .any(|frame| (frame.time_sec - playhead_sec).abs() < 0.015);
+        .any(|frame| (frame.time_sec - playhead_sec).abs() < 0.5 / fps);
     let rail_buttons = [
         (
             BorderRailIcon::Keyframe,
@@ -4225,13 +4282,15 @@ fn audio(ui: &mut egui::Ui, state: &mut EditorState) {
         if let Some(k) = layer
             .volume_keyframes
             .iter_mut()
-            .find(|k| (k.time_sec - playhead_sec).abs() < 0.015)
+            .find(|k| (k.time_sec - playhead_sec).abs() < 0.5 / fps)
         {
             k.value = layer.volume;
+        } else if !layer.volume_keyframes.is_empty() {
+            toggle_scalar_keyframe(&mut layer.volume_keyframes, playhead_sec, layer.volume, fps);
         }
     }
     if activated[0] {
-        toggle_scalar_keyframe(&mut layer.volume_keyframes, playhead_sec, layer.volume);
+        toggle_scalar_keyframe(&mut layer.volume_keyframes, playhead_sec, layer.volume, fps);
         changed = true;
     }
     if activated[1] {
@@ -5642,10 +5701,25 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
                     ),
                     Vec2::splat(button_size),
                 );
-                if paint_bs_rail_button(row, rect, icon, active)
-                    .on_hover_text(tooltip)
-                    .clicked()
-                {
+                let rail = paint_bs_rail_button(row, rect, icon, active).on_hover_text(tooltip);
+                if matches!(icon, BorderRailIcon::More) {
+                    egui::Popup::menu(&rail).show(|ui| {
+                        if ui.button("Edit Keyframes").clicked() {
+                            more_open = true;
+                            ui.close();
+                        }
+                        if ui.button("Reset Location").clicked() {
+                            reset_transform_tab(layer, TransformSubTab::Position);
+                            changed = true;
+                            ui.close();
+                        }
+                        if ui.button("Reset Transform").clicked() {
+                            reset_all_transform(layer);
+                            changed = true;
+                            ui.close();
+                        }
+                    });
+                } else if rail.clicked() {
                     match icon {
                         BorderRailIcon::Keyframe => {
                             toggle_transform_keyframe(layer, playhead_sec, channel, fps);
@@ -6072,9 +6146,9 @@ fn transform(ui: &mut egui::Ui, state: &mut EditorState) {
     if let Some(axis) = picked_axis.filter(|_| channel != Channel::All) {
         state.transform_channel = axis;
     }
-    if tab != state.transform_subtab && state.transform_channel != Channel::All {
+    if tab != state.transform_subtab {
         state.transform_channel = match tab {
-            TransformSubTab::Position => Channel::X,
+            TransformSubTab::Position => Channel::All,
             TransformSubTab::Rotation => Channel::Rotation,
             TransformSubTab::Scale => Channel::Scale,
             TransformSubTab::Skew => Channel::Skew,

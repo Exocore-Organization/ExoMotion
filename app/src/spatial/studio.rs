@@ -2,7 +2,13 @@
 //! inspection controls. The camera track stores the rendered pose.
 use super::*;
 mod adjust;
+mod appearance;
+mod camera;
 mod compact;
+mod fly;
+pub(crate) use fly::Controls as FlyControls;
+mod groups;
+pub(super) mod kit;
 mod lanes;
 mod sequence;
 use crate::state::EditorState;
@@ -15,7 +21,7 @@ const AXES: [Color32; 3] = [
 ];
 pub(super) const MAX_PARTS: usize = 256;
 impl Model {
-    fn end(&self, i: usize) -> usize {
+    pub(super) fn end(&self, i: usize) -> usize {
         self.parts.get(i + 1).map_or(self.faces.len(), |p| p.start)
     }
     pub(super) fn centers(&mut self) -> Result<(), String> {
@@ -67,7 +73,20 @@ impl Model {
     fn valid_parts(&self) -> bool {
         self.parts.len() <= MAX_PARTS
             && self.parts.iter().enumerate().all(|(i, p)| {
-                (i != 0 || p.start == 0) && p.start < self.end(i) && self.end(i) <= self.faces.len()
+                if let Some(owner) = p.owner {
+                    if !self.parts.get(owner).is_some_and(|group| group.group)
+                        || !self.members_path(i).any(|j| self.parts[j].owner.is_none())
+                    {
+                        return false;
+                    }
+                }
+                (i != 0 || p.start == 0)
+                    && (if p.group {
+                        p.start == self.end(i)
+                    } else {
+                        p.start < self.end(i)
+                    })
+                    && self.end(i) <= self.faces.len()
             })
     }
 }
@@ -81,6 +100,8 @@ enum Tool {
     Text,
 }
 pub(crate) struct Studio {
+    pictures: crate::media::planes::Pool,
+    kit: kit::Kit,
     seq: Sequence,
     lanes: lanes::Lanes,
     name: String,
@@ -104,6 +125,7 @@ pub(crate) struct Studio {
     active: usize,
     tool: Tool,
     adjust: adjust::Adjust,
+    views: camera::Views,
     axis: Option<(usize, Vec2)>,
     text: String,
     depth: f32,
@@ -134,6 +156,17 @@ pub(crate) fn edit(s: &mut EditorState) {
 pub(crate) fn open_import(s: &mut EditorState, name: String, m: Model) {
     s.playing = false;
     if let Some(st) = s.studio.as_mut() {
+        st.before_import();
+        let mut m = m;
+        // Place additional pictures in front of existing geometry.
+        if !st.model.parts.is_empty()
+            && m.parts.len() == 1
+            && m.parts[0].surface.is_some()
+            && st.kit.level.is_none()
+        {
+            let n = st.model.surfaces().count();
+            m.parts[0].offset[2] = 0.27 + n as f32 * 0.01;
+        }
         st.add(m);
     } else {
         let mut st = Studio::new(name, m);
@@ -165,7 +198,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
             }
         }
         if ui.add_sized(size, egui::Button::new("3D Scene")).clicked() {
-            let mut st = Studio::new("3D Scene".into(), Model::cube());
+            let mut st = Studio::new("3D Scene".into(), Model::default());
             st.initialize(s);
             s.studio = Some(Box::new(st));
             s.playing = false;
@@ -177,19 +210,36 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
     {
         open_import(s, "Character".into(), Model::figure());
     }
+    if ui
+        .add_sized([w, 34.], egui::Button::new("Media in 3D"))
+        .on_hover_text("Start with a photo, animated GIF or silent MP4 picture")
+        .clicked()
+    {
+        s.playing = false;
+        s.media_browser.pick_scene_media(ui.ctx(), 0.);
+    }
     ui.small("BLEND · OBJ · FBX · GLB · glTF");
     ui.small("Roblox · RBXL · RBXLX · RBXM · RBXMX");
     if let Some(msg) = &s.status {
         ui.small(msg);
     }
 }
-pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
+pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut FlyControls) {
     let Some(mut st) = s.studio.take() else {
         return;
     };
     let ctx = ui.ctx().clone();
-    let busy = s.media_browser.busy();
-    let back = !st.entering()
+    if st.views.fly.is_some() {
+        st.fly_ui(ui, controls);
+        s.studio = Some(st);
+        return;
+    }
+    let busy = s.media_browser.busy() || st.kit.font.busy();
+    if st.kit.editor.is_none() {
+        st.begin_input(&ctx);
+    }
+    let back = st.kit.page.is_empty()
+        && !st.entering()
         && ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::BrowserBack))
         && !egui::Popup::is_any_open(&ctx)
         && !ctx.egui_wants_keyboard_input();
@@ -212,56 +262,146 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
     ui.painter().rect_filled(ui.max_rect(), 0., p.surface);
     let inset = if st.compact { 6. } else { 0. };
     ui.add_space(inset);
-    ui.horizontal(|ui| {
-        ui.add_space(inset);
-        cancel = ui
-            .add_enabled(
-                !busy,
-                egui::Button::new("Cancel").min_size(Vec2::new(52., 34.)),
-            )
-            .clicked();
-        if !st.compact || ui.available_width() >= 336. {
-            ui.strong("3D Scene");
+    if st.kit.editor.is_some() {
+        st.appearance(ui, s, back);
+        s.studio = Some(st);
+        return;
+    }
+    if !st.kit.page.is_empty() {
+        st.seq.playing = None;
+        st.dialog(ui);
+        st.end_input(&ctx);
+        s.studio = Some(st);
+        return;
+    }
+    let multi = !st.kit.selected.is_empty();
+    if multi {
+        if back {
+            st.kit.selected.clear();
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        st.selection_bar(ui);
+    } else {
+        ui.horizontal(|ui| {
             ui.add_space(inset);
-            done = ui
+            cancel = ui
                 .add_enabled(
                     !busy,
-                    if st.compact {
-                        egui::Button::new(egui::RichText::new("Done").strong().color(p.ink))
-                            .fill(p.mint)
-                            .stroke(Stroke::NONE)
-                            .min_size(Vec2::new(58., 36.))
-                    } else {
-                        egui::Button::new("Done").min_size(Vec2::new(52., 34.))
-                    },
+                    egui::Button::new("Cancel").min_size(Vec2::new(52., 34.)),
                 )
                 .clicked();
-            ui.menu_button("+ Add", |ui| {
-                for label in ["Import model", "Cube", "3D Text", "Character"] {
-                    if ui
-                        .add_sized([124., 32.], egui::Button::new(label))
-                        .clicked()
-                    {
-                        match label {
-                            "Cube" => st.add(Model::cube()),
-                            "Character" => st.add(Model::figure()),
-                            "3D Text" => {
-                                if let Ok(m) = lettering::make("Text", 0.16) {
-                                    st.add(m);
+            if !st.model.parts.is_empty() {
+                st.tools(ui, s);
+            }
+            if ui.available_width() >= 410. {
+                ui.strong("3D Scene");
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(inset);
+                done = ui
+                    .add_enabled(
+                        !busy && !st.model.parts.is_empty(),
+                        if st.compact {
+                            egui::Button::new(egui::RichText::new("Done").strong().color(p.ink))
+                                .fill(p.mint)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(58., 36.))
+                        } else {
+                            egui::Button::new("Done").min_size(Vec2::new(52., 34.))
+                        },
+                    )
+                    .clicked();
+                ui.menu_button("+ Add", |ui| {
+                    for label in [
+                        "Media",
+                        "Import model",
+                        "Cube",
+                        "3D Text",
+                        "Character",
+                        "Shapes & Draw",
+                        "My Models",
+                    ] {
+                        if ui
+                            .add_sized([124., 32.], egui::Button::new(label))
+                            .clicked()
+                        {
+                            match label {
+                                "Media" => {
+                                    st.seq.playing = None;
+                                    s.media_browser.pick_scene_media(&ctx, st.seq.time());
                                 }
+                                "Shapes & Draw" | "My Models" => st.kit.page = label,
+                                "Cube" => st.add(Model::cube()),
+                                "Character" => st.add(Model::figure()),
+                                "3D Text" => {
+                                    if let Ok(m) = lettering::make("Text", 0.16) {
+                                        st.add(m);
+                                    }
+                                }
+                                _ => s.media_browser.pick_model(&ctx),
                             }
-                            _ => s.media_browser.pick_model(&ctx),
+                            ui.close();
                         }
-                        ui.close();
                     }
-                }
+                });
+                quality_button(ui);
             });
-            quality_button(ui);
         });
-    });
-    if (cancel || back) && !busy {
+    }
+    if back && !multi && !busy && st.kit.level.is_some() {
+        st.leave_group();
+        s.studio = Some(st);
+        return;
+    }
+    if (cancel || (back && !multi)) && !busy {
+        return;
+    }
+    if !multi {
+        st.action_strip(ui);
+    }
+    if st.model.parts.is_empty() {
+        st.end_input(&ctx);
+        let mut remove_layer = false;
+        // Draw just the empty work plane. There is no object to inspect or rasterize.
+        let height = (ui.available_height() - 152.).min(ui.available_height() * 0.6);
+        if height > 40. {
+            let (view, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+            st.viewport(ui, view);
+        }
+        ui.vertical_centered(|ui| {
+            ui.add_space(12.);
+            ui.heading("Empty scene");
+            ui.label("Use + Add for media, models, shapes or 3D text.");
+            if busy {
+                ui.spinner();
+            }
+            if st.target.is_some() {
+                ui.add_space(12.);
+                if st.target_is_current(s) {
+                    remove_layer = ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(
+                                egui::RichText::new("Delete scene layer").color(p.danger),
+                            )
+                            .min_size(Vec2::new(160., 40.)),
+                        )
+                        .clicked();
+                } else {
+                    ui.label("Layer changed outside the scene. Cancel and reopen.");
+                }
+            }
+            if !st.message.is_empty() {
+                ui.label(&st.message);
+            }
+        });
+        if remove_layer {
+            s.select_layer(st.target);
+            s.delete_selected_layers();
+            s.preview_frames.invalidate();
+        } else {
+            s.studio = Some(st);
+        }
         return;
     }
     let area = ui.available_rect_before_wrap();
@@ -270,6 +410,7 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
         return;
     }
     let (mut view, panel, timeline) = st.layout(area);
+
     // On short displays the swipe strip lives under the viewport, so
     // the right-hand panel can still show both values and keyframes.
     let separate_strip = st.compact
@@ -292,6 +433,9 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(view), |ui| {
         ui.set_clip_rect(view);
+        if multi {
+            ui.disable();
+        }
         st.viewport(ui, view);
     });
     if let Some(panel) = panel {
@@ -302,7 +446,7 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
             if st.compact {
                 st.mobile_panel(ui, !separate_strip);
             } else {
-                if panel.height() > 520. {
+                if !st.seq.camera && panel.height() > 520. {
                     st.outliner(ui, (panel.height() * 0.42).min(360.));
                 }
                 egui::ScrollArea::vertical()
@@ -319,10 +463,13 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
         );
     }
     st.number_pad(&ctx);
+
+    st.end_input(&ctx);
+
     if busy {
-        st.message = "Loading model…".into();
+        st.message = "Loading…".into();
         ctx.request_repaint_after(std::time::Duration::from_millis(60));
-    } else if st.message == "Loading model…" {
+    } else if st.message == "Loading…" {
         st.message.clear();
     }
     if done
@@ -335,31 +482,44 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
         done = st.message.is_empty();
     }
     if done {
-        if st.target.is_some()
-            && !s.selected().is_some_and(|l| {
-                st.target.as_ref() == Some(&l.id)
-                    && l.model
-                        .as_ref()
-                        .zip(st.source.as_ref())
-                        .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
-            })
-        {
+        if !st.target_is_current(s) {
             st.message = "Layer changed outside the scene. Cancel and reopen.".into();
         } else {
             let time = st.seq.frame as f32 / st.seq.fps;
+            let frame = st.model.camera_frame.filter(|&f| {
+                (f == st.views.project || f.into_iter().all(|v| (64..=4096).contains(&v)))
+                    && (st.target.is_none()
+                        || s.selected().and_then(|l| l.model.as_ref()?.camera_frame) != Some(f))
+            });
+            let new_end = (st.seq.last + 1) as f32 / st.seq.fps;
             if st.target.is_none() {
                 super::insert(s, &st.name, st.model);
+                s.duration_sec = s.duration_sec.max(new_end);
+                if let Some(layer) = s.selected_mut() {
+                    layer.end_sec = layer.end_sec.max(new_end);
+                }
             } else {
                 s.record_history();
                 s.selected_mut().unwrap().model = Some(Arc::new(st.model));
             }
+            if let Some([width, height]) = frame {
+                s.project.width = width;
+                s.project.height = height;
+            }
             if let Some(l) = s.selected_mut() {
+                if frame.is_some() {
+                    l.scale = [1.; 2];
+                }
                 l.model_origin_sec = Some(st.seq.origin);
                 if st.target.is_none() {
                     l.orbit = st.pose;
                 }
                 st.seq.write_camera(l, st.pose);
+                if let Some(style) = st.kit.style.as_deref() {
+                    appearance::apply(l, style);
+                }
             }
+
             s.markers = st.seq.marks;
             s.seek(time);
             s.dirty = true;
@@ -367,22 +527,41 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState) {
             return;
         }
     }
+
     s.studio = Some(st);
 }
 impl Studio {
+    fn target_is_current(&self, s: &EditorState) -> bool {
+        self.target.is_none()
+            || s.selected().is_some_and(|l| {
+                self.target.as_ref() == Some(&l.id)
+                    && l.model
+                        .as_ref()
+                        .zip(self.source.as_ref())
+                        .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+            })
+    }
     fn new(name: String, mut model: Model) -> Self {
-        if model.parts.is_empty() {
+        if model.parts.is_empty() && !model.faces.is_empty() {
             model.parts.push(Part::new(0, &name));
         }
+        model.migrate_members();
+        let initial = if model.parts.len() == 1 && model.parts[0].surface.is_some() {
+            [0.; 3]
+        } else {
+            [-16., 28., 20.]
+        };
         let mut s = Self {
+            pictures: Default::default(),
+            kit: Default::default(),
             seq: Sequence::default(),
             lanes: lanes::Lanes::default(),
             name,
             target: None,
             source: None,
             model,
-            view: [-16., 28., 20.],
-            pose: [-16., 28., 20.],
+            view: initial,
+            pose: initial,
             zoom: 1.,
             pan: Vec2::ZERO,
             focus_point: None,
@@ -398,6 +577,7 @@ impl Studio {
             active: 0,
             tool: Tool::Move,
             adjust: adjust::Adjust::default(),
+            views: Default::default(),
             axis: None,
             text: String::new(),
             depth: 0.16,
@@ -408,15 +588,22 @@ impl Studio {
             message: String::new(),
         };
         s.lanes.prepare(&s.model);
-        s.select(0);
+        if let Some(root) = s.model.parts.iter().position(|p| p.owner.is_none()) {
+            s.select(root);
+        }
         s.message = std::mem::take(&mut s.model.import_note);
         s
+    }
+    #[cfg(test)]
+    pub(crate) fn timeline_state(&self) -> (i64, f32) {
+        (self.seq.frame, self.seq.zoom)
     }
     fn select(&mut self, i: usize) {
         self.track_reveal |= self.active != i || self.seq.camera;
         self.dirty |= self.active != i || self.seq.camera;
         self.seq.camera = false;
         self.seq.camera_view = false;
+        self.views.release();
         self.active = i;
         self.message.clear();
         if let Some((text, d)) = &self.model.parts[i].text {
@@ -428,20 +615,74 @@ impl Studio {
         }
     }
     fn add(&mut self, mut m: Model) {
-        if self.model.faces.len() + m.faces.len() > MAX_TRIANGLES
+        if self.model.faces.len() + m.faces.len() > MAX_SCENE_FACES
             || self.model.parts.len() + m.parts.len() > MAX_PARTS
         {
-            self.message = "Scene limit reached (256 objects or 20,000 triangles)".into();
+            self.message = "Scene limit reached (256 tracks or one million triangles)".into();
             return;
         }
+        if m.shot.is_some() {
+            self.message="Open this animated scene directly from Import model to keep its camera and shot tracks".into();
+            return;
+        }
+        if self
+            .model
+            .surfaces()
+            .chain(m.surfaces())
+            .map(|(_, m)| m.uri.len())
+            .sum::<usize>()
+            > 32 * 1024 * 1024
+        {
+            self.message = "Scene media exceeds 24 MiB. Use smaller files.".into();
+            return;
+        }
+        if self.model.surfaces().count() + m.surfaces().count() > 8 {
+            self.message = "Use up to eight media objects per scene".into();
+            return;
+        }
+        if m.parts.is_empty() {
+            self.message = "The model has no objects".into();
+            return;
+        }
+        m.migrate_members();
         let start = self.model.parts.len();
+        if start == 0
+            && self.target.is_none()
+            && !self.seq.camera_dirty
+            && self.seq.camera_keys.is_empty()
+        {
+            // Match opening the same asset directly, including front-facing media.
+            self.pose = if m.parts.len() == 1 && m.parts[0].surface.is_some() {
+                [0.; 3]
+            } else {
+                [-16., 28., 20.]
+            };
+            self.view = self.pose;
+        }
         for p in &mut m.parts {
             p.start += self.model.faces.len();
-            p.parent = p.parent.and_then(|j| j.checked_add(start));
+            p.owner = p
+                .owner
+                .and_then(|j| j.checked_add(start))
+                .or(self.kit.level);
+            p.parent = p
+                .parent
+                .and_then(|j| j.checked_add(start))
+                .or(self.kit.level);
         }
-        self.model.faces.extend(m.faces);
+        if start == 0 {
+            self.model.faces = m.faces;
+        } else {
+            self.model.faces.extend(m.faces);
+        }
         self.model.parts.extend(m.parts);
-        self.select(start);
+        self.include_media();
+        self.select(
+            (start..self.model.parts.len())
+                .find(|&i| self.model.parts[i].owner == self.kit.level)
+                .unwrap_or(start),
+        );
+        self.seek(self.seq.frame);
         self.message = m.import_note;
         self.dirty = true;
     }
@@ -449,24 +690,50 @@ impl Studio {
         let i = self.active;
         let start = self.model.parts[i].start;
         let end = self.model.end(i);
+        if end - start == self.model.faces.len() || self.model.parts.len() == 1 {
+            self.message = "Keep at least one mesh in the scene".into();
+            return;
+        }
+        let parent = self.model.parts[i].parent.filter(|&j| j != i);
+        let owner = self.model.parts[i].owner;
+        let shift = |j: usize| j - usize::from(j > i);
+        self.kit.level = self.kit.level.map(shift);
         self.model.faces.drain(start..end);
         self.model.parts.remove(i);
+        self.include_media();
+        self.seek(self.seq.frame);
         for p in &mut self.model.parts {
-            p.parent = p
-                .parent
-                .filter(|&j| j != i)
-                .map(|j| if j > i { j - 1 } else { j });
+            p.owner = (if p.owner == Some(i) { owner } else { p.owner }).map(shift);
+            p.parent = (if p.parent == Some(i) {
+                parent
+            } else {
+                p.parent
+            })
+            .map(|j| if j > i { j - 1 } else { j });
         }
         for p in &mut self.model.parts[i..] {
             p.start -= end - start;
         }
-        self.select(i.min(self.model.parts.len() - 1));
+        if let Some(next) = (0..self.model.parts.len())
+            .filter(|&j| self.model.parts[j].owner == self.kit.level)
+            .min_by_key(|j| j.abs_diff(i))
+        {
+            self.select(next);
+        } else {
+            self.leave_group();
+        }
+
         self.dirty = true;
     }
     fn split_letters(&mut self) {
         let i = self.active;
         let p = &self.model.parts[i];
-        let Ok(mut letters) = lettering::build(&self.text, self.depth, true) else {
+        let Ok(mut letters) = lettering::with_face(
+            &self.text,
+            self.depth,
+            true,
+            p.face.as_deref().map(String::as_str),
+        ) else {
             self.message = "Apply valid text before splitting".into();
             return;
         };
@@ -484,6 +751,7 @@ impl Studio {
             letter.start += p.start;
             letter.color = p.color;
             letter.hidden = p.hidden;
+            letter.owner = p.owner;
             letter.parent = p.parent;
             let pivot = letter.pivot;
             let recenter = |mut pose: motion::Pose| {
@@ -502,7 +770,13 @@ impl Studio {
                 .collect();
         }
         self.model.parts.splice(i..=i, letters.parts);
+        if let Some(level) = self.kit.level.as_mut().filter(|j| **j > i) {
+            *level += count - 1;
+        }
         for part in &mut self.model.parts {
+            if let Some(owner) = part.owner.as_mut().filter(|v| **v > i) {
+                *owner += count - 1;
+            }
             if let Some(parent) = part.parent.as_mut().filter(|v| **v > i) {
                 *parent = parent.saturating_add(count - 1);
             }
@@ -512,14 +786,22 @@ impl Studio {
         self.message = "Each letter now has a track".into();
     }
     fn set_text(&mut self) {
-        match lettering::make(&self.text, self.depth) {
+        match lettering::with_face(
+            &self.text,
+            self.depth,
+            false,
+            self.model.parts[self.active]
+                .face
+                .as_deref()
+                .map(String::as_str),
+        ) {
             Err(msg) => self.message = msg,
             Ok(m) => {
                 let i = self.active;
                 let start = self.model.parts[i].start;
                 let end = self.model.end(i);
                 let n = m.faces.len();
-                if self.model.faces.len() - (end - start) + n > MAX_TRIANGLES {
+                if self.model.faces.len() - (end - start) + n > MAX_SCENE_FACES {
                     self.message = "Text exceeds scene limit".into();
                     return;
                 }
@@ -537,15 +819,27 @@ impl Studio {
     }
     fn outliner(&mut self, ui: &mut egui::Ui, height: f32) {
         ui.strong("Scene collection");
+        let visible: Vec<_> = self
+            .model
+            .parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| (p.owner == self.kit.level).then_some(i))
+            .collect();
         let mut next = self.active;
         egui::ScrollArea::vertical()
             .id_salt("scene-outliner")
             .max_height(height)
-            .show_rows(ui, 31., self.model.parts.len(), |ui, range| {
-                for i in range {
+            .show_rows(ui, 31., visible.len(), |ui, range| {
+                for &i in &visible[range] {
                     let p = &mut self.model.parts[i];
                     ui.horizontal(|ui| {
-                        let rgb = p.color.unwrap_or(self.model.faces[p.start].1);
+                        let rgb = p.color.unwrap_or(
+                            self.model
+                                .faces
+                                .get(p.start)
+                                .map_or([190, 205, 230], |f| f.1),
+                        );
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(12.), Sense::hover());
                         ui.painter()
                             .rect_filled(r, 3., Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
@@ -617,6 +911,9 @@ impl Studio {
                 .selected_text(format!("{}  {}", i + 1, part.name))
                 .show_ui(ui, |ui| {
                     for (j, p) in self.model.parts.iter().enumerate() {
+                        if p.owner != self.kit.level {
+                            continue;
+                        }
                         ui.selectable_value(&mut pick, j, format!("{}  {}", j + 1, p.name));
                     }
                 });
@@ -699,7 +996,12 @@ impl Studio {
             if self.tool == Tool::Material {
                 let p = &mut self.model.parts[i];
                 let before = p.color;
-                let mut rgb = p.color.unwrap_or(self.model.faces[p.start].1);
+                let mut rgb = p.color.unwrap_or(
+                    self.model
+                        .faces
+                        .get(p.start)
+                        .map_or([190, 205, 230], |f| f.1),
+                );
                 ui.horizontal(|ui| {
                     if ui.color_edit_button_srgb(&mut rgb).changed() {
                         p.color = Some(rgb);
@@ -771,9 +1073,6 @@ impl Studio {
                 self.model.parts.len(),
                 self.model.faces.len()
             ));
-            if self.model.parts.len() > 1 && ui.small_button("Delete object").clicked() {
-                self.remove();
-            }
         });
     }
     fn view_choices(&mut self, ui: &mut egui::Ui) {
@@ -794,6 +1093,7 @@ impl Studio {
         }
     }
     fn use_view(&mut self) {
+        self.seq.eye = None;
         self.pose = self.view;
         self.seq.camera = true;
         self.seq.camera_dirty = true;
@@ -804,32 +1104,34 @@ impl Studio {
         self.message = "Angle set for the timeline".into();
     }
     fn inspection_world(&self) -> Vec<motion::Matrix> {
-        let mut world = self.model.transforms(None);
-        if let Some(shot) = &self.model.shot {
-            let frame = shot.sample(self.seq.time());
-            for (m, part) in world.iter_mut().zip(&self.model.parts) {
-                if let Some(track) = shot.placement(&part.name, frame) {
-                    *m = track.child(*m);
-                }
-            }
-        }
-        world
+        self.model.at_time(self.seq.time(), false)
     }
     fn viewport(&mut self, ui: &mut egui::Ui, r: Rect) {
+        self.draw_view(ui, r, None);
+    }
+    fn draw_view(&mut self, ui: &mut egui::Ui, r: Rect, flight: Option<bool>) {
         let paint = ui.painter_at(r);
         paint.rect_filled(r, 0., Color32::from_rgb(23, 26, 34));
         let response = ui.interact(r, ui.scope_id().with("orbit"), Sense::click_and_drag());
         let camera = self.seq.camera_view;
-        let mut proj = Projection::new(if camera { self.pose } else { self.view }, 1.);
+        if camera && flight.is_none() && !self.entering() {
+            self.camera_gesture(ui, &response);
+        }
+        let mut proj = if camera {
+            Projection::new(self.pose, 1.).translated(self.seq.position)
+        } else {
+            Projection::new(self.view, 1.)
+        };
         if self.ortho && !camera {
             proj.lens = 0.;
         }
         let mut size = Vec2::splat(r.width().min(r.height()) * if camera { 1. } else { self.zoom });
-        if camera && self.model.shot.is_some() {
-            size.x = r.width().min(r.height() * 16. / 9.);
-            size.y = size.x * 9. / 16.;
+        if camera {
+            let ratio = self.model.camera_aspect();
+            size = Vec2::new(ratio, 1.) * r.height().min(r.width() / ratio);
         }
-        let world = if camera && self.model.shot.is_some() {
+        let fly = camera && self.seq.eye.is_some();
+        let mut world = if camera && !fly && self.model.shot.is_some() {
             Vec::new()
         } else {
             self.inspection_world()
@@ -864,13 +1166,22 @@ impl Studio {
                 }
             }
         }
-        let moving = self.seq.playing.is_some()
-            || response.dragged()
-            || ui.input(|i| i.multi_touch().is_some());
+        if self.model.parts.is_empty() {
+            return;
+        }
+        let moving = flight.unwrap_or_else(|| {
+            self.seq.playing.is_some()
+                || response.dragged()
+                || ui.input(|i| i.multi_touch().is_some() || (camera && i.pointer.any_down()))
+        });
         // Rasterize the visible square at close zoom. Enlarging a thumbnail
         // of the whole world would leave tiny parts with just a few pixels.
         let mut draw = area;
         let mut projection = proj;
+        if fly {
+            projection = FlightView::new(self.seq.eye.unwrap(), self.pose, self.seq.position)
+                .apply(&mut world);
+        }
         if !camera && area.width() > r.size().max_elem() {
             let side = r.size().max_elem();
             let half = Vec2::splat(side * 0.5);
@@ -885,23 +1196,58 @@ impl Studio {
             self.dirty = true;
         }
         let n = Preview3d::current(ui.ctx()).studio_side(
-            (draw.width() * ui.ctx().pixels_per_point()).ceil() as usize,
+            (draw.size().max_elem() * ui.ctx().pixels_per_point()).ceil() as usize,
             moving,
         );
-        if self.dirty || self.texture.as_ref().is_none_or(|t| t.resolution()[0] != n) {
+        let n = if camera && self.views.main {
+            n.min(384)
+        } else {
+            n
+        };
+        let pictures =
+            match self
+                .pictures
+                .studio(ui.ctx(), &self.model, self.seq.time(), self.seq.fps, n)
+            {
+                Ok((pictures, changed)) => {
+                    self.dirty |= changed;
+                    pictures
+                }
+                Err(e) => {
+                    self.message = e;
+                    Pictures::default()
+                }
+            };
+        let pick = flight.is_none() && (!camera || !self.views.main);
+        let refresh = self.dirty
+            || (pick && self.ids.len() != n * n)
+            || self.texture.as_ref().is_none_or(|t| t.resolution()[0] != n);
+        if refresh {
             self.ids.clear();
-            self.ids.resize(n * n, u16::MAX);
-            let mut im = if let Some(shot) = self.model.shot.as_ref().filter(|_| camera) {
+            if pick {
+                self.ids.resize(n * n, u16::MAX);
+            }
+            let mut im = if let Some(shot) = self.model.shot.as_ref().filter(|_| camera && !fly) {
                 shot.image_at(
                     &self.model,
                     shot.sample(self.seq.time()),
                     n,
                     self.pose,
                     None,
+                    &pictures,
+                    self.seq.position,
                 )
             } else {
-                self.model
-                    .raster_world(projection, n, Some(&mut self.ids), &world)
+                self.model.raster_pictures(
+                    projection,
+                    n,
+                    pick.then_some(self.ids.as_mut_slice()),
+                    &world,
+                    (!camera)
+                        .then(|| self.model.targets(self.kit.level))
+                        .as_ref(),
+                    &pictures,
+                )
             };
             // Mark visible silhouette pixels only in the editor texture.
             if !camera && self.model.parts.len() > 1 && self.seq.playing.is_none() {
@@ -933,23 +1279,11 @@ impl Studio {
             self.dirty = false;
         }
         if camera {
-            let mut mesh = egui::Mesh::with_texture(self.texture.as_ref().unwrap().id());
-            mesh.add_rect_with_uv(
-                area,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.)),
-                Color32::WHITE,
-            );
-            mesh.rotate(
-                egui::emath::Rot2::from_angle(self.seq.roll.to_radians()),
-                area.center(),
-            );
-            paint.add(egui::Shape::mesh(mesh));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(r.shrink(7.)), |ui| {
-                if Self::overlay(ui, "Work view").clicked() {
-                    self.select(self.active);
-                    self.dirty = true;
-                }
-            });
+            if flight.is_some() {
+                self.camera_image(&paint, area);
+                return;
+            }
+            self.show_camera(ui, r, area, &pictures, refresh, moving);
             return;
         }
         paint.image(
@@ -967,6 +1301,25 @@ impl Studio {
         let part = &self.model.parts[self.active];
         let center = world[self.active].point(part.pivot);
         let origin = screen(center);
+        let mut joints = Vec::new();
+        if self.kit.rig && !self.seq.camera_view {
+            for (i, p) in self.model.parts.iter().enumerate() {
+                if p.owner != self.kit.level {
+                    continue;
+                }
+                if let Some(j) = p.parent.filter(|&j| {
+                    j < world.len()
+                        && (self.model.parts[j].owner == self.kit.level
+                            || Some(j) == self.kit.level)
+                }) {
+                    let a = screen(world[j].point(self.model.parts[j].pivot));
+                    let b = screen(world[i].point(p.pivot));
+                    paint.line_segment([a, b], Stroke::new(2., Color32::YELLOW));
+                    paint.circle_filled(b, if self.active == i { 7. } else { 5. }, Color32::YELLOW);
+                    joints.push((i, b));
+                }
+            }
+        }
         let mut handles = Vec::with_capacity(3);
         let triad = Pos2::new(r.right() - 42., r.top() + 78.);
         for j in 0..3 {
@@ -1043,6 +1396,13 @@ impl Studio {
             let limit = size * (self.zoom / old_zoom.0);
             self.pan = (self.pan + shift).clamp(-limit, limit);
         }
+        let joint = |pos: Pos2| {
+            joints
+                .iter()
+                .filter(|(_, p)| p.distance(pos) < 14.)
+                .min_by(|(_, a), (_, b)| a.distance(pos).total_cmp(&b.distance(pos)))
+                .map(|(i, _)| *i)
+        };
         if response.drag_started() {
             self.axis = start.and_then(|pos| {
                 handles
@@ -1050,6 +1410,11 @@ impl Studio {
                     .find(|(_, tip, _)| pos.distance(*tip) < 19.)
                     .map(|(j, _, dir)| (*j, *dir))
             });
+        }
+        if let Some(i) = start.and_then(joint).filter(|_| response.drag_started()) {
+            self.select(i);
+            self.tool = Tool::Rotate;
+            self.axis = Some((2, Vec2::X));
         }
         if response.dragged_by(egui::PointerButton::Primary)
             && ui.input(|i| i.multi_touch().is_none())
@@ -1082,14 +1447,19 @@ impl Studio {
                 let v = (pos - draw.min) / draw.size() * (n as f32);
                 let id =
                     self.ids[(v.y as usize).min(n - 1) * n + (v.x as usize).min(n - 1)] as usize;
-                if id < self.model.parts.len() {
+                if let Some(i) = joint(pos) {
+                    self.select(i);
+                    self.tool = Tool::Rotate;
+                } else if id < self.model.parts.len() {
                     self.select(id);
                 }
             }
         }
         if self.xray {
+            let targets = self.model.targets(self.kit.level);
+            let (hidden, _) = self.model.group_styles();
             for (idx, p) in self.model.parts.iter().enumerate() {
-                if p.hidden {
+                if targets[idx] == u16::MAX || hidden[idx] || p.hidden {
                     continue;
                 }
                 let end = self.model.end(idx);
@@ -1103,7 +1473,7 @@ impl Studio {
                             [q[j], q[(j + 1) % 3]],
                             Stroke::new(
                                 0.6,
-                                if idx == self.active {
+                                if targets[idx] == self.active as u16 {
                                     Color32::from_rgb(255, 182, 68)
                                 } else {
                                     Color32::from_white_alpha(68)
@@ -1174,10 +1544,10 @@ impl Studio {
                         if ui.button("+").clicked() {
                             self.zoom_at(1.2, Vec2::ZERO);
                         }
-                        if ui.button("Use view").clicked() {
+                        if self.kit.level.is_none() && ui.button("Use view").clicked() {
                             self.use_view();
                         }
-                        if ui.button("Camera").clicked() {
+                        if self.kit.level.is_none() && ui.button("Camera").clicked() {
                             self.select_camera();
                         }
                         ui.label(format!("{:.0}%", self.zoom * 100.));
@@ -1244,6 +1614,7 @@ mod tests {
                     egui::pos2(240., 240.),
                     egui::Vec2::splat(480.),
                     0.,
+                    false,
                 )
             });
             assert!(

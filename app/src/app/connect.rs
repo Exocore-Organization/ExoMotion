@@ -918,19 +918,22 @@ mod tests {
 
     #[test]
     fn only_newer_stable_releases_prompt() {
-        for tag in ["v0.8.0", "v0.10.0", "v0.10.1-rc.1"] {
-            assert_eq!(latest(&json!({"tag_name":tag}).to_string()).unwrap(), None)
+        let current = Version::parse(CURRENT).unwrap();
+        let next = Version::new(current.major, current.minor, current.patch + 1);
+        let tag = format!("v{next}");
+        for release in [
+            json!({"tag_name":"v0.10.0"}),
+            json!({"tag_name":format!("v{current}")}),
+            json!({"tag_name":format!("{tag}-rc.1")}),
+            json!({"tag_name":tag, "draft":true}),
+            json!({"tag_name":tag, "prerelease":true}),
+        ] {
+            assert_eq!(latest(&release.to_string()).unwrap(), None);
         }
         assert_eq!(
-            latest(r#"{"tag_name":"v0.11.0"}"#).unwrap().unwrap().minor,
-            11
+            latest(&json!({"tag_name":tag}).to_string()).unwrap(),
+            Some(next)
         );
-        assert!(latest(r#"{"tag_name":"v0.10.1","draft":true}"#)
-            .unwrap()
-            .is_none());
-        assert!(latest(r#"{"tag_name":"v0.10.1","prerelease":true}"#)
-            .unwrap()
-            .is_none());
         assert!(latest(r#"{"tag_name":"v1.0.0/other"}"#).is_err());
         assert!(latest("{}").is_err());
     }

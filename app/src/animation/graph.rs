@@ -229,6 +229,7 @@ fn knobs(ui: &mut egui::Ui, r: Rect, mut c: Curve) -> Curve {
 pub(crate) fn panel(
     ui: &mut egui::Ui,
     initial: Option<Curve>,
+    count: usize,
     progress: f32,
     clip: Option<Curve>,
     channel: Option<Channel>,
@@ -287,13 +288,45 @@ pub(crate) fn panel(
         }
     });
     if initial.is_none() {
-        paint.text(
-            a.center(),
-            Align2::CENTER_CENTER,
-            "Add two keyframes\nto edit easing",
-            theme::font_medium(12.),
-            p.text_muted,
-        );
+        if count < 2 {
+            let id = ui.make_persistent_id("missing-curve-keys");
+            let dialog=egui::Modal::new(id).show(ui.ctx(),|ui|{
+                ui.set_width((size.x-56.).clamp(160.,294.));
+                ui.heading("Keyframes Required");
+                ui.label("Add two keyframes on the same property to edit its easing. If another property has keys, select that property first.");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|ui.button("OK").clicked()).inner
+            });
+            action.back = dialog.inner || dialog.should_close();
+        } else {
+            let grid = plot.shrink2(Vec2::new(10., 20.));
+            for i in 0..=24 {
+                let t = i as f32 / 24.;
+                let pen = Stroke::new(0.6, p.border);
+                paint.hline(grid.x_range(), egui::lerp(grid.y_range(), t), pen);
+                paint.vline(egui::lerp(grid.x_range(), t), grid.y_range(), pen);
+            }
+            for (side, dir) in [(false, -1), (true, 1)] {
+                let x = if side {
+                    plot.right() - 15.
+                } else {
+                    plot.left() + 15.
+                };
+                let rect =
+                    Rect::from_center_size(egui::pos2(x, plot.bottom() - 16.), Vec2::splat(30.));
+                if transport_button(
+                    ui,
+                    rect,
+                    Icon::Next(side),
+                    15.,
+                    false,
+                    "Jump to keyed interval",
+                )
+                .clicked()
+                {
+                    action.jump = dir
+                }
+            }
+        }
         return action;
     }
     let flip = Rect::from_center_size(

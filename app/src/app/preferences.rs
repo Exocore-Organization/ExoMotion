@@ -16,6 +16,8 @@ pub(super) struct Settings {
     #[serde(default)]
     preview_3d_mode: crate::playback::Quality,
     #[serde(default)]
+    fly_controls: crate::spatial::FlyControls,
+    #[serde(default)]
     show_performance: bool,
     #[serde(default)]
     ram_limit_mib: Option<u32>,
@@ -31,6 +33,7 @@ impl Settings {
             low_quality_preview: app.low_quality_preview,
             preview_mode: app.preview_mode,
             preview_3d_mode: app.preview_3d_mode,
+            fly_controls: app.fly_controls,
             show_performance: app.show_performance,
             ram_limit_mib: app.ram_limit_mib,
             default_duration: app.default_duration.clone(),
@@ -67,6 +70,7 @@ impl MotionApp {
             Ok(p) => {
                 self.theme_mode = p.theme;
                 self.preview_3d_mode = p.preview_3d_mode;
+                self.fly_controls = p.fly_controls.bounded();
                 self.feed.reduced = p.reduce_motion;
                 self.preview_mode = if p.low_quality_preview {
                     crate::playback::Quality::Quarter
@@ -92,6 +96,7 @@ impl MotionApp {
             && old.reduce_motion == self.feed.reduced
             && old.preview_mode == self.preview_mode
             && old.preview_3d_mode == self.preview_3d_mode
+            && old.fly_controls == self.fly_controls
             && old.low_quality_preview == self.low_quality_preview
             && old.show_performance == self.show_performance
             && old.ram_limit_mib == self.ram_limit_mib
@@ -126,6 +131,7 @@ mod tests {
         app.preview_mode = crate::playback::Quality::Half;
         app.preview_3d_mode = crate::playback::Quality::Quarter;
         app.ram_limit_mib = Some(768);
+        app.fly_controls = serde_json::from_str(r#"{"sensitivity_pct":145}"#).unwrap();
         let prefs = Settings::from_app(&app);
         prefs.save(&root).unwrap();
         assert_eq!(Settings::read(&root).unwrap().ram_limit_mib, Some(768));
@@ -137,11 +143,16 @@ mod tests {
             Settings::read(&root).unwrap().preview_3d_mode,
             crate::playback::Quality::Quarter
         );
+        assert!(Settings::read(&root).unwrap().fly_controls == app.fly_controls);
         let mut legacy = serde_json::to_value(prefs).unwrap();
+        legacy.as_object_mut().unwrap().remove("fly_controls");
         legacy.as_object_mut().unwrap().remove("preview_3d_mode");
         legacy.as_object_mut().unwrap().remove("preview_mode");
         legacy.as_object_mut().unwrap().remove("ram_limit_mib");
         fs::write(root.join("settings.json"), legacy.to_string()).unwrap();
+        assert!(
+            Settings::read(&root).unwrap().fly_controls == crate::spatial::FlyControls::default()
+        );
         assert_eq!(Settings::read(&root).unwrap().ram_limit_mib, None);
         assert_eq!(
             Settings::read(&root).unwrap().preview_3d_mode,

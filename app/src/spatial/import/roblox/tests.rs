@@ -85,7 +85,13 @@ fn reject_invalid_data_and_bound_memory() {
     assert_eq!(merged.parts.len(), 1);
     assert_eq!(merged.faces.len(), 257 * 12);
     let many = (0..1700).map(|_| Item::new("Part").unwrap()).collect();
-    assert!(assemble(many, &HashMap::new()).is_err());
+    assert_eq!(
+        assemble(many, &HashMap::new()).unwrap().faces.len(),
+        1700 * 12
+    );
+    let many = (0..1000).map(|_| Item::new("MeshPart").unwrap()).collect();
+    let geometry = HashMap::from([("MeshPart", vec![[[0.; 3]; 3]; 1001])]);
+    assert!(assemble(many, &geometry).is_err());
 }
 #[test]
 fn editable_archive_and_native_frames() {
@@ -198,4 +204,124 @@ fn local_glb_companion_keeps_meshpart_dimensions() {
     let [a, b, c] = m.faces[0].0;
     assert!((a[1] - c[1] - 4. * (b[0] - a[0])).abs() < 1e-5);
     assert!(a[1] > c[1] && a[0] < b[0]);
+}
+
+#[test]
+#[ignore = "set EXO_WORLD to a large Roblox place or its ZIP"]
+fn world_zip_render() {
+    let path = PathBuf::from(std::env::var_os("EXO_WORLD").unwrap());
+    let (name, m) = spatial::load(&[path]).unwrap();
+    eprintln!(
+        "{name} tracks={} faces={} {}",
+        m.parts.len(),
+        m.faces.len(),
+        m.import_note
+    );
+    assert!(m.faces.len() > 20_000 && m.parts.len() <= MAX_PARTS);
+    let mut p = Project::new(
+        "world",
+        &name,
+        960,
+        720,
+        FrameRate {
+            numerator: 24,
+            denominator: 1,
+        },
+    );
+    p.duration_frames = 60;
+    p.metadata.insert(
+        crate::state::BACKGROUND_METADATA_KEY.into(),
+        serde_json::json!([58, 74, 99, 255]),
+    );
+    let mut s = EditorState::new(p, None);
+    spatial::insert(&mut s, &name, m);
+    s.layers[0].end_sec = 2.5;
+    for (frame, turn) in [(0, -23.), (59, 23.)] {
+        s.seek_frame(frame);
+        s.layers[0].orbit = [-38., turn, 12.];
+        s.layers[0].scale = [1.08, 1.44];
+        crate::inspector::keyframe(&mut s);
+    }
+    s.seek_frame(0);
+    let image = render_state(&mut s, 0);
+    assert!(image.pixels().filter(|p| **p != image[(0, 0)]).count() > 1024);
+    s.sync_project().unwrap();
+    let bytes = archive::zip(&s.project).unwrap();
+    eprintln!("Archived {} bytes", bytes.len());
+    let mut saved = EditorState::new(archive::read(&bytes).unwrap(), None);
+    assert!(
+        saved.layers[0].model.as_ref().unwrap().faces == s.layers[0].model.as_ref().unwrap().faces
+    );
+    assert!(image == render_state(&mut saved, 0));
+    assert!(image != render_state(&mut saved, 59));
+    if let Some(dir) = std::env::var_os("EXO_WORLD_OUTPUT") {
+        let dir = PathBuf::from(dir);
+        fs::create_dir_all(&dir).unwrap();
+        image.save(dir.join("world.png")).unwrap();
+        fs::write(dir.join("world.zip"), bytes).unwrap();
+        crate::export::native::write_frames(
+            saved.project,
+            crate::export::Format::Mp4,
+            &dir.join("world.mp4"),
+            |_| Ok(()),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn streams_large_binary_place_and_single_world_zip() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("world.rbxl");
+    let data = fs::read(file("Lookout.rbxl")).unwrap();
+    let mut f = fs::File::create(&path).unwrap();
+    f.write_all(&data[..32]).unwrap();
+    // Unused asset block larger than both the old picker and decode budgets.
+    f.write_all(b"SSTR").unwrap();
+    f.write_all(&0u32.to_le_bytes()).unwrap();
+    f.write_all(&(34u32 << 20).to_le_bytes()).unwrap();
+    f.write_all(&0u32.to_le_bytes()).unwrap();
+    use std::io::{Seek, SeekFrom};
+    f.seek(SeekFrom::Current(34 << 20)).unwrap();
+    f.write_all(&data[32..]).unwrap();
+    drop(f);
+    let world = spatial::load(&[path]).unwrap().1;
+    let path = tmp.path().join("map.zip");
+    for count in 1..=2 {
+        let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        for i in 0..count {
+            zip.start_file(
+                format!("folder/map{i}.rbxl"),
+                zip::write::FileOptions::default(),
+            )
+            .unwrap();
+            zip.write_all(&data).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        let result = spatial::load(std::slice::from_ref(&path));
+        if count == 1 {
+            assert_eq!(result.unwrap().1.faces, world.faces);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+#[test]
+fn rounded_head_keeps_local_extents_and_parent_color() {
+    let mut part = Item::new("Part").unwrap();
+    part.size = [1.; 3];
+    part.rgb = Some([255, 140, 76]);
+    let mut modifier = Item::new("SpecialMesh").unwrap();
+    modifier.parent = Some(0);
+    modifier.mesh_type = 0;
+    let m = assemble(vec![part, modifier], &HashMap::new()).unwrap();
+    assert_eq!(m.faces.len(), 96);
+    assert!(m.faces.iter().all(|(_, rgb)| *rgb == [255, 140, 76]));
+    for axis in 0..3 {
+        let verts = || m.faces.iter().flat_map(|(t, _)| t.iter().map(|p| p[axis]));
+        assert_eq!(verts().fold(f32::NEG_INFINITY, f32::max), 0.5);
+        assert_eq!(verts().fold(f32::INFINITY, f32::min), -0.5);
+    }
 }

@@ -69,3 +69,18 @@ fn particle_more_expands_and_collapses_extra_fields() {
         assert_eq!(e.parameters["emitterSize"], json!(1.75));
     }
 }
+
+#[test]
+fn effect_auto_key_and_outgoing_curve_survive_roundtrip() {
+    use crate::{animation::Curve, motion_effects as fx};
+    let mut e = defaults("boxblur");
+    fx::edit_value(&mut e, "strength", 0, json!(0.), true);
+    fx::edit_value(&mut e, "strength", 20, json!(0.75), false);
+    fx::edit_value(&mut e, "strength", 20, json!(1.), false);
+    assert_eq!(e.keyframes["strength"].len(), 2);
+    e.keyframes.get_mut("strength").unwrap()[0].curve = Some(json!(Curve::Cubic([0., 0., 0., 1.])));
+    let mut restored: Effect = serde_json::from_slice(&serde_json::to_vec(&e).unwrap()).unwrap();
+    assert!((fx::value(&restored, "strength", 2.5, 0.) - 0.5).abs() < 0.001);
+    fx::edit_value(&mut restored, "strength", 20, json!(1.), true);
+    assert_eq!(restored.keyframes["strength"].len(), 1);
+}

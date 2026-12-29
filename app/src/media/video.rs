@@ -3,6 +3,7 @@
 #[path = "video/native.rs"]
 mod device;
 mod motion;
+pub(crate) mod planes;
 mod tracking;
 pub(crate) use device::Decoder as PreviewDecoder;
 
@@ -43,6 +44,7 @@ struct Slot {
 
 #[derive(Default)]
 pub(crate) struct Videos {
+    planes: planes::Pool,
     waiting_for_frame: bool,
     pub(crate) low_quality: bool,
     active: HashMap<String, Slot>,
@@ -289,6 +291,7 @@ fn collect(s: &EditorState, limit: u32, solo: bool) -> Result<(Vec<Request>, boo
 
 impl Videos {
     pub(crate) fn clear(&mut self) {
+        self.planes.clear();
         self.active.clear()
     }
 
@@ -330,6 +333,11 @@ impl Videos {
         s: &mut EditorState,
         export_edge: Option<u32>,
     ) -> Result<(), String> {
+        let plane_side = export_edge
+            .unwrap_or_else(|| crate::playback::resolution(ctx).map_or(1024, |[w, h]| w.max(h)));
+        self.waiting_for_frame = self
+            .planes
+            .update(ctx, s, plane_side, export_edge.is_some())?;
         if self.active.is_empty()
             && !s
                 .project

@@ -98,6 +98,30 @@ impl Shot {
         }
         Some(motion::Matrix(cols))
     }
+    pub(super) fn camera_at(&self, frame: usize, orbit: Point, xy: [f32; 2]) -> [f32; 8] {
+        let turn = Projection::new(orbit, 1.);
+        let mut camera = self
+            .lens
+            .get(frame)
+            .copied()
+            .unwrap_or([0., 1., 6., 0., 1., 0., 60., 0.]);
+        camera[6] -= orbit[2].clamp(0., 100.) * 0.25;
+        for i in 0..3 {
+            camera[i] = camera[i + 3] + (camera[i] - camera[i + 3]) / turn.zoom;
+        }
+        let [_, _, _, right, up] = exomotion_raster::world::camera_axes(camera);
+        for i in 0..3 {
+            let delta = (right[i] * xy[0] - up[i] * xy[1]) * self.span;
+            camera[i] += delta;
+            camera[i + 3] += delta;
+        }
+        camera
+    }
+    pub(super) fn inspection_point(&self, orbit: Point, p: Point) -> Point {
+        let [x, y, z] = Projection::new(orbit, 1.).inverse_rotate(p);
+        let v = [x, -y, z];
+        std::array::from_fn(|j| (v[j] - self.origin[j]) / self.span.max(1e-6))
+    }
     #[cfg(test)]
     pub(super) fn image(
         &self,
@@ -112,6 +136,8 @@ impl Shot {
             w,
             orbit,
             Some(frame as f32 / self.fps.max(1) as f32),
+            &Pictures::default(),
+            [0.; 2],
         )
     }
     pub(super) fn image_at(
@@ -121,24 +147,20 @@ impl Shot {
         w: usize,
         orbit: Point,
         time: Option<f32>,
+        pictures: &Pictures,
+        xy: [f32; 2],
     ) -> egui::ColorImage {
+        let mut media = Vec::new();
         let mut triangles = Vec::with_capacity(m.faces.len());
         let world = m.transforms(time);
         let turn = Projection::new(orbit, 1.);
-        let mut camera = self
-            .lens
-            .get(frame)
-            .copied()
-            .unwrap_or([0., 1., 6., 0., 1., 0., 60., 0.]);
-        camera[6] -= orbit[2].clamp(0., 100.) * 0.25;
-        for i in 0..3 {
-            camera[i] = camera[i + 3] + (camera[i] - camera[i + 3]) / turn.zoom;
-        }
+        let camera = self.camera_at(frame, orbit, xy);
         // An imported archive may contain overlapping or reversed ranges.
         // Never expand a triangle more than once per frame.
         let mut consumed = 0;
+        let (hidden, colors) = m.group_styles();
         for (i, p) in m.parts.iter().take(256).enumerate() {
-            if p.hidden {
+            if p.hidden || hidden[i] {
                 continue;
             }
             let track = self
@@ -153,28 +175,37 @@ impl Shot {
                 continue;
             }
             consumed = end;
+            let transform = |v| {
+                let q = world[i].point(v);
+                let [x, y, z]: Point = std::array::from_fn(|j| self.origin[j] + self.span * q[j]);
+                let v = if let Some(a) = track {
+                    std::array::from_fn(|j| {
+                        a[4 * j] * x - a[4 * j + 1] * y + a[4 * j + 2] * z + a[4 * j + 3]
+                    })
+                } else {
+                    [x, -y, z]
+                };
+                turn.rotate(v)
+            };
+            if p.surface.is_some() {
+                if let (Some(corners), Some(image)) = (m.quad(p), pictures.frames.get(&i)) {
+                    media.push(exomotion_raster::world::Picture {
+                        corners: corners.map(transform),
+                        image,
+                    });
+                }
+                continue;
+            }
             for &(f, c) in faces {
-                let face = f.map(|v| {
-                    let q = world[i].point(v);
-                    let [x, y, z]: Point =
-                        std::array::from_fn(|j| self.origin[j] + self.span * q[j]);
-                    let v = if let Some(a) = track {
-                        std::array::from_fn(|j| {
-                            a[4 * j] * x - a[4 * j + 1] * y + a[4 * j + 2] * z + a[4 * j + 3]
-                        })
-                    } else {
-                        [x, -y, z]
-                    };
-                    turn.rotate(v)
-                });
-                triangles.push((face, p.color.unwrap_or(c)));
+                let face = f.map(transform);
+                triangles.push((face, colors[i].or(p.color).unwrap_or(c)));
             }
         }
         let sun = m
             .light
             .map(|[x, y, power]| [x, -y, power])
             .unwrap_or(self.sun);
-        exomotion_raster::world::render(&triangles, camera, sun, w, w * 9 / 16)
+        exomotion_raster::world::render_media(&triangles, &media, camera, sun, w, w * 9 / 16)
     }
 }
 
@@ -191,7 +222,8 @@ mod tests {
             faces: vec![(
                 [[-0.3, 0.3, 0.], [0.3, 0.3, 0.], [0., -0.3, 0.]],
                 [230, 20, 0],
-            )],
+            )]
+            .into(),
             parts: vec![Part::new(0, "Sword")],
             shot: Some(Arc::new(Shot {
                 fps: 24,

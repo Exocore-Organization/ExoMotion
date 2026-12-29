@@ -50,7 +50,9 @@ impl<'a> Reader<'a> {
             return Ok(Cow::Borrowed(self.take(n)?));
         }
         let src = self.take(packed)?;
-        let mut buf = vec![0; n];
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(n).map_err(|_| LIMIT)?;
+        buf.resize(n, 0u8);
         if src.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
             let mut reader = zstd::stream::read::Decoder::with_buffer(src).map_err(|_| INVALID)?;
             reader.window_log_max(23).map_err(|_| LIMIT)?;
@@ -73,6 +75,16 @@ fn property(r: &mut Reader<'_>, items: &mut [Item]) -> Result<()> {
     let Some(first) = items.first() else {
         return Ok(());
     };
+    if key == "SmoothGrid" && first.class == "Terrain" && r.byte()? == 1 {
+        for item in items {
+            let size = r.word()? as usize;
+            let data = r.take(size)?;
+            if data.starts_with(&[1]) {
+                item.terrain = Some(Box::new(terrain::decode(data)?));
+            }
+        }
+        return Ok(());
+    }
     if key != "Name" && first.shape == EMPTY && !first.modifier() {
         return Ok(());
     }
@@ -151,33 +163,56 @@ fn property(r: &mut Reader<'_>, items: &mut [Item]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn decode(bytes: &[u8]) -> Result<Vec<Item>> {
-    let mut f = Reader(bytes.strip_prefix(HEADER).ok_or(INVALID)?);
+    stream(bytes)
+}
+
+// Never allocate a buffer for the whole place. Shared asset chunks can be
+// much larger than the part data, so discard them with a fixed-size reader.
+pub(super) fn stream(mut file: impl Read) -> Result<Vec<Item>> {
+    let mut header = [0u8; 32];
+    file.read_exact(&mut header).map_err(|_| INVALID)?;
+    let mut f = Reader(header.strip_prefix(HEADER).ok_or(INVALID)?);
     let classes = f.word()? as usize;
     let total = f.word()? as usize;
     if total > MAX_ITEMS || classes > 2048 {
-        return Err(LIMIT.into());
+        return Err(format!("Roblox place has {total} instances in {classes} classes. Import up to {MAX_ITEMS} instances and 2048 classes."));
     }
-    f.take(8)?;
     let mut items = Vec::new();
     let mut ids = HashMap::new();
     let mut ranges = HashMap::new();
-    let mut budget = 32usize << 20;
     let mut linked = false;
-    for _ in 0..32768 {
+    let mut buf = Vec::new();
+    let mut budget = 1024u64 << 20;
+    for _ in 0..65536 {
+        let mut info = [0u8; 16];
+        file.read_exact(&mut info).map_err(|_| INVALID)?;
+        let mut f = Reader(&info);
         let tag = f.take(4)?;
         let packed = f.word()? as usize;
         let len = f.word()? as usize;
-        f.take(4)?;
-        budget = budget.checked_sub(len).ok_or(LIMIT)?;
+        let stored = if packed == 0 { len } else { packed };
         if !matches!(tag, b"INST" | b"PROP" | b"PRNT" | b"END\0") {
-            f.take(if packed == 0 { len } else { packed })?;
+            let skipped =
+                std::io::copy(&mut file.by_ref().take(stored as u64), &mut std::io::sink())
+                    .map_err(|_| INVALID)?;
+            if skipped != stored as u64 {
+                return Err(INVALID.into());
+            }
             continue;
         }
-        if len > MAX_BYTES {
-            return Err(LIMIT.into());
+        budget = budget
+            .checked_sub(len as u64)
+            .ok_or("Roblox property data exceeds the decode budget")?;
+        if len.max(stored) > 64 << 20 {
+            return Err("A single Roblox property chunk exceeds 64 MiB".into());
         }
-        let raw = f.chunk(packed, len)?;
+        buf.clear();
+        buf.try_reserve_exact(stored).map_err(|_| LIMIT)?;
+        buf.resize(stored, 0u8);
+        file.read_exact(&mut buf).map_err(|_| INVALID)?;
+        let raw = Reader(&buf).chunk(packed, len)?;
         let mut r = Reader(&raw);
         match tag {
             b"INST" if !linked => {
@@ -224,7 +259,11 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Vec<Item>> {
                 linked = true;
             }
             b"END\0" if linked && ranges.len() == classes && r.0 == b"</roblox>" => {
-                return Ok(items)
+                // Reading EOF also checks CRC for a ZIP entry.
+                if file.read(&mut [0]).map_err(|_| INVALID)? != 0 {
+                    return Err(INVALID.into());
+                }
+                return Ok(items);
             }
             _ => return Err(INVALID.into()),
         }

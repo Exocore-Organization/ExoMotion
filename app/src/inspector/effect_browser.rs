@@ -154,6 +154,7 @@ pub(crate) fn apply(s: &mut EditorState, key: &str, preset: &Preset) {
                 keys.insert(
                     frame,
                     Keyframe {
+                        curve: None,
                         frame,
                         value: row[1].clone(),
                         interpolation: if row.get(2).is_some() {

@@ -918,6 +918,51 @@ impl BorderShadowKeyframe {
     }
 }
 impl Layer {
+    pub(crate) fn write_color_key(&mut self, time: f32, fps: f32, toggle: bool) {
+        let frame = (time * fps).round();
+        let keys = &mut self.color_keyframes;
+        if let Some(i) = keys
+            .iter()
+            .position(|k| (k.time_sec * fps).round() == frame)
+        {
+            if toggle {
+                keys.remove(i);
+            } else {
+                keys[i].color = self.color;
+            }
+        } else if toggle || !keys.is_empty() {
+            let i = keys.partition_point(|k| k.time_sec < frame / fps);
+            keys.insert(
+                i,
+                ColorKeyframe {
+                    time_sec: frame / fps,
+                    color: self.color,
+                    curve: None,
+                },
+            );
+        }
+    }
+    pub fn write_opacity_key(&mut self, t: f32, fps: f32) {
+        if self.opacity_keyframes.is_empty() {
+            return;
+        }
+        let time_sec = (t * fps).round() / fps;
+        if let Some(k) = self
+            .opacity_keyframes
+            .iter_mut()
+            .find(|k| (k.time_sec - time_sec).abs() < 0.5 / fps)
+        {
+            k.opacity = self.opacity;
+        } else {
+            self.opacity_keyframes.push(OpacityKeyframe {
+                time_sec,
+                opacity: self.opacity,
+                curve: None,
+            });
+            self.opacity_keyframes
+                .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
+        }
+    }
     pub fn update_style_key(&mut self, tab: BorderShadowTab, time: f32, tolerance: f32) {
         let snapshot = BorderShadowKeyframe::capture(self, tab, time);
         if let Some(k) = self
@@ -926,6 +971,10 @@ impl Layer {
             .find(|k| k.tab == tab && (k.time_sec - time).abs() < tolerance)
         {
             k.style = snapshot.style;
+        } else if self.border_shadow_keyframes.iter().any(|k| k.tab == tab) {
+            self.border_shadow_keyframes.push(snapshot);
+            self.border_shadow_keyframes
+                .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
         }
     }
     fn sample_styles(&mut self, t: f32) {

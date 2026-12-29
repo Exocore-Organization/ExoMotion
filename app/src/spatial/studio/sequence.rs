@@ -12,6 +12,7 @@ pub(super) struct Sequence {
     pub origin: f32,
     pub first: i64,
     pub last: i64,
+    pub base_last: i64,
     pub frame: i64,
     pub playing: Option<(f64, i64)>,
     pub camera: bool,
@@ -19,6 +20,8 @@ pub(super) struct Sequence {
     pub camera_keys: Vec<Key>,
     pub camera_dirty: bool,
     pub roll: f32,
+    pub eye: Option<Point>,
+    pub position: [f32; 2],
     pub marks: Vec<f32>,
     pub graph: bool,
     pub view_start: i64,
@@ -31,6 +34,7 @@ impl Default for Sequence {
             origin: 0.,
             first: 0,
             last: 89,
+            base_last: 89,
             frame: 0,
             playing: None,
             camera: false,
@@ -38,6 +42,8 @@ impl Default for Sequence {
             camera_keys: Vec::new(),
             camera_dirty: false,
             roll: 0.,
+            eye: None,
+            position: [0.; 2],
             marks: Vec::new(),
             graph: false,
             view_start: 0,
@@ -46,6 +52,23 @@ impl Default for Sequence {
     }
 }
 impl Sequence {
+    fn jump(&self, forward: bool) -> i64 {
+        let frame = |t: f32| (f64::from(t.max(0.)) * f64::from(self.fps)).round() as i64;
+        let start = self.marks.partition_point(|&t| frame(t) < self.first);
+        let end = self.marks.partition_point(|&t| frame(t) <= self.last);
+        let marks = &self.marks[start..end];
+        if marks.is_empty() {
+            return (self.frame + if forward { 1 } else { -1 }).clamp(self.first, self.last);
+        }
+        if forward {
+            let i = marks.partition_point(|&t| frame(t) <= self.frame);
+            marks.get(i).map_or(self.last, |&t| frame(t))
+        } else {
+            let i = marks.partition_point(|&t| frame(t) < self.frame);
+            marks[..i].last().map_or(self.first, |&t| frame(t))
+        }
+    }
+
     pub fn time(&self) -> f32 {
         self.frame as f32 / self.fps - self.origin
     }
@@ -55,6 +78,30 @@ impl Sequence {
     pub fn write_camera(&self, l: &mut Layer, orbit: Point) {
         if !self.camera_dirty {
             return;
+        }
+        if let Some(model) = &mut l.model {
+            let track = &mut Arc::make_mut(model).camera_move;
+            track.clear();
+            if self.camera_keys.is_empty() {
+                if self.eye.is_some() || self.position != [0.; 2] {
+                    track.push(Key {
+                        time: 0.,
+                        pose: Pose {
+                            eye: self.eye,
+                            offset: [self.position[0], self.position[1], 0.],
+                            angles: [0.; 3],
+                            scale: [1.; 3],
+                        },
+                        curve: Curve::Preset(BorderShadowEasing::Linear),
+                    });
+                }
+            } else if self
+                .camera_keys
+                .iter()
+                .any(|k| k.pose.eye.is_some() || k.pose.offset[..2] != [0.; 2])
+            {
+                track.extend_from_slice(&self.camera_keys);
+            }
         }
         l.orbit = orbit;
         l.rotation = self.roll;
@@ -85,6 +132,10 @@ impl Studio {
         let seq = &mut self.seq;
         seq.fps = s.fps();
         seq.marks = s.markers.clone();
+        self.views.project = [s.project.width, s.project.height];
+        self.views.custom = self.model.camera_frame.unwrap_or(self.views.project);
+        seq.eye = sample(&self.model.camera_move, 0.).and_then(|p| p.eye);
+        seq.position = self.model.camera_position(0.);
         let (start, end) = if let Some(l) = self.target.as_ref().and_then(|_| s.selected()) {
             seq.origin = l.model_origin_sec.unwrap_or(l.start_sec);
             seq.roll = l.rotation;
@@ -102,10 +153,13 @@ impl Studio {
                 .iter()
                 .filter(|k| k.channel == channel)
             {
+                let [x, y] = self.model.camera_position(k.time_sec - seq.origin);
                 seq.camera_keys.push(Key {
                     time: k.time_sec - seq.origin,
                     pose: Pose {
-                        offset: [0., 0., k.rotation],
+                        eye: sample(&self.model.camera_move, k.time_sec - seq.origin)
+                            .and_then(|p| p.eye),
+                        offset: [x, y, k.rotation],
                         angles: k.orbit,
                         scale: [1.; 3],
                     },
@@ -121,8 +175,28 @@ impl Studio {
         seq.first = s.frame(start);
         seq.view_start = seq.first;
         seq.last = (s.frame(end) - 1).max(seq.first);
+        seq.base_last = seq.last;
+        if self.target.is_none() {
+            self.include_media();
+        }
         self.seek(s.frame(s.playhead_sec));
         self.view = self.pose;
+    }
+    pub(super) fn include_media(&mut self) {
+        if self.target.is_some() {
+            return;
+        }
+        self.seq.last = self.seq.base_last;
+        for (_, m) in self.model.surfaces() {
+            if let Some(ms) = m.duration_ms.filter(|&ms| ms <= 86_400_000) {
+                let count =
+                    (((ms as f64 - 0.5) * f64::from(self.seq.fps) / 1000.).ceil() as i64).max(1);
+                self.seq.last = self
+                    .seq
+                    .last
+                    .max(self.seq.at(m.start).saturating_add(count - 1));
+            }
+        }
     }
     pub(super) fn seek(&mut self, frame: i64) {
         self.seq.frame = frame.clamp(self.seq.first, self.seq.last);
@@ -133,8 +207,10 @@ impl Studio {
             }
         }
         if let Some(camera) = sample(&self.seq.camera_keys, t) {
+            self.seq.eye = camera.eye;
             self.pose = camera.angles;
             self.seq.roll = camera.offset[2];
+            self.seq.position = [camera.offset[0], camera.offset[1]];
         }
         self.dirty = true;
     }
@@ -183,8 +259,9 @@ impl Studio {
         self.dirty = true;
         let pose = if self.seq.camera {
             Pose {
+                eye: self.seq.eye,
                 angles: self.pose,
-                offset: [0., 0., self.seq.roll],
+                offset: [self.seq.position[0], self.seq.position[1], self.seq.roll],
                 scale: [1.; 3],
             }
         } else {
@@ -215,51 +292,34 @@ impl Studio {
             _ => {}
         }
     }
-    pub(super) fn camera_controls(&mut self, ui: &mut egui::Ui) {
-        ui.strong("Render camera");
-        let before = (self.pose, self.seq.roll);
-        let [tilt, turn, lens] = &mut self.pose;
-        ui.columns(2, |cols| {
-            for (i, (name, value)) in [
-                ("Tilt X", tilt),
-                ("Turn Y", turn),
-                ("Roll Z", &mut self.seq.roll),
-                ("Lens", lens),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                cols[i % 2].horizontal(|ui| {
-                    ui.label(name);
-                    ui.add(egui::DragValue::new(value).speed(0.5).suffix(if i == 3 {
-                        "%"
-                    } else {
-                        "°"
-                    }));
-                });
-            }
-        });
-        if ui.button("Reset camera").clicked() {
-            self.pose = [0.; 3];
-            self.seq.roll = 0.;
-        }
-        if before != (self.pose, self.seq.roll) {
-            self.seq.camera_dirty = true;
-            self.record(false);
-        }
-        ui.small("Negative lens pulls back. Add a key, seek, then change the view.");
-    }
     pub(super) fn parent_picker(&mut self, ui: &mut egui::Ui) {
         let parts = &self.model.parts;
         let mut parent = parts[self.active].parent.filter(|&i| i < parts.len());
-        let label = parent.map_or("None", |i| parts[i].name.as_str());
+        let label = parent.map_or("None", |i| {
+            if parts[i].owner == self.kit.level {
+                parts[i].name.as_str()
+            } else {
+                "Inherited"
+            }
+        });
         ui.horizontal(|ui| {
             ui.label("Parent");
             egui::ComboBox::from_id_salt("scene-parent")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut parent, None, "None");
+                    ui.selectable_value(
+                        &mut parent,
+                        self.kit.level,
+                        if self.kit.level.is_some() {
+                            "Group"
+                        } else {
+                            "None"
+                        },
+                    );
                     for (i, p) in parts.iter().enumerate() {
+                        if p.owner != self.kit.level {
+                            continue;
+                        }
                         let mut cursor = Some(i);
                         for _ in 0..parts.len() {
                             let Some(j) = cursor else { break };
@@ -283,16 +343,23 @@ impl Studio {
 
 impl Studio {
     pub(super) fn select_camera(&mut self) {
+        if self.kit.level.is_some() {
+            return;
+        }
         self.track_reveal |= !self.seq.camera;
         self.seq.camera = true;
         self.seq.camera_view = true;
+        self.lanes.expanded = false;
+        self.seq.graph = false;
         self.panel = true;
         self.dirty = true;
     }
     pub(super) fn tracks(&mut self, ui: &mut egui::Ui, s: &mut EditorState) {
         use crate::widgets::{transport_button, Icon};
+        let multi = !self.kit.selected.is_empty();
         let now = ui.input(|i| i.time);
-        if !self.entering()
+        if !multi
+            && !self.entering()
             && !ui.ctx().egui_wants_keyboard_input()
             && !egui::Popup::is_any_open(ui.ctx())
         {
@@ -321,6 +388,10 @@ impl Studio {
         let mark = self.seq.marks.binary_search_by_key(&frame, |&t| s.frame(t));
         let keyed = self.key_index().is_ok();
         ui.horizontal(|ui| {
+            if multi {
+                ui.label("Tap parts to select or deselect");
+                return;
+            }
             ui.spacing_mut().item_spacing.x = 2.;
             let size = Vec2::new(
                 ((width - 88.) / 7.).clamp(24., if self.compact { 48. } else { 38. }),
@@ -346,9 +417,14 @@ impl Studio {
                 self.seq.playing = None;
                 self.seek(self.seq.first);
             }
-            if btn(ui, Icon::Next(false), false, "Previous frame") {
+            if btn(
+                ui,
+                Icon::Next(false),
+                false,
+                "Previous beat • one frame without beats",
+            ) {
                 self.seq.playing = None;
-                self.seek(frame - 1);
+                self.seek(self.seq.jump(false));
             }
             let playing = self.seq.playing.is_some();
             if btn(
@@ -359,12 +435,18 @@ impl Studio {
             ) {
                 self.play(now);
             }
-            if btn(ui, Icon::Next(true), false, "Next frame") {
+            if btn(
+                ui,
+                Icon::Next(true),
+                false,
+                "Next beat • one frame without beats",
+            ) {
                 self.seq.playing = None;
-                self.seek(frame + 1);
+                self.seek(self.seq.jump(true));
             }
             let p = crate::theme::palette();
-            let (clock, drag) = ui.allocate_exact_size(Vec2::new(70., 30.), Sense::drag());
+            let (clock, drag) =
+                ui.allocate_exact_size(Vec2::new(70., 30.), Sense::click_and_drag());
             if drag.drag_started() {
                 self.seq.playing = None;
                 ui.data_mut(|d| d.insert_temp(drag.id, frame));
@@ -391,7 +473,16 @@ impl Studio {
                     p.panel
                 },
             );
-            drag.on_hover_text("Drag left or right to step through frames");
+            let toggle_mark = drag.clicked();
+            if mark.is_ok() {
+                ui.painter().rect_stroke(
+                    clock,
+                    7.,
+                    Stroke::new(1., p.marker),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            drag.on_hover_text("Tap to toggle a beat • drag to step through frames");
             ui.painter().text(
                 clock.center(),
                 Align2::CENTER_CENTER,
@@ -406,7 +497,7 @@ impl Studio {
                     self.seq.fps.round()
                 ));
             }
-            if btn(ui, Icon::Bookmark, mark.is_ok(), "Toggle timing marker") {
+            if btn(ui, Icon::Bookmark, mark.is_ok(), "Toggle timing marker") || toggle_mark {
                 match mark {
                     Ok(i) => {
                         self.seq.marks.remove(i);
@@ -476,6 +567,24 @@ impl Studio {
         let start = r.left() + left + 9.;
         let end = (r.right() - 12.).max(start + 25.);
         let total = self.seq.last - self.seq.first;
+        let lanes_rect = Rect::from_min_max(r.min, ui.max_rect().max);
+        // A two-finger zoom can begin over a key and end with a single
+        // pointer release. Never interpret that release as a key drag.
+        let blocked =
+            !self.kit.page.is_empty() || self.entering() || egui::Popup::is_any_open(ui.ctx());
+        let (touch, held) = ui.input(|i| (i.multi_touch().is_some(), i.pointer.primary_down()));
+        let suppress = blocked || touch || self.lanes.pinching;
+        self.lanes.pinching = touch || (held && self.lanes.pinching);
+        let factor = if blocked {
+            1.
+        } else {
+            crate::timeline::pinch_factor(ui, lanes_rect)
+        };
+        if factor != 1. {
+            self.seq.zoom = (self.seq.zoom * factor).clamp(1., (total as f32 / 4.).max(1.));
+            self.seq.view_start =
+                (frame - (total as f32 / self.seq.zoom * 0.5) as i64).max(self.seq.first);
+        }
         let span = ((total as f32 / self.seq.zoom).ceil() as i64).max(1);
         self.seq.view_start = self
             .seq
@@ -497,7 +606,7 @@ impl Studio {
             Sense::click_and_drag(),
         );
         let mut seek = None;
-        if ruler.clicked() || ruler.dragged() {
+        if (ruler.clicked() || ruler.dragged()) && ui.input(|i| i.multi_touch().is_none()) {
             seek = ruler.interact_pointer_pos().map(|v| at(v.x));
         }
         let minimum = (span as f32 * 49. / (end - start).max(1.)).ceil().max(1.) as i64;
@@ -593,6 +702,9 @@ impl Studio {
                 p.text_muted,
             );
         }
+        let mut toggle = None;
+        let mut long_press = false;
+        let mut key_hit = false;
         let output = scroll
             .id_salt("scene-keys")
             .auto_shrink([false, false])
@@ -608,6 +720,11 @@ impl Studio {
                             !self.seq.camera && self.active == row - 1,
                         )
                     };
+                    let active = if multi {
+                        row > 0 && self.kit.selected.contains(&(row - 1))
+                    } else {
+                        active
+                    };
                     let (line, resp) = ui
                         .allocate_exact_size(Vec2::new(ui.available_width(), 28.), Sense::click());
                     let painter = ui.painter();
@@ -616,6 +733,8 @@ impl Studio {
                     let part = row.checked_sub(1).map(|i| &self.model.parts[i]);
                     let icon = match part {
                         None => Icon::Camera,
+                        Some(v) if v.group => Icon::Group,
+                        Some(v) if v.surface.is_some() => Icon::Media,
                         Some(v) if v.text.is_some() => Icon::Text,
                         Some(v) if v.parent.is_some() => Icon::Parent,
                         _ => Icon::Layers,
@@ -632,6 +751,7 @@ impl Studio {
                         label,
                         name,
                         icon,
+                        multi && row > 0,
                         active,
                         part.is_some_and(|v| v.hidden),
                         if activity.is_none() && keys.is_empty() {
@@ -654,6 +774,21 @@ impl Studio {
                             color,
                         );
                     };
+                    if let Some(media) = part.and_then(|p| p.surface.as_deref()) {
+                        let at = self.seq.at(media.start);
+                        let to = media
+                            .duration_ms
+                            .map_or(self.seq.last, |ms| {
+                                self.seq.at(media.start + ms as f32 / 1000.)
+                            })
+                            .min(self.seq.last);
+                        band(
+                            at,
+                            to,
+                            6.,
+                            p.accent.gamma_multiply(if active { 0.31 } else { 0.16 }),
+                        );
+                    }
                     if let Some(activity) = activity {
                         for &(a, b) in &activity.spans {
                             band(
@@ -714,12 +849,15 @@ impl Studio {
                         }
                         last_px = px;
                         let c = Pos2::new(px, line.center().y);
-                        if active {
+                        if active && !multi {
                             let diamond = ui.interact(
                                 Rect::from_center_size(c, Vec2::splat(23.)),
                                 ui.scope_id().with(("scene-key", row, i)),
                                 Sense::click_and_drag(),
                             );
+                            key_hit |= diamond.is_pointer_button_down_on()
+                                || diamond.dragged()
+                                || diamond.drag_stopped();
                             if diamond.clicked() {
                                 seek = Some(f);
                             }
@@ -768,7 +906,40 @@ impl Studio {
                             Stroke::new(1., p.panel),
                         ));
                     }
-                    if resp.clicked() {
+                    let held = row > 0
+                        && !multi
+                        && !blocked
+                        && !suppress
+                        && ui.is_enabled()
+                        && ui.rect_contains_pointer(label)
+                        && ui.input(|i| {
+                            i.pointer.primary_down()
+                                && i.multi_touch().is_none()
+                                && i.pointer
+                                    .press_origin()
+                                    .zip(i.pointer.interact_pos())
+                                    .is_some_and(|(a, b)| label.contains(a) && a.distance(b) < 6.)
+                        });
+                    if held {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(30));
+                    }
+                    let long = held
+                        && ui.input(|i| {
+                            i.pointer
+                                .press_start_time()
+                                .is_some_and(|t| now - t >= 0.45)
+                        });
+                    if row > 0
+                        && (long
+                            || (!multi && resp.secondary_clicked())
+                            || (resp.clicked()
+                                && (multi
+                                    || ui.input(|i| i.modifiers.command || i.modifiers.shift))))
+                    {
+                        long_press = long;
+                        toggle = Some(row - 1);
+                    } else if !multi && resp.clicked() {
                         pick = Some(row);
                         if let Some(pos) = resp.interact_pointer_pos().filter(|v| v.x > cut) {
                             let f = at(pos.x);
@@ -782,6 +953,35 @@ impl Studio {
                     }
                 }
             });
+        // Horizontal swipes scrub, vertical swipes stay with the scroll area.
+        if !suppress && !key_hit && retime.is_none() {
+            let id = ui.scope_id().with("lane-swipe");
+            let gesture = ui.input(|i| {
+                (
+                    i.pointer.press_origin(),
+                    i.pointer.interact_pos(),
+                    i.pointer.primary_down() && i.multi_touch().is_none() && i.focused,
+                )
+            });
+            if let (Some(a), Some(b), true) = gesture {
+                if output.inner_rect.contains(a) && a.x >= start {
+                    let dx = b.x - a.x;
+                    let delta = b - a;
+                    let (at, horizontal) = ui.data_mut(|d| {
+                        let st = d.get_temp_mut_or(id, (frame, None::<bool>));
+                        if st.1.is_none() && delta.length() > 6. {
+                            st.1 = Some(dx.abs() > delta.y.abs())
+                        }
+                        *st
+                    });
+                    if horizontal == Some(true) {
+                        seek = Some(at - (dx * span as f32 / (end - start)).round() as i64);
+                    }
+                }
+            } else {
+                ui.data_mut(|d| d.remove::<(i64, Option<bool>)>(id));
+            }
+        }
         self.lanes.scroll_y = output.state.clamped_offset().y;
         self.lanes.key_scroll_origin = key_scroll;
         let visible = self.seq.marks.partition_point(|&t| s.frame(t) < first);
@@ -795,16 +995,21 @@ impl Studio {
                 continue;
             }
             prev = x(f);
-            paint.circle_filled(Pos2::new(x(f), r.bottom() - 4.), 3., p.danger);
-            paint.vline(
-                x(f),
-                r.bottom()..=bottom,
-                Stroke::new(1., p.danger.gamma_multiply(0.55)),
-            );
+            crate::timeline::beat_tick(&paint, r, x(f));
         }
         let px = x(self.seq.frame.clamp(first, first + span));
         let top = r.bottom() - 9.;
-        paint.vline(px, top..=bottom, Stroke::new(1.5, p.accent));
+        let cursor = if self
+            .seq
+            .marks
+            .binary_search_by_key(&self.seq.frame, |&t| s.frame(t))
+            .is_ok()
+        {
+            p.marker
+        } else {
+            p.accent
+        };
+        paint.vline(px, top..=bottom, Stroke::new(1.5, cursor));
         paint.add(egui::Shape::convex_polygon(
             vec![
                 Pos2::new(px - 5., top),
@@ -813,9 +1018,22 @@ impl Studio {
                 Pos2::new(px, top + 10.),
                 Pos2::new(px - 5., top + 5.),
             ],
-            p.accent,
+            cursor,
             Stroke::NONE,
         ));
+        if self.lanes.hold_consumed {
+            self.lanes.hold_consumed = held;
+            return;
+        }
+        if suppress {
+            self.lanes.key_scroll_origin = None;
+            return;
+        }
+        if let Some(i) = toggle {
+            self.lanes.hold_consumed = long_press;
+            self.toggle_part(i);
+            return;
+        }
         if let Some((i, to)) = retime {
             self.retime(i, to);
         }
@@ -871,13 +1089,14 @@ impl Studio {
             .partition_point(|k| k.time <= t)
             .saturating_sub(1)
             .min(n.saturating_sub(2));
-        let (initial, progress) = if n >= 2 {
-            let (a, b) = (self.keys()[idx], self.keys()[idx + 1]);
-            (Some(a.curve), (t - a.time) / (b.time - a.time).max(1e-6))
-        } else {
-            (None, 0.)
-        };
-        let out = crate::animation::panel(ui, initial, progress, s.curve_clipboard, None);
+        let (initial, progress) =
+            if n >= 2 && t >= self.keys()[0].time && t <= self.keys()[n - 1].time {
+                let (a, b) = (self.keys()[idx], self.keys()[idx + 1]);
+                (Some(a.curve), (t - a.time) / (b.time - a.time).max(1e-6))
+            } else {
+                (None, 0.)
+            };
+        let out = crate::animation::panel(ui, initial, n, progress, s.curve_clipboard, None);
         if out.back {
             self.seq.graph = false;
             return;
@@ -886,7 +1105,11 @@ impl Studio {
             s.curve_clipboard = Some(c);
         }
         if out.jump != 0 {
-            let target = if out.jump > 0 {
+            let target = if t < self.keys()[0].time {
+                0
+            } else if t > self.keys()[n - 1].time {
+                n - 1
+            } else if out.jump > 0 {
                 idx + 1
             } else if t <= self.keys()[idx].time {
                 idx.saturating_sub(1)
@@ -997,6 +1220,22 @@ mod tests {
     use crate::export::effect_checks::render_state;
     use exomotion_shared::project::{FrameRate, Project};
 
+    #[test]
+    fn beat_navigation_skips_current_and_respects_trim() {
+        let mut seq = Sequence {
+            fps: 24.,
+            first: 24,
+            last: 80,
+            frame: 36,
+            marks: vec![0., 1., 1.5, 2., 5.],
+            ..Default::default()
+        };
+        assert_eq!((seq.jump(false), seq.jump(true)), (24, 48));
+        seq.frame = 48;
+        assert_eq!(seq.jump(true), 80);
+        seq.marks = vec![0., 5.];
+        assert_eq!((seq.jump(false), seq.jump(true)), (47, 49));
+    }
     fn project() -> EditorState {
         let mut p = Project::new(
             "studio-motion",
@@ -1088,6 +1327,99 @@ mod tests {
         let c = Pos2::ZERO;
         let v = Pos2::new(10., 20.);
         assert!(v.distance(proj.unmap(c, proj.map(c, v))) < 0.001);
+    }
+
+    #[test]
+    fn camera_travel_survives_archive_seek_and_split() {
+        let mut state = project();
+        let mut st = Studio::new("Travel".into(), Model::cube());
+        st.initialize(&state);
+        st.select_camera();
+        st.pose = [0.; 3];
+        st.record(true);
+        st.seek(48);
+        st.move_camera([0.; 2], Vec2::new(0.16, -0.12));
+        assert_eq!(st.seq.camera_keys.len(), 2);
+        st.seek(24);
+        assert_eq!(st.seq.position, [0.08, -0.06]);
+        st.seek(0);
+        crate::spatial::insert(&mut state, "Travel", st.model);
+        st.seq.write_camera(state.selected_mut().unwrap(), st.pose);
+        let center = |img: &image::RgbaImage| {
+            let mut sum = Vec2::ZERO;
+            let mut n = 0;
+            for (x, y, c) in img.enumerate_pixels() {
+                if c[0] > 80 {
+                    sum += Vec2::new(x as f32, y as f32);
+                    n += 1;
+                }
+            }
+            assert!(n > 1000);
+            sum / n as f32
+        };
+        let start = center(&render_state(&mut state, 0));
+        let mid = render_state(&mut state, 24);
+        let d = center(&mid) - start;
+        assert!(
+            d.x < -15. && d.y > 10.,
+            "moving camera right and up, object moved {d:?}"
+        );
+        let end = center(&render_state(&mut state, 48)) - start;
+        assert!((end - 2. * d).length() < 3.);
+        let zip = crate::archive::zip(&state.project).unwrap();
+        let mut restored = EditorState::new(crate::archive::read(&zip).unwrap(), None);
+        assert_eq!(render_state(&mut restored, 24), mid);
+        let id = restored.layers[0].id.clone();
+        restored.select_layer(Some(id));
+        restored.seek_frame(24);
+        crate::spatial::edit(&mut restored);
+        assert_eq!(restored.studio.take().unwrap().seq.position, [0.08, -0.06]);
+        restored.split_at_playhead();
+        assert_eq!(render_state(&mut restored, 24), mid);
+    }
+
+    #[test]
+    fn flight_survives_keyframes_archive_and_native_render() {
+        let mut s = project();
+        let mut st = Studio::new("Flight".into(), Model::cube());
+        st.initialize(&s);
+        st.select_camera();
+        st.model.camera_frame = Some([640, 360]);
+        st.pose = [0.; 3];
+        st.seq.eye = Some([0., 0., 1.]);
+        st.record(true);
+        st.seek(48);
+        st.seq.eye = Some([0.2, 0., 1.]);
+        st.record(false);
+        st.seek(24);
+        assert_eq!(st.seq.eye, Some([0.1, 0., 1.]));
+        crate::spatial::insert(&mut s, "Flight", st.model);
+        s.selected_mut().unwrap().scale = [1.; 2];
+        st.seq.write_camera(s.selected_mut().unwrap(), st.pose);
+        let a = render_state(&mut s, 0);
+        let b = render_state(&mut s, 24);
+        let center = |im: &image::RgbaImage| {
+            let mut x_sum = 0u64;
+            let mut count = 0u64;
+            for (x, _, pixel) in im.enumerate_pixels() {
+                if pixel[0] > 80 {
+                    x_sum += u64::from(x);
+                    count += 1;
+                }
+            }
+            assert!(count > 1000);
+            x_sum / count
+        };
+        assert!(center(&a) > center(&b) + 25);
+        let archive = crate::archive::zip(&s.project).unwrap();
+        let mut copy = EditorState::new(crate::archive::read(&archive).unwrap(), None);
+        assert_eq!(render_state(&mut copy, 24), b);
+        copy.select_layer(Some(copy.layers[0].id.clone()));
+        copy.seek_frame(24);
+        crate::spatial::edit(&mut copy);
+        let st = copy.studio.take().unwrap();
+        assert_eq!(st.seq.eye, Some([0.1, 0., 1.]));
+        assert_eq!(st.model.camera_frame, Some([640, 360]));
     }
 
     #[test]

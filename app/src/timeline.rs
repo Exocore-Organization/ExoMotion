@@ -10,6 +10,27 @@ const FOOTER_HEIGHT: f32 = 44.0;
 const ROW_HOLD_SECONDS: f64 = 0.4;
 const CLIP_HOLD_SECONDS: f64 = 0.50;
 const HOLD_HINT_DELAY: f64 = 0.18;
+pub(crate) fn pinch_factor(ui: &egui::Ui, area: Rect) -> f32 {
+    ui.input(|i| {
+        if let Some(t) = i.multi_touch() {
+            if area.contains(t.center_pos) {
+                return t.zoom_delta.clamp(0.5, 2.);
+            }
+        } else if i.pointer.hover_pos().is_some_and(|p| area.contains(p)) {
+            return i.zoom_delta().clamp(0.5, 2.);
+        }
+        1.
+    })
+}
+pub(crate) fn track_rate(ui: &egui::Ui, area: Rect, base: f32) -> f32 {
+    let id = ui.scope_id().with("track-scale");
+    let factor = pinch_factor(ui, area);
+    ui.data_mut(|d| {
+        let value = d.get_temp_mut_or(id, 1f32);
+        *value = (*value * factor).clamp(0.08, 24.);
+        base * *value
+    })
+}
 pub(crate) const ROW_STRIDE: f32 = 27.;
 
 /// Egui owns the pointer from press to release. Accumulate pixels from the
@@ -232,32 +253,35 @@ pub(crate) fn draw_ticks(
     }
 }
 
+pub(crate) fn beat_tick(painter: &egui::Painter, ruler: Rect, x: f32) {
+    let red = theme::palette().marker;
+    let tip = Pos2::new(x, ruler.top() + 1.);
+    painter.vline(
+        x,
+        tip.y..=ruler.bottom() - 1.,
+        Stroke::new(0.8, red.gamma_multiply(0.85)),
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![tip, tip + Vec2::new(0., 5.), tip + Vec2::new(-2.5, 5.)],
+        red,
+        Stroke::NONE,
+    ));
+}
+
 pub(crate) fn draw_markers(
     painter: &egui::Painter,
     state: &EditorState,
     ruler: Rect,
-    bottom: f32,
     start: f32,
     rate: f32,
 ) {
-    let red = theme::palette().marker;
     let x_at = |time: f32| start + time * rate;
     let first = state.markers.partition_point(|&t| x_at(t) < ruler.left());
     for &t in state.markers[first..]
         .iter()
         .take_while(|&&t| x_at(t) <= ruler.right())
     {
-        let tip = Pos2::new(x_at(t), ruler.top() + 1.);
-        painter.vline(
-            tip.x,
-            tip.y..=bottom,
-            Stroke::new(0.6, red.gamma_multiply(0.8)),
-        );
-        painter.add(egui::Shape::convex_polygon(
-            vec![tip, tip + Vec2::new(0., 5.), tip + Vec2::new(-2.5, 5.)],
-            red,
-            Stroke::NONE,
-        ));
+        beat_tick(painter, ruler, x_at(t));
     }
 }
 
@@ -668,7 +692,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
         palette.panel_alt,
     );
     let play_x = panel.center().x;
-    let rate = (ruler.width() / 9.).clamp(40., 140.);
+    let rate = track_rate(ui, area, (ruler.width() / 9.).clamp(40., 140.));
     let badge = Rect::from_center_size(
         Pos2::new(play_x.min(panel.right() - 34.0), ruler.top() + 16.0),
         Vec2::new(62.0, 17.0),
@@ -687,7 +711,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     scrub_ruler(ui, state, &scrub, badge, rate, false);
     let start = origin(state, play_x, rate);
     draw_ticks(&painter, ruler, start, rate, state);
-    draw_markers(&painter, state, ruler, area.bottom(), start, rate);
+    draw_markers(&painter, state, ruler, start, rate);
     let body = Rect::from_min_max(Pos2::new(area.left(), ruler.bottom() + 4.0), area.max);
     draw_layers(ui, state, body, ruler, Some((start, rate)), &surface);
     let playhead_color = if state.has_marker_at_playhead() {
@@ -1556,10 +1580,53 @@ pub(crate) fn draw_layers(
                 } else {
                     None
                 };
+                if selected && !editing_keys {
+                    let ghost = |time: f32| {
+                        let at = Pos2::new(x(time), cy);
+                        if target.contains(at) {
+                            cp.add(egui::Shape::convex_polygon(
+                                [Vec2::X, Vec2::Y, -Vec2::X, -Vec2::Y]
+                                    .map(|v| at + v * 4.)
+                                    .to_vec(),
+                                Color32::from_white_alpha(68),
+                                Stroke::new(0.7, Color32::from_black_alpha(55)),
+                            ));
+                        }
+                    };
+                    for k in &layer.transform_keyframes {
+                        if state.tab != InspectorTab::Transform
+                            || k.channel != state.transform_channel
+                        {
+                            ghost(k.time_sec)
+                        }
+                    }
+                    for k in &layer.opacity_keyframes {
+                        ghost(k.time_sec)
+                    }
+                    for k in &layer.color_keyframes {
+                        ghost(k.time_sec)
+                    }
+                    for k in &layer.border_shadow_keyframes {
+                        ghost(k.time_sec)
+                    }
+                    for k in layer.speed_keyframes.iter().chain(&layer.volume_keyframes) {
+                        ghost(k.time_sec)
+                    }
+                    for e in &layer.effects {
+                        for k in e.keyframes.values().flatten() {
+                            ghost(layer.start_sec + k.frame as f32 / state.fps())
+                        }
+                    }
+                    if let Some(v) = &layer.vector {
+                        for k in &v.keys {
+                            ghost(k.time_sec)
+                        }
+                    }
+                }
                 if selected && state.tab == InspectorTab::Transform {
                     let mut best = 10.;
                     for k in &layer.transform_keyframes {
-                        if editing_keys && k.channel != state.transform_channel {
+                        if k.channel != state.transform_channel {
                             continue;
                         }
                         let picked = editing_keys
@@ -1623,6 +1690,12 @@ pub(crate) fn draw_layers(
                         }
                     };
                     match state.tab {
+                        InspectorTab::Speed => {
+                            layer.speed_keyframes.iter().for_each(|k| mark(k.time_sec))
+                        }
+                        InspectorTab::Audio => {
+                            layer.volume_keyframes.iter().for_each(|k| mark(k.time_sec))
+                        }
                         InspectorTab::ColorFill => {
                             layer.color_keyframes.iter().for_each(|k| mark(k.time_sec))
                         }
@@ -1644,6 +1717,7 @@ pub(crate) fn draw_layers(
                         InspectorTab::BorderShadow => layer
                             .border_shadow_keyframes
                             .iter()
+                            .filter(|k| k.tab == state.border_shadow_tab)
                             .for_each(|k| mark(k.time_sec)),
                         InspectorTab::Effects => {
                             if let Some(e) = layer
@@ -1651,7 +1725,12 @@ pub(crate) fn draw_layers(
                                 .iter()
                                 .find(|e| state.expanded_effect.as_ref() == Some(&e.id))
                             {
-                                for k in e.keyframes.values().flatten() {
+                                for k in e
+                                    .keyframes
+                                    .get(&state.effect_ui.param)
+                                    .into_iter()
+                                    .flatten()
+                                {
                                     mark(layer.start_sec + k.frame as f32 / state.fps());
                                 }
                             }

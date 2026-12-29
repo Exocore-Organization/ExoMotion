@@ -735,6 +735,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(i, v)| Keyframe {
+                    curve: None,
                     frame: i as u64 * 24,
                     value: v.into(),
                     interpolation: Interpolation::Linear,
@@ -857,6 +858,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(i, v)| Keyframe {
+                    curve: None,
                     frame: 24 * i as u64,
                     value: v.into(),
                     interpolation: Interpolation::Linear,

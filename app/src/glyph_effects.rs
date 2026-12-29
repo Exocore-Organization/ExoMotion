@@ -568,6 +568,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(i, value)| Keyframe {
+                    curve: None,
                     frame: (i * 60) as u64,
                     value: value.into(),
                     interpolation: Interpolation::Linear,

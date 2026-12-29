@@ -4,6 +4,7 @@ mod blend;
 mod roblox;
 use super::{Model, Point, MAX_TRIANGLES};
 use std::path::{Path, PathBuf};
+pub(super) const MODEL_BYTES: usize = 64 << 20;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 const TOO_BIG: &str = "Choose a model under 16 MiB and 20,000 triangles";
 
@@ -11,14 +12,20 @@ fn read(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > max as u64 {
-        return Err(TOO_BIG.into());
+        return Err(format!(
+            "This file exceeds its {} MiB budget or is not a regular file",
+            max >> 20
+        ));
     }
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
     if bytes.len() > max {
-        return Err(TOO_BIG.into());
+        return Err(format!(
+            "This file exceeds its {} MiB budget or is not a regular file",
+            max >> 20
+        ));
     }
     Ok(bytes)
 }
@@ -31,12 +38,7 @@ fn companion(path: &Path, files: &[PathBuf], ext: &str) -> PathBuf {
         .unwrap_or(p)
 }
 pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
-    let is_roblox = |path: &Path| {
-        matches!(
-            extension(path).as_str(),
-            "rbxl" | "rbxlx" | "rbxm" | "rbxmx" | "rblx"
-        )
-    };
+    let is_roblox = |path: &Path| roblox::supported(path) || extension(path) == "zip";
     let roblox = files.iter().any(|p| is_roblox(p));
     let mut main = files.iter().filter(|p| {
         if roblox {
@@ -50,10 +52,24 @@ pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
         return Err("Select one primary 3D file with its optional companions".into());
     }
     let ext = extension(path);
-    let bytes = read(path, MAX_BYTES)?;
+    if ext == "exomodel" {
+        let bytes = read(path, MODEL_BYTES)?;
+        return Ok((
+            path.file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            super::studio::kit::decode(&bytes)?,
+        ));
+    }
+    let bytes = if roblox {
+        Vec::new()
+    } else {
+        read(path, MAX_BYTES)?
+    };
     let mut model = Model::default();
     match ext.as_str() {
-        _ if roblox => model = roblox::load(&bytes, path, files)?,
+        _ if roblox => model = roblox::load(path, files)?,
         "fbx" | "obj" => {
             let mtl = companion(path, files, "mtl");
             let data = if ext == "obj" && mtl.exists() {
@@ -78,6 +94,7 @@ pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
     }
     model.normalize()?;
     model.centers()?;
+    model.faces.prepare().map_err(|e| e.to_string())?;
     Ok((
         path.file_stem()
             .unwrap_or_default()
@@ -99,7 +116,7 @@ impl Model {
     pub(super) fn normalize(&mut self) -> Result<(Point, f32), String> {
         let mut min = [f32::MAX; 3];
         let mut max = [f32::MIN; 3];
-        for (face, _) in &self.faces {
+        for (face, _) in self.faces.iter() {
             for v in face {
                 for i in 0..3 {
                     if !v[i].is_finite() {
@@ -121,7 +138,7 @@ impl Model {
         if !radius.is_finite() || radius <= 0. {
             return Err("No usable mesh geometry".into());
         }
-        for (face, _) in &mut self.faces {
+        for (face, _) in self.faces.iter_mut() {
             for v in face {
                 for i in 0..3 {
                     v[i] = (v[i] - center[i]) / radius * 0.44;

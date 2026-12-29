@@ -341,6 +341,7 @@ mod tests {
             [0, 20]
                 .into_iter()
                 .map(|frame| Keyframe {
+                    curve: None,
                     frame,
                     value: json!(frame as f32 / 20.),
                     interpolation: Interpolation::Linear,

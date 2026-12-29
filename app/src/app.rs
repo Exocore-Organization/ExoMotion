@@ -2782,6 +2782,7 @@ pub(crate) struct MotionApp {
     settings_open: bool,
     preview_mode: crate::playback::Quality,
     preview_3d_mode: crate::playback::Quality,
+    fly_controls: crate::spatial::FlyControls,
     low_quality_preview: bool,
     show_performance: bool,
     ram_limit_mib: Option<u32>,
@@ -2826,6 +2827,7 @@ impl Default for MotionApp {
             settings_open: false,
             preview_mode: Default::default(),
             preview_3d_mode: Default::default(),
+            fly_controls: Default::default(),
             low_quality_preview: false,
             show_performance: false,
             ram_limit_mib: None,
@@ -3164,7 +3166,7 @@ impl MotionApp {
         );
         if state.studio.is_some() {
             state.playing = false;
-            crate::spatial::workspace(root_ui, state);
+            crate::spatial::workspace(root_ui, state, &mut self.fly_controls);
             return;
         }
         crate::fonts::poll(ctx, state);
@@ -5926,6 +5928,7 @@ mod editor_checks {
         }
         let more = egui::pos2(28., 548.);
         phone_gesture(&ctx, &mut app, size, more, more);
+        tap(&mut app, "Edit Keyframes");
         tap(&mut app, "0f");
         tap(&mut app, "60f");
         let shift = phone_label(&ctx, &mut app, size, "Drag to shift");
@@ -6062,6 +6065,7 @@ mod editor_checks {
         let keys = [0, 30, 60]
             .into_iter()
             .map(|frame| Keyframe {
+                curve: None,
                 frame,
                 value: (1. + frame as f32 / 100.).into(),
                 interpolation: Interpolation::Linear,
@@ -7595,6 +7599,428 @@ mod editor_checks {
     }
 
     #[test]
+    fn studio_phone_my_models_has_room_to_save() {
+        let size = Vec2::new(360., 740.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.tab = InspectorTab::Add;
+        s.inspector_open = true;
+        app.inspector_open = true;
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "3D");
+        tap(&mut app, "3D Character");
+        tap(&mut app, "Tools");
+        tap(&mut app, "My Models");
+        for _ in 0..60 {
+            if render_size(&ctx, &mut app, size, vec![])
+                .iter()
+                .any(|(label, _)| label == "Save")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        tap(&mut app, "Save");
+        for size in [size, Vec2::new(320., 568.)] {
+            for label in [
+                "Save model and animation",
+                "Save to My Models",
+                "Save file",
+                "Close",
+            ] {
+                let pos = phone_label(&ctx, &mut app, size, label);
+                assert!(
+                    pos.x > 10. && pos.x < size.x - 10. && pos.y < size.y - 12.,
+                    "{label}: {pos:?}"
+                );
+            }
+        }
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "Close");
+        phone_label(&ctx, &mut app, size, "Undo");
+    }
+
+    #[test]
+    fn studio_camera_switch_and_directions() {
+        let size = Vec2::new(360., 710.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply_light(&ctx);
+        let mut app = editor();
+        app.editor.as_mut().unwrap().studio =
+            Some(Box::new(crate::spatial::Studio::camera_example(false)));
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            assert!(pos.x < size.x && pos.y < size.y);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        tap(&mut app, "Right");
+        tap(&mut app, "Up");
+        let xy = "X +0.025      Y -0.025";
+        phone_label(&ctx, &mut app, size, xy);
+        tap(&mut app, "Main View");
+        phone_label(&ctx, &mut app, size, "Drag to orbit scene");
+        let start = egui::pos2(205., 194.);
+        phone_gesture(&ctx, &mut app, size, start, start + Vec2::new(33., 16.));
+        tap(&mut app, "Camera View");
+        phone_label(&ctx, &mut app, size, "Drag to move camera");
+        phone_label(&ctx, &mut app, size, xy);
+        tap(&mut app, "Undo");
+        phone_label(&ctx, &mut app, size, "X +0.025      Y +0.000");
+        tap(&mut app, "Redo");
+        tap(&mut app, "Down");
+        tap(&mut app, "Left");
+        phone_label(&ctx, &mut app, size, "X +0.000      Y +0.000");
+    }
+
+    #[test]
+    fn studio_frame_preset_resizes_only_on_done_and_undo_restores_project() {
+        let size = Vec2::new(360., 710.);
+        let ctx = egui::Context::default();
+        theme::apply_light(&ctx);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        let old = [state.project.width, state.project.height];
+        state.studio = Some(Box::new(crate::spatial::Studio::camera_example(false)));
+        for label in ["1:1", "9:16", "Done"] {
+            let state = app.editor.as_ref().unwrap();
+            assert_eq!(old, [state.project.width, state.project.height]);
+            render_size(&ctx, &mut app, size, vec![]);
+            let pos = phone_label(&ctx, &mut app, size, label);
+            phone_gesture(&ctx, &mut app, size, pos, pos);
+        }
+        let state = app.editor.as_mut().unwrap();
+        assert_eq!([1080, 1920], [state.project.width, state.project.height]);
+        assert_eq!(state.selected().unwrap().scale, [1., 1.]);
+        state.undo();
+        assert_eq!(old, [state.project.width, state.project.height]);
+    }
+
+    #[test]
+    fn studio_phone_fly_sensitivity_presets() {
+        let size = Vec2::new(320., 568.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply_light(&ctx);
+        let mut app = editor();
+        app.editor.as_mut().unwrap().studio =
+            Some(Box::new(crate::spatial::Studio::fly_example(true)));
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            assert!(pos.x < size.x && pos.y < size.y);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        tap(&mut app, "Controls");
+        phone_label(&ctx, &mut app, size, "Swipe sensitivity");
+        for (name, pct) in [("Fast", 150), ("Fine", 25), ("Smooth", 60)] {
+            tap(&mut app, name);
+            let settings = serde_json::to_value(app.fly_controls).unwrap();
+            assert_eq!(settings["sensitivity_pct"], pct);
+        }
+    }
+
+    #[test]
+    fn studio_phone_fly_set_cancel_undo() {
+        let size = Vec2::new(360., 710.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply_light(&ctx);
+        let mut app = editor();
+        app.editor.as_mut().unwrap().studio =
+            Some(Box::new(crate::spatial::Studio::camera_example(false)));
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            assert!(pos.x < size.x && pos.y < size.y);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        for label in [
+            "Fly",
+            "Top",
+            "Cancel",
+            "Fly",
+            "Top",
+            "Set camera",
+            "Undo",
+            "Redo",
+            "Fly",
+            "Cancel",
+            "Right",
+        ] {
+            tap(&mut app, label);
+        }
+        phone_label(&ctx, &mut app, size, "X +0.025      Y +0.000");
+    }
+
+    #[test]
+    fn studio_camera_view_layouts() {
+        for (width, height) in [(360, 710), (320, 568), (740, 360), (1240, 800)] {
+            for (main, flying) in [(false, false), (true, false), (false, true)] {
+                let ctx = egui::Context::default();
+                if width < 760 {
+                    ctx.set_os(egui::os::OperatingSystem::Android);
+                }
+                theme::apply_light(&ctx);
+                let mut app = editor();
+                app.editor.as_mut().unwrap().studio = Some(Box::new(if flying {
+                    crate::spatial::Studio::fly_example(width < 760)
+                } else {
+                    crate::spatial::Studio::camera_example(main)
+                }));
+                let size = Vec2::new(width as f32, height as f32);
+                let frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| app.editor_ui(ui, &ctx, 0.016),
+                );
+                if let Some(dir) = std::env::var_os("EXO_CAMERA_OUTPUT") {
+                    let mut textures = std::collections::HashMap::new();
+                    for (&id, deltas) in &frame.textures_delta.set {
+                        let egui::ImageData::Color(image) = &deltas[0].image;
+                        textures.insert(id, image.clone());
+                    }
+                    let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                    let mut pixels = image::RgbaImage::new(width, height);
+                    exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                        .unwrap();
+                    let name = if flying {
+                        "fly"
+                    } else if main {
+                        "main"
+                    } else {
+                        "camera"
+                    };
+                    pixels
+                        .save(std::path::PathBuf::from(dir).join(format!("{name}-{width}.png")))
+                        .unwrap();
+                }
+                frame.drop_without_applying_deltas();
+                if flying {
+                    for label in ["Cancel", "Controls", "Top", "Set camera"] {
+                        let pos = phone_label(&ctx, &mut app, size, label);
+                        assert!(pos.x < size.x && pos.y < size.y, "{label} on {width}");
+                    }
+                    continue;
+                }
+                for label in ["Main View", "Camera View", "Left", "Up", "Down", "Right"] {
+                    let pos = phone_label(&ctx, &mut app, size, label);
+                    assert!(pos.x < size.x && pos.y < size.y, "{label} on {width}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn studio_phone_camera_swipe_type_and_undo() {
+        let size = Vec2::new(360., 740.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.tab = InspectorTab::Add;
+        s.inspector_open = true;
+        app.inspector_open = true;
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "3D");
+        tap(&mut app, "3D Character");
+        tap(&mut app, "Camera");
+        tap(&mut app, "Aim");
+        phone_label(&ctx, &mut app, size, "Drag to aim camera");
+        let point = egui::pos2(160., 230.);
+        phone_gesture(&ctx, &mut app, size, point, point + Vec2::new(80., 40.));
+        phone_label(&ctx, &mut app, size, "48.0°");
+        phone_label(&ctx, &mut app, size, "-26.0°");
+        tap(&mut app, "Undo");
+        phone_label(&ctx, &mut app, size, "28.0°");
+        tap(&mut app, "Lens");
+        let mid = phone_label(&ctx, &mut app, size, "Swipe Lens");
+        phone_gesture(&ctx, &mut app, size, mid, mid - Vec2::X * 80.);
+        phone_label(&ctx, &mut app, size, "-20.0%");
+        tap(&mut app, "Type");
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        for key in ["5", "0", "±", "Apply"] {
+            tap(&mut app, key);
+        }
+        phone_label(&ctx, &mut app, size, "-50.0%");
+        tap(&mut app, "Undo");
+        phone_label(&ctx, &mut app, size, "-20.0%");
+        tap(&mut app, "Redo");
+        tap(&mut app, "Done");
+        assert_eq!(
+            app.editor.as_ref().unwrap().selected().unwrap().orbit[2],
+            -50.
+        );
+    }
+
+    #[test]
+    fn studio_phone_long_press_group_and_edit_appearance_without_committing() {
+        let size = Vec2::new(360., 800.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        let before = s.layers.len();
+        s.tab = InspectorTab::Add;
+        s.inspector_open = true;
+        app.inspector_open = true;
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "3D");
+        tap(&mut app, "3D Character");
+        let pos = phone_label(&ctx, &mut app, size, "Head");
+        phone_gesture_after_hold(&ctx, &mut app, size, pos, pos, 0.6);
+        phone_label(&ctx, &mut app, size, "1 selected");
+        tap(&mut app, "Arm L");
+        phone_label(&ctx, &mut app, size, "2 selected");
+        tap(&mut app, "Group");
+        phone_label(&ctx, &mut app, size, "Group 1");
+        let outside = render_size(&ctx, &mut app, size, vec![]);
+        assert!(!outside
+            .iter()
+            .any(|(t, _)| matches!(t.as_str(), "Head" | "Arm L")));
+        phone_label(&ctx, &mut app, size, "Visor");
+        tap(&mut app, "Edit Group");
+        phone_label(&ctx, &mut app, size, "Head");
+        phone_label(&ctx, &mut app, size, "Arm L");
+        let inside = render_size(&ctx, &mut app, size, vec![]);
+        assert!(!inside
+            .iter()
+            .any(|(t, _)| matches!(t.as_str(), "Visor" | "Body" | "Camera" | "Arm R" | "Leg L")));
+        tap(&mut app, "Back");
+        phone_label(&ctx, &mut app, size, "Group 1");
+        tap(&mut app, "Tools");
+        tap(&mut app, "Blending & Opacity");
+        let percent = phone_label(&ctx, &mut app, size, "100%");
+        let pos = egui::pos2(183., percent.y);
+        phone_gesture(&ctx, &mut app, size, pos, pos);
+        tap(&mut app, "Back to 3D");
+        assert_eq!(app.editor.as_ref().unwrap().layers.len(), before);
+        tap(&mut app, "Tools");
+        tap(&mut app, "Color & Fill");
+        tap(&mut app, "Back to 3D");
+        tap(&mut app, "Done");
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.layers.len(), before + 1);
+        let opacity = s.selected().unwrap().opacity;
+        assert!(opacity > 0.1 && opacity < 0.9, "opacity {opacity}");
+        crate::spatial::edit(s);
+        tap(&mut app, "Tools");
+        tap(&mut app, "Select parts");
+        tap(&mut app, "All");
+        phone_label(&ctx, &mut app, size, "6 selected");
+        tap(&mut app, "Group");
+        tap(&mut app, "Cancel");
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.selected().unwrap().opacity, opacity);
+        crate::spatial::edit(s);
+        assert!(!render_size(&ctx, &mut app, size, vec![])
+            .iter()
+            .any(|(name, _)| name == "Group 2"));
+    }
+
+    #[test]
+    fn studio_phone_scrub_extrude_and_revert() {
+        let size = Vec2::new(360., 568.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply_light(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.tab = InspectorTab::Add;
+        s.inspector_open = true;
+        app.inspector_open = true;
+        let tap = |app: &mut MotionApp, label: &str| {
+            let p = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, p, p);
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "3D");
+        tap(&mut app, "3D Character");
+        let body = phone_label(&ctx, &mut app, size, "Body");
+        let p = egui::pos2(285., body.y);
+        phone_gesture(&ctx, &mut app, size, p, p - Vec2::X * 75.);
+        assert!(!render_size(&ctx, &mut app, size, vec![])
+            .iter()
+            .any(|(t, _)| t == "00:00:00"));
+        let timeline = |app: &MotionApp| {
+            app.editor
+                .as_ref()
+                .unwrap()
+                .studio
+                .as_ref()
+                .unwrap()
+                .timeline_state()
+        };
+        let (frame, zoom) = timeline(&app);
+        use egui::{Event, TouchPhase};
+        for (phase, span) in [
+            (TouchPhase::Start, 20.),
+            (TouchPhase::Move, 44.),
+            (TouchPhase::End, 44.),
+        ] {
+            let events = [-1., 1.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, dir)| Event::Touch {
+                    device_id: egui::TouchDeviceId(1),
+                    id: egui::TouchId(i as u64),
+                    phase,
+                    pos: p + Vec2::X * (span * dir),
+                    force: None,
+                })
+                .collect();
+            render_size(&ctx, &mut app, size, events);
+        }
+        assert!(timeline(&app).1 > 1.5 * zoom);
+        assert_eq!(timeline(&app).0, frame);
+        tap(&mut app, "+ Add");
+        tap(&mut app, "Shapes & Draw");
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        tap(&mut app, "Star");
+        tap(&mut app, "Extrude");
+        let selected = |app: &mut MotionApp| {
+            render_size(&ctx, app, size, vec![])
+                .iter()
+                .any(|(t, _)| t.contains("Sketch"))
+        };
+        assert!(selected(&mut app));
+        tap(&mut app, "Undo");
+        assert!(!selected(&mut app));
+        tap(&mut app, "Redo");
+        assert!(selected(&mut app));
+        tap(&mut app, "Tools");
+        tap(&mut app, "Effects");
+        assert!(app.editor.as_ref().unwrap().studio.is_some());
+        phone_label(&ctx, &mut app, size, "Effects");
+        tap(&mut app, "Back to 3D");
+        tap(&mut app, "Done");
+        let s = app.editor.as_ref().unwrap();
+        assert!(s.studio.is_none());
+        assert!(s.selected().unwrap().model.is_some());
+    }
+
+    #[test]
     fn studio_draft_mobile_scrolls_labels_curves_and_keys_without_seeking() {
         let size = Vec2::new(360., 568.);
         let ctx = egui::Context::default();
@@ -7781,6 +8207,151 @@ mod editor_checks {
     }
 
     #[test]
+    fn studio_phone_long_press_delete_one_or_many_and_undo() {
+        let size = Vec2::new(360., 800.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.tab = InspectorTab::Add;
+        s.inspector_open = true;
+        app.inspector_open = true;
+        let tap = |app: &mut MotionApp, label: &str| {
+            let p = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, p, p);
+        };
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "3D");
+        tap(&mut app, "3D Character");
+        for multi in [false, true] {
+            let p = phone_label(&ctx, &mut app, size, "Head");
+            phone_gesture_after_hold(&ctx, &mut app, size, p, p, 0.6);
+            phone_label(&ctx, &mut app, size, "1 selected");
+            if multi {
+                tap(&mut app, "Arm L");
+                phone_label(&ctx, &mut app, size, "2 selected");
+            }
+            let group = phone_label(&ctx, &mut app, size, "Group");
+            let trash = group - Vec2::new(57., 0.);
+            phone_gesture(&ctx, &mut app, size, trash, trash);
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(!labels.iter().any(|(t, _)| t == "Head"));
+            assert_eq!(labels.iter().any(|(t, _)| t == "Arm L"), !multi);
+            phone_label(&ctx, &mut app, size, "Visor");
+            tap(&mut app, "Undo");
+            phone_label(&ctx, &mut app, size, "Head");
+            phone_label(&ctx, &mut app, size, "Arm L");
+        }
+    }
+
+    #[test]
+    fn studio_phone_delete_last_media_undo_redo_and_commit() {
+        let size = Vec2::new(360., 710.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        let before = s.layers.len();
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 8, image::Rgba([0, 180, 210, 255]))
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let media = crate::media::Asset::read("Portrait", buf.into_inner()).unwrap();
+        crate::spatial::open_import(
+            s,
+            "Portrait".into(),
+            crate::spatial::Model::picture(media, 0.),
+        );
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            assert!(pos.x < size.x && pos.y < size.y);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        tap(&mut app, "Delete");
+        phone_label(&ctx, &mut app, size, "Empty scene");
+        tap(&mut app, "Undo");
+        phone_label(&ctx, &mut app, size, "Portrait");
+        tap(&mut app, "Redo");
+        phone_label(&ctx, &mut app, size, "Empty scene");
+        tap(&mut app, "Undo");
+        tap(&mut app, "Done");
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.layers.len(), before + 1);
+        let id = s.selected().unwrap().id.clone();
+        crate::spatial::edit(s);
+        tap(&mut app, "Delete");
+        tap(&mut app, "Cancel");
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.selected().unwrap().id, id);
+        crate::spatial::edit(s);
+        tap(&mut app, "Delete");
+        tap(&mut app, "Delete scene layer");
+        let s = app.editor.as_mut().unwrap();
+        assert!(s.studio.is_none());
+        assert_eq!(s.layers.len(), before);
+        assert!(!s.layers.iter().any(|l| l.id == id));
+        s.undo();
+        assert!(s.layers.iter().any(|l| l.id == id));
+    }
+
+    #[test]
+    fn studio_phone_media_timing_and_beat_taps() {
+        let size = Vec2::new(360., 740.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.seek_frame(0);
+        let beat = 8. / s.fps();
+        let next_label = s.frame_code(8);
+        s.markers.clear();
+        let mut buf = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(8, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut buf, image::ImageFormat::Png)
+            .unwrap();
+        let plane = |start| {
+            crate::spatial::Model::picture(
+                crate::media::Asset::read("Card", buf.get_ref().clone()).unwrap(),
+                start,
+            )
+        };
+        crate::spatial::open_import(s, "Card".into(), plane(0.));
+        // Empty ruler keeps single-frame stepping on phones.
+        let initial = phone_label(&ctx, &mut app, size, "00:00:00");
+        let step = egui::pos2(142., initial.y);
+        phone_gesture(&ctx, &mut app, size, step, step);
+        phone_label(&ctx, &mut app, size, "00:00:01");
+        let close = phone_label(&ctx, &mut app, size, "Cancel");
+        phone_gesture(&ctx, &mut app, size, close, close);
+        let s = app.editor.as_mut().unwrap();
+        s.markers = vec![beat];
+        crate::spatial::open_import(s, "Card".into(), plane(0.));
+        let tap = |app: &mut MotionApp, label: &str| {
+            let p = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, p, p);
+            p
+        };
+        let time = tap(&mut app, "00:00:00");
+        let next = egui::pos2(142., time.y);
+        phone_gesture(&ctx, &mut app, size, next, next);
+        tap(&mut app, &next_label);
+        crate::spatial::open_import(app.editor.as_mut().unwrap(), "Card".into(), plane(beat));
+        tap(&mut app, "Done");
+        let s = app.editor.as_mut().unwrap();
+        assert_eq!(s.markers, vec![0.]);
+        let model = s.selected().unwrap().model.as_ref().unwrap();
+        let starts: Vec<_> = model.surfaces().map(|(_, m)| m.start).collect();
+        assert_eq!(starts, vec![0., beat]);
+        crate::spatial::edit(s);
+        tap(&mut app, &next_label);
+        tap(&mut app, "Cancel");
+        assert_eq!(app.editor.as_ref().unwrap().markers, vec![0.]);
+    }
+
+    #[test]
     fn studio_draft_motion_controls_commit_and_cancel() {
         let size = Vec2::new(360., 740.);
         let ctx = egui::Context::default();
@@ -7790,6 +8361,8 @@ mod editor_checks {
         s.markers.clear();
         s.seek_frame(0);
         let count = s.layers.len();
+        // With a beat at the start and none later, Next lands on the last frame.
+        let last_label = s.frame_code(s.frame(s.duration_sec) - 1);
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/roblox/Lookout.rbxl");
         let (name, m) = crate::spatial::load(&[path]).unwrap();
@@ -7808,7 +8381,7 @@ mod editor_checks {
         let time = phone_label(&ctx, &mut app, size, "00:00:00");
         tap(&mut app, egui::pos2(286., time.y));
         tap(&mut app, egui::pos2(142., time.y));
-        phone_label(&ctx, &mut app, size, "00:00:01");
+        phone_label(&ctx, &mut app, size, &last_label);
         tap(&mut app, egui::pos2(286., time.y));
         tap(&mut app, egui::pos2(325., time.y));
         let label = phone_label(&ctx, &mut app, size, "Cubic Bézier");
@@ -7825,7 +8398,7 @@ mod editor_checks {
             Some(crate::animation::Curve::Cubic([0.42, 0., 0.58, 1.]))
         );
         crate::spatial::edit(s);
-        let time = phone_label(&ctx, &mut app, size, "00:00:01");
+        let time = phone_label(&ctx, &mut app, size, &last_label);
         tap(&mut app, egui::pos2(246., time.y));
         named(&mut app, "Cancel");
         let s = app.editor.as_mut().unwrap();
@@ -7925,6 +8498,20 @@ mod editor_checks {
                 assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
             }
             tap(&mut app, "3D Scene");
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(labels.iter().any(|(t, _)| t == "Empty scene"));
+            assert!(!labels.iter().any(|(t, _)| t == "Cube" || t == "Delete"));
+            tap(&mut app, "Done");
+            assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
+            tap(&mut app, "+ Add");
+            tap(&mut app, "Cube");
+            phone_label(&ctx, &mut app, size, "Cube");
+            tap(&mut app, "Undo");
+            phone_label(&ctx, &mut app, size, "Empty scene");
+            tap(&mut app, "Redo");
+            tap(&mut app, "Delete");
+            phone_label(&ctx, &mut app, size, "Empty scene");
+            tap(&mut app, "Undo");
             if is_mobile_layout(size.x) {
                 tap(&mut app, "Move");
             }

@@ -18,6 +18,16 @@ pub(crate) struct Picker {
     weights: RefCell<HashMap<String, bool>>,
 }
 impl Picker {
+    pub(crate) fn take_selection(&mut self) -> Option<Selection> {
+        let (_, rx) = self.pending.as_ref()?;
+        let result = match rx.try_recv() {
+            Ok(v) => v,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(_) => Err("Font picker closed".into()),
+        };
+        self.pending = None;
+        Some(result)
+    }
     pub(crate) fn busy(&self) -> bool {
         self.pending.is_some()
     }

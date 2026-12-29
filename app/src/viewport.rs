@@ -197,17 +197,11 @@ fn draw_inner(
                     state.brush_color = color;
                 } else if state.selected().is_some() {
                     let t = state.playhead_sec;
-                    let eps = 0.5 / state.fps();
+                    let color_fps = state.fps();
                     state.record_history();
                     if let Some(l) = state.selected_mut() {
                         l.color = color.to_srgba_unmultiplied();
-                        if let Some(key) = l
-                            .color_keyframes
-                            .iter_mut()
-                            .find(|k| (k.time_sec - t).abs() < eps)
-                        {
-                            key.color = l.color;
-                        }
+                        l.write_color_key(t, color_fps, false);
                         if l.kind == LayerKind::Drawing {
                             for stroke in &mut l.strokes {
                                 stroke.color = l.color;
@@ -393,10 +387,6 @@ fn draw_art(
     let fps = rig.fps;
     let size = stage.size() * Vec2::from(layer.scale).abs();
     let center = layer_bounds(stage, layer).center();
-    if let Some(model) = &layer.model {
-        model.paint(painter, layer, center, size, time);
-        return;
-    }
     let elapsed = time - layer.start_sec;
     let [r, g, b, a] = layer.color;
     let color = Color32::from_rgba_unmultiplied(
@@ -425,6 +415,20 @@ fn draw_art(
                 && matches!(fx::key(e), "viewer360" | "reorient360" | "vrcombined")
         });
     let paint_base = || {
+        if let Some(model) = &layer.model {
+            if layer.fill_mode == crate::state::FillMode::None {
+                return;
+            }
+            model.paint(
+                painter,
+                layer,
+                center,
+                size,
+                time,
+                pixels || rig.depth_effect(layer).blur > 0.,
+            );
+            return;
+        }
         if layer.kind == LayerKind::Shape {
             if let Some(mut points) = displaced_outline(layer, stage.size(), elapsed * fps, rig) {
                 // A displaced contour can fold or move clear of its original centre.

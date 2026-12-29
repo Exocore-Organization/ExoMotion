@@ -7,13 +7,15 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 mod binary;
 mod geometry;
+mod terrain;
 #[cfg(test)]
 mod tests;
 mod xml;
 
 const INVALID: &str = "Invalid or truncated Roblox file";
-const LIMIT: &str = "Roblox scene too large. Save a smaller selection as a model.";
-const MAX_ITEMS: usize = 16_384;
+const LIMIT: &str = "Roblox geometry exceeds the available import budget.";
+const MAX_ITEMS: usize = 262_144;
+const HEAD: u32 = 5;
 const MESH: u32 = 100;
 const EMPTY: u32 = 101;
 type Result<T> = std::result::Result<T, String>;
@@ -35,6 +37,7 @@ struct Item {
     mesh_offset: Point,
     vertical: bool,
     transparency: f32,
+    terrain: Option<Box<terrain::Surface>>,
 }
 impl Item {
     fn new(class: &str) -> Result<Self> {
@@ -64,6 +67,7 @@ impl Item {
             mesh_offset: [0.; 3],
             vertical: false,
             transparency: 0.,
+            terrain: None,
         })
     }
     fn set_brick(&mut self, v: u32) {
@@ -101,14 +105,62 @@ fn color(c: Point) -> [u8; 3] {
     c.map(|v| (v.clamp(0., 1.) * 255.).round() as u8)
 }
 
-pub(super) fn load(bytes: &[u8], path: &Path, files: &[PathBuf]) -> Result<Model> {
-    let items = if bytes.starts_with(b"<roblox!") {
-        binary::decode(bytes)?
+pub(super) fn supported(path: &Path) -> bool {
+    matches!(
+        extension(path).as_str(),
+        "rbxl" | "rbxlx" | "rbxm" | "rbxmx" | "rblx"
+    )
+}
+
+fn read_items(input: impl std::io::Read) -> Result<Vec<Item>> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut reader = BufReader::new(input);
+    if reader
+        .fill_buf()
+        .map_err(|_| INVALID)?
+        .starts_with(b"<roblox!")
+    {
+        binary::stream(reader)
     } else {
-        xml::decode(bytes)?
+        let mut bytes = Vec::new();
+        reader
+            .take((64 << 20) + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| INVALID)?;
+        if bytes.len() > 64 << 20 {
+            return Err("Roblox XML exceeds 64 MiB. Save as binary RBXL or RBXM.".into());
+        }
+        xml::decode(&bytes)
+    }
+}
+
+pub(super) fn load(path: &Path, files: &[PathBuf]) -> Result<Model> {
+    if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+        return Err(INVALID.into());
+    }
+    let input = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let items = if extension(path) == "zip" {
+        // Decode exactly one model directly. Never unpack filenames to disk.
+        let mut archive = zip::ZipArchive::new(input).map_err(|e| e.to_string())?;
+        let mut index = None;
+        for i in 0..archive.len() {
+            let entry = archive.by_index_raw(i).map_err(|e| e.to_string())?;
+            if entry.enclosed_name().is_some_and(supported)
+                && !entry.is_dir()
+                && index.replace(i).is_some()
+            {
+                return Err("Choose a ZIP containing only one Roblox world or model".into());
+            }
+        }
+        let entry = archive
+            .by_index(index.ok_or("No Roblox place or model in ZIP")?)
+            .map_err(|e| e.to_string())?;
+        read_items(entry)?
+    } else {
+        read_items(input)?
     };
     let mut meshes = HashMap::new();
-    let mut remaining = MAX_BYTES - bytes.len();
+    let mut remaining = MAX_BYTES;
     let mut spare = MAX_TRIANGLES;
     for file in files.iter().filter(|p| p.as_path() != path) {
         let name = file.file_stem().and_then(|n| n.to_str()).ok_or(INVALID)?;
@@ -140,6 +192,7 @@ fn assemble(mut items: Vec<Item>, meshes: &HashMap<&str, Vec<[Point; 3]>>) -> Re
             "BlockMesh" => 1,
             "CylinderMesh" => 2,
             "SpecialMesh" => match items[i].mesh_type {
+                0 => HEAD,
                 2 => 3,
                 3 => 0,
                 4 => 2,
@@ -181,7 +234,7 @@ fn assemble(mut items: Vec<Item>, meshes: &HashMap<&str, Vec<[Point; 3]>>) -> Re
         if !inside {
             continue;
         }
-        if item.shape > 4 && !(item.shape == MESH && meshes.contains_key(item.name.as_str())) {
+        if item.shape > HEAD && !(item.shape == MESH && meshes.contains_key(item.name.as_str())) {
             skipped += 1;
             continue;
         }
@@ -191,7 +244,11 @@ fn assemble(mut items: Vec<Item>, meshes: &HashMap<&str, Vec<[Point; 3]>>) -> Re
         partial |= item.transparency > 0.;
         visible.push((group, idx));
     }
-    if visible.is_empty() {
+    let terrain = items
+        .iter_mut()
+        .find(|p| p.class == "Terrain" && (workspace.is_none() || p.parent == workspace))
+        .and_then(|p| p.terrain.take());
+    if visible.is_empty() && terrain.is_none() {
         let msg = if skipped > 0 {
             "No local geometry. Select matching MeshPartName.obj or .glb files with the Roblox file."
         } else {
@@ -199,44 +256,99 @@ fn assemble(mut items: Vec<Item>, meshes: &HashMap<&str, Vec<[Point; 3]>>) -> Re
         };
         return Err(msg.into());
     }
-    let grouped = visible.len() > MAX_PARTS;
+    // Build each unit primitive once. Pick the highest curved detail that
+    // fits the working set, retaining every supported part of the map.
+    let mut units: [Vec<[Point; 3]>; 6] = Default::default();
+    let mut curved_detail = 16;
+    let count = visible.len();
+    for sides in [16, 12, 8, 6, 4] {
+        for (shape, unit) in units.iter_mut().enumerate() {
+            unit.clear();
+            geometry::primitive(shape as u32, sides, |tri| {
+                unit.push(tri);
+                Ok(())
+            })?;
+        }
+        let triangles = visible.iter().try_fold(0usize, |total, &(_, idx)| {
+            let item = &items[idx];
+            let n = if item.shape == MESH {
+                meshes[item.name.as_str()].len()
+            } else {
+                units[item.shape as usize].len()
+            };
+            total.checked_add(n).ok_or(LIMIT)
+        })?;
+        if triangles <= 360_000 || sides == 4 {
+            if triangles > crate::spatial::MAX_SCENE_FACES {
+                return Err(format!("World needs {triangles} triangles after simplification. Import regions of up to one million triangles."));
+            }
+            let bytes = triangles * std::mem::size_of::<crate::spatial::Face>();
+            if exomotion_health::Memory::sample()
+                .available
+                .is_some_and(|free| free < bytes as u64 * 4)
+            {
+                return Err("Not enough free RAM to edit this world safely".into());
+            }
+            model
+                .faces
+                .try_reserve_exact(triangles)
+                .map_err(|_| LIMIT)?;
+            curved_detail = sides;
+            break;
+        }
+    }
+    let capacity = MAX_PARTS - usize::from(terrain.is_some());
+    let grouped = visible.len() > capacity;
     if grouped {
         visible.sort_unstable();
     }
+    // Keep model boundaries when possible. Batch neighboring models together
+    // for dense maps, leaving spare tracks for objects added in the studio.
+    let groups = 1 + visible
+        .windows(2)
+        .filter(|pair| pair[0].0 != pair[1].0)
+        .count();
+    let per_track = if groups > capacity {
+        groups.div_ceil(MAX_PARTS / 2)
+    } else {
+        1
+    };
+    let mut group_index = 0usize;
     let mut last = None;
     for (group, id) in visible {
         let item = &items[id];
         if !grouped || model.parts.is_empty() || group != last {
-            if model.parts.len() >= MAX_PARTS {
-                return Err(LIMIT.into());
+            if group_index % per_track == 0 {
+                let name = if per_track > 1 {
+                    format!("World · {}", model.parts.len() + 1)
+                } else if grouped {
+                    group
+                        .map_or("Workspace", |j| items[j].name.as_str())
+                        .to_owned()
+                } else {
+                    item.name.clone()
+                };
+                model.parts.push(Part::new(model.faces.len(), &name));
             }
-            let name = if grouped {
-                group.map_or("Workspace", |j| items[j].name.as_str())
-            } else {
-                &item.name
-            };
-            model.parts.push(Part::new(model.faces.len(), name));
             last = group;
+            group_index += 1;
         }
         let rgb = item.rgb.or(item.brick).unwrap_or([163, 162, 165]);
-        let mut add = |tri: [Point; 3]| {
-            if model.faces.len() >= MAX_TRIANGLES {
-                return Err(LIMIT.to_owned());
-            }
-            model.faces.push((tri.map(|p| item.point(p)), rgb));
-            Ok(())
-        };
-        if item.shape == MESH {
-            for &t in &meshes[item.name.as_str()] {
-                add(t)?;
-            }
+        let source = if item.shape == MESH {
+            &meshes[item.name.as_str()]
         } else {
-            geometry::primitive(item.shape, add)?;
-        }
+            &units[item.shape as usize]
+        };
+        model
+            .faces
+            .extend(source.iter().map(|tri| (tri.map(|p| item.point(p)), rgb)));
     }
-    let mut notes = vec!["Roblox · Static parts".to_owned()];
+    let mut notes = vec![format!("Roblox · {count} static parts")];
+    if curved_detail < 16 && items.iter().any(|p| matches!(p.shape, 0 | 2)) {
+        notes.push(format!("Curves · {curved_detail} sides"));
+    }
     if grouped {
-        notes.push("Grouped by model".into());
+        notes.push(format!("Batched into {} tracks", model.parts.len()));
     }
     if skipped > 0 {
         notes.push(format!("{skipped} unsupported or missing meshes skipped"));
@@ -244,8 +356,14 @@ fn assemble(mut items: Vec<Item>, meshes: &HashMap<&str, Vec<[Point; 3]>>) -> Re
     if partial {
         notes.push("Glass shown opaque".into());
     }
-    if items.iter().any(|p| p.class == "Terrain") {
-        notes.push("Terrain excluded".into());
+    if let Some(grid) = terrain {
+        if grid.append(&mut model)? {
+            notes.push("Terrain surface".into());
+        } else {
+            notes.push("No terrain surface".into());
+        }
+    } else if items.iter().any(|p| p.class == "Terrain") {
+        notes.push("Unsupported terrain excluded".into());
     }
     model.import_note = notes.join(" · ");
     Ok(model)

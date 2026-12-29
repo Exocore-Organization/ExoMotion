@@ -1,7 +1,7 @@
 //! Bounded phone panels. Only the contents of long lists scroll, so the
 //! action rail, ruler and selected layer remain available while editing.
 use super::*;
-use crate::state::{ColorKeyframe, OpacityKeyframe};
+use crate::state::OpacityKeyframe;
 
 pub(super) fn contrast(c: Color32) -> Color32 {
     if c.intensity() > 0.5 {
@@ -184,7 +184,10 @@ fn properties(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         .into_iter()
         .enumerate()
         {
-            let r = cell(tabs, 4, i);
+            if layer.model.is_some() && i > 1 {
+                continue;
+            }
+            let r = cell(tabs, if layer.model.is_some() { 2 } else { 4 }, i);
             if button(ui, r, icon, label, layer.fill_mode == mode) && layer.fill_mode != mode {
                 layer.fill_mode = mode;
                 changed = true;
@@ -242,18 +245,7 @@ fn properties(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             }),
         }
         if toggle {
-            if has {
-                layer.color_keyframes.retain(|k| !here(k.time_sec));
-            } else {
-                layer.color_keyframes.push(ColorKeyframe {
-                    time_sec: frame / fps,
-                    color: layer.color,
-                    curve: None,
-                });
-                layer
-                    .color_keyframes
-                    .sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
-            }
+            layer.write_color_key(time, fps, true);
             changed = true;
         }
         if old != layer.color {
@@ -262,8 +254,8 @@ fn properties(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
                     stroke.color = layer.color;
                 }
             }
-            if let Some(k) = layer.color_keyframes.iter_mut().find(|k| here(k.time_sec)) {
-                k.color = layer.color;
+            if !toggle {
+                layer.write_color_key(time, fps, false);
             }
             changed = true;
         }
@@ -275,13 +267,7 @@ fn properties(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             draw_blending_opacity_row(ui, layer, &mut changed);
         });
         if changed {
-            if let Some(k) = layer
-                .opacity_keyframes
-                .iter_mut()
-                .find(|k| here(k.time_sec))
-            {
-                k.opacity = layer.opacity;
-            }
+            layer.write_opacity_key(time, fps);
         }
         if toggle {
             if has {
@@ -700,7 +686,9 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             tools,
             &[
                 (Icon::Transform, "Move & Transform", Transform),
+                (Icon::ColorFill, "Color & Fill", ColorFill),
                 (Icon::Blend, "Blending & Opacity", Blending),
+                (Icon::Effects, "Effects", Effects),
             ],
         );
         return;
@@ -968,6 +956,7 @@ fn border(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let fps = s.fps();
     let l = s.selected_mut().unwrap();
     let mut changed = false;
+    let prior = l.border_shadow_keyframes.len();
     let index = l
         .border_shadow_keyframes
         .iter()
@@ -1003,7 +992,7 @@ fn border(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
                 BorderShadowTab::Shadow => draw_shadow_pane(ui, l, &mut changed),
             });
     });
-    if changed {
+    if changed && prior == l.border_shadow_keyframes.len() {
         l.update_style_key(tab, t, 0.5 / fps);
     }
     s.border_shadow_curve_open = curve;

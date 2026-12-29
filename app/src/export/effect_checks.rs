@@ -164,6 +164,7 @@ fn rectangular_average_and_layer_time() {
             .into_iter()
             .enumerate()
             .map(|(i, v)| Keyframe {
+                curve: None,
                 frame: i as u64 * 24,
                 value: v.into(),
                 interpolation: Interpolation::Linear,
@@ -576,6 +577,7 @@ fn render_examples() {
                 .into_iter()
                 .zip(vals)
                 .map(|(frame, v)| Keyframe {
+                    curve: None,
                     frame,
                     value: v.into(),
                     interpolation: Interpolation::Linear,
@@ -1775,6 +1777,7 @@ fn hue_wheels_gamma_and_tonal_bands() {
         "tint".into(),
         [0, 24]
             .map(|frame| Keyframe {
+                curve: None,
                 frame,
                 value: json!([frame * 10, 1, 0]),
                 interpolation: Interpolation::Linear,
@@ -2500,11 +2503,13 @@ fn catalog_local_frame_interpolation_matrix() {
                     p.id.clone(),
                     vec![
                         Keyframe {
+                            curve: None,
                             frame: 4,
                             value: start.clone(),
                             interpolation,
                         },
                         Keyframe {
+                            curve: None,
                             frame: 12,
                             value: end.clone(),
                             interpolation,
@@ -2766,11 +2771,13 @@ fn sphere_orientation_tracks_normalize_and_reopen() {
                 "orient".into(),
                 vec![
                     Keyframe {
+                        curve: None,
                         frame: 4,
                         value: json!([0, 0, 0, 1]),
                         interpolation: curve,
                     },
                     Keyframe {
+                        curve: None,
                         frame: 12,
                         value: json!([0, -1, 0, -1]),
                         interpolation: curve,

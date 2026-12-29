@@ -638,16 +638,10 @@ pub fn phone(ui: &mut egui::Ui, s: &mut EditorState) {
                     }
                     if s.selected().unwrap().color != color {
                         let t = s.playhead_sec;
-                        let eps = 0.5 / s.fps();
+                        let color_fps = s.fps();
                         let l = s.selected_mut().unwrap();
                         l.color = color;
-                        if let Some(k) = l
-                            .color_keyframes
-                            .iter_mut()
-                            .find(|k| (k.time_sec - t).abs() < eps)
-                        {
-                            k.color = color;
-                        }
+                        l.write_color_key(t, color_fps, false);
                         changed = true;
                     }
                 });

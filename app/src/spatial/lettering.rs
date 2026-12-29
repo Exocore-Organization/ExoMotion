@@ -45,11 +45,33 @@ pub(super) fn make(text: &str, depth: f32) -> Result<Model, String> {
     build(text, depth, false)
 }
 pub(super) fn build(text: &str, depth: f32, split: bool) -> Result<Model, String> {
+    with_face(text, depth, split, None)
+}
+pub(super) fn with_face(
+    text: &str,
+    depth: f32,
+    split: bool,
+    face: Option<&str>,
+) -> Result<Model, String> {
+    use base64::Engine;
+    let decoded;
+    let bytes: &[u8] = match face {
+        Some("Inter") => include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
+        Some("Mono") => include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf"),
+        Some("Lora") => include_bytes!("../../assets/fonts/Lora-Variable.ttf"),
+        Some(encoded) if encoded.len() <= crate::fonts::MAX * 2 => {
+            decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| "Invalid font")?;
+            &decoded
+        }
+        Some(_) => return Err("Font too large".into()),
+        None => include_bytes!("../../assets/fonts/Inter-ExtraBold.ttf"),
+    };
     if text.chars().count() > 32 || text.trim().is_empty() {
         return Err("Enter 1–32 characters".into());
     }
-    let font = ttf_parser::Face::parse(include_bytes!("../../assets/fonts/Inter-ExtraBold.ttf"), 0)
-        .map_err(|_| "Cannot load font")?;
+    let font = ttf_parser::Face::parse(bytes, 0).map_err(|_| "Cannot load font")?;
     let z = font.units_per_em() as f32 * depth / 2.;
     let mut m = Model::default();
     let mut x = 0.;

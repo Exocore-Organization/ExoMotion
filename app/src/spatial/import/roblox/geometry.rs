@@ -34,25 +34,57 @@ pub(super) fn unit_mesh(mesh: Model) -> Result<Vec<[Point; 3]>> {
 
 // Roblox PartType: ball, block, cylinder (local X), wedge, corner wedge.
 // All vertices here span [-0.5, 0.5] before applying Part.Size.
-pub(super) fn primitive(shape: u32, mut add: impl FnMut([Point; 3]) -> Result<()>) -> Result<()> {
-    const SIDES: usize = 16;
+pub(super) fn primitive(
+    shape: u32,
+    sides: usize,
+    mut add: impl FnMut([Point; 3]) -> Result<()>,
+) -> Result<()> {
+    if shape == HEAD {
+        // Local approximation of a classic head, with flat end caps and a
+        // narrow bevel at each rim. The vertical axis is local Y.
+        let profile = [
+            (0., -0.5),
+            (0.39, -0.5),
+            (0.5, -0.39),
+            (0.5, 0.39),
+            (0.39, 0.5),
+            (0., 0.5),
+        ];
+        let ring = |i: usize| {
+            let (s, c) = (TAU * i as f32 / 12.).sin_cos();
+            profile.map(|(r, y)| [r * c, y, r * s])
+        };
+        for i in 0..12 {
+            let (a, b) = (ring(i), ring((i + 1) % 12));
+            for j in 0..5 {
+                if j != 0 {
+                    add([a[j], b[j], a[j + 1]])?;
+                }
+                if j != 4 {
+                    add([a[j + 1], b[j], b[j + 1]])?;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let rings = sides / 2;
     if shape == 0 || shape == 2 {
         let ring = |i: usize, j: usize| {
-            let (s, c) = (TAU * i as f32 / SIDES as f32).sin_cos();
+            let (s, c) = (TAU * i as f32 / sides as f32).sin_cos();
             if shape == 2 {
                 return [j as f32 - 0.5, c * 0.5, s * 0.5];
             }
-            let (r, y) = (PI * j as f32 / 8.).sin_cos();
+            let (r, y) = (PI * j as f32 / rings as f32).sin_cos();
             [r * c * 0.5, y * 0.5, r * s * 0.5]
         };
-        for i in 0..SIDES {
-            let next = (i + 1) % SIDES;
+        for i in 0..sides {
+            let next = (i + 1) % sides;
             if shape == 2 {
                 for j in 0..2 {
                     add([[j as f32 - 0.5, 0., 0.], ring(i, j), ring(next, j)])?;
                 }
             }
-            for j in 0..if shape == 2 { 1 } else { 8 } {
+            for j in 0..if shape == 2 { 1 } else { rings } {
                 let a = ring(i, j);
                 let b = ring(next, j);
                 let c = ring(next, j + 1);
@@ -60,7 +92,7 @@ pub(super) fn primitive(shape: u32, mut add: impl FnMut([Point; 3]) -> Result<()
                 if shape == 2 || j > 0 {
                     add([a, b, c])?;
                 }
-                if shape == 2 || j < 7 {
+                if shape == 2 || j + 1 < rings {
                     add([a, c, d])?;
                 }
             }

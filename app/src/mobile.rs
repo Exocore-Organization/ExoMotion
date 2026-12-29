@@ -301,7 +301,11 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
                 },
         ),
     );
-    let pixels_per_sec = (panel.width() / 3.6).clamp(64., 110.);
+    let pixels_per_sec = timeline::track_rate(
+        ui,
+        Rect::from_min_max(ruler.min, panel.max),
+        (panel.width() / 3.6).clamp(64., 110.),
+    );
     let scrub = ui.interact(ruler, ui.scope_id().with("scrub"), Sense::click_and_drag());
     let badge = Rect::from_center_size(ruler.center() + Vec2::new(0., 6.), Vec2::new(70., 17.));
     // The empty area below the tick marks is also a dismissal target in
@@ -319,7 +323,7 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
     let surface = timeline::track_surface(ui, state, body, pixels_per_sec);
     let start = timeline::origin(state, center, pixels_per_sec);
     timeline::draw_ticks(&paint, ruler, start, pixels_per_sec, state);
-    timeline::draw_markers(&paint, state, ruler, bottom, start, pixels_per_sec);
+    timeline::draw_markers(&paint, state, ruler, start, pixels_per_sec);
     if focused && body.height() >= 24. && state.timeline_reorder_drag.is_none() {
         body = Rect::from_center_size(body.center(), Vec2::new(body.width(), 24.));
     }

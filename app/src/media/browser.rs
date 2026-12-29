@@ -157,6 +157,10 @@ impl Preview {
 }
 
 impl Browser {
+    pub(crate) fn pick_scene_media(&mut self, ctx: &egui::Context, start: f32) {
+        self.error = None;
+        self.picker.start_for(ctx, false, false, Some(start));
+    }
     pub(crate) fn pick_model(&mut self, ctx: &egui::Context) {
         self.error = None;
         self.picker.model(ctx);

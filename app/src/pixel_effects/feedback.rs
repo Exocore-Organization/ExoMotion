@@ -383,6 +383,7 @@ mod tests {
             [0, 8]
                 .into_iter()
                 .map(|frame| Keyframe {
+                    curve: None,
                     frame,
                     value: json!([frame, 0]),
                     interpolation: Interpolation::Linear,

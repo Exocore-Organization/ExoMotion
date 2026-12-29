@@ -20,7 +20,12 @@ fn cross(a: V, b: V) -> V {
         a[0] * b[1] - a[1] * b[0],
     ]
 }
-fn scan([a, b, c]: [V; 3], w: usize, h: usize, mut put: impl FnMut(usize, f32, f32, f32)) {
+pub(crate) fn scan(
+    [a, b, c]: [V; 3],
+    w: usize,
+    h: usize,
+    mut put: impl FnMut(usize, f32, f32, f32),
+) {
     let u = sub(b, a);
     let v = sub(c, a);
     let det = u[0] * v[1] - u[1] * v[0];
@@ -48,7 +53,15 @@ fn scan([a, b, c]: [V; 3], w: usize, h: usize, mut put: impl FnMut(usize, f32, f
     }
 }
 pub fn render(tris: &[Triangle], camera: [f32; 8], sun: V, w: usize, h: usize) -> ColorImage {
-    let [cx, cy, cz, tx, ty, tz, fov, roll] = camera;
+    render_media(tris, &[], camera, sun, w, h)
+}
+pub struct Picture<'a> {
+    pub corners: [V; 4],
+    pub image: &'a ColorImage,
+}
+/// Eye, target, forward, screen right and up in the authored Y-up coordinate system.
+pub fn camera_axes(camera: [f32; 8]) -> [V; 5] {
+    let [cx, cy, cz, tx, ty, tz, _, roll] = camera;
     let eye = [cx, cy, cz];
     let aim = [tx, ty, tz];
     let front = unit(sub(aim, eye));
@@ -57,6 +70,18 @@ pub fn render(tris: &[Triangle], camera: [f32; 8], sun: V, w: usize, h: usize) -
     let (sn, cs) = roll.to_radians().sin_cos();
     let right = std::array::from_fn(|i| side[i] * cs + top[i] * sn);
     let up = cross(right, front);
+    [eye, aim, front, right, up]
+}
+pub fn render_media(
+    tris: &[Triangle],
+    pictures: &[Picture<'_>],
+    camera: [f32; 8],
+    sun: V,
+    w: usize,
+    h: usize,
+) -> ColorImage {
+    let [eye, aim, front, right, up] = camera_axes(camera);
+    let fov = camera[6];
     let focal = w as f32 * 0.5 / (fov.clamp(15., 120.) * 0.5).to_radians().tan();
     let light = unit(sun);
     let lu = unit(cross(light, [0., 0., 1.]));
@@ -175,6 +200,26 @@ pub fn render(tris: &[Triangle], camera: [f32; 8], sun: V, w: usize, h: usize) -
             pixels[i] = Color32::from_rgb(r, g, b);
         }
     }
+    if !pictures.is_empty() {
+        let mut planes: Vec<_> = pictures
+            .iter()
+            .map(|pic| crate::planes::Plane {
+                image: pic.image,
+                hit: 0,
+                corners: pic.corners.map(|v| {
+                    let p = sub(v, eye);
+                    let d = dot(front, p);
+                    [
+                        w as f32 * 0.5 * d + focal * dot(right, p),
+                        h as f32 * 0.5 * d - focal * dot(up, p),
+                        1.,
+                        d,
+                    ]
+                }),
+            })
+            .collect();
+        crate::planes::draw(&mut planes, &mut out, &mut depth, None);
+    }
     out
 }
 #[cfg(test)]
@@ -197,5 +242,250 @@ mod tests {
         let c = image.pixels()[36 * 128 + 64];
         assert!(c.r() > c.g() * 2);
         assert_ne!(c, draw(2.).pixels()[36 * 128 + 64]);
+    }
+}
+
+/// Scene-local, Y-down projection. Run the inner loop in the optimized raster
+/// crate even in debug APKs. Each draw shares depth with the other tracks.
+pub struct MeshView {
+    pub size: usize,
+    pub angles: [f32; 4],
+    pub eye: [f32; 2],
+    pub offset: [f32; 2],
+    pub zoom: f32,
+    pub lens: f32,
+    pub light: [f32; 4],
+}
+// World imports generally keep neighbouring faces together. A single cached
+// bound per block lets us reject whole buildings before projecting vertices.
+const BLOCK: usize = 64;
+#[derive(Debug)]
+pub struct Blocks(Vec<[V; 2]>);
+impl Blocks {
+    pub fn build(faces: &[Triangle]) -> Self {
+        Self(
+            faces
+                .chunks(BLOCK)
+                .map(|block| {
+                    let mut lo = [f32::INFINITY; 3];
+                    let mut hi = [f32::NEG_INFINITY; 3];
+                    for &(tri, _) in block {
+                        for v in tri {
+                            for i in 0..3 {
+                                lo[i] = lo[i].min(v[i]);
+                                hi[i] = hi[i].max(v[i]);
+                            }
+                        }
+                    }
+                    [lo, hi]
+                })
+                .collect(),
+        )
+    }
+}
+impl MeshView {
+    fn visible(&self, [lo, hi]: [V; 2], rotate: &impl Fn(V) -> V) -> bool {
+        // Conservative homogeneous clip test, including boxes crossing the eye.
+        let mut common = 31u8;
+        for i in 0..8 {
+            let [x, y, z] = rotate(std::array::from_fn(|j| {
+                if i & (1 << j) == 0 {
+                    lo[j]
+                } else {
+                    hi[j]
+                }
+            }));
+            let d = 1. - self.lens * z;
+            let u = (0.5 + self.offset[0]) * d + x * self.zoom;
+            let v = (0.5 + self.offset[1]) * d + y * self.zoom;
+            let eps = 1e-5 * (1. + d.abs());
+            let code = u8::from(d < 0.1 - eps)
+                | u8::from(u < -eps) << 1
+                | u8::from(v < -eps) << 2
+                | u8::from(u > d + eps) << 3
+                | u8::from(v > d + eps) << 4;
+            common &= code;
+            if common == 0 {
+                return true;
+            }
+        }
+        false
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_blocks(
+        &self,
+        faces: &[Triangle],
+        blocks: Option<(&Blocks, usize)>,
+        transform: Option<[V; 4]>,
+        tint: Option<[u8; 3]>,
+        hit: u16,
+        pixels: &mut [Color32],
+        depth: &mut [f32],
+        mut ids: Option<&mut [u16]>,
+    ) {
+        let Some((blocks, start)) = blocks else {
+            return self.draw(faces, transform, tint, hit, pixels, depth, ids);
+        };
+        let mut from = 0;
+        let mut end = 0;
+        while end < faces.len() {
+            let index = (start + end) / BLOCK;
+            let next = ((index + 1) * BLOCK - start).min(faces.len());
+            if !self.visible(blocks.0[index], &|v| self.rotate(v, transform)) {
+                if from < end {
+                    self.draw(
+                        &faces[from..end],
+                        transform,
+                        tint,
+                        hit,
+                        pixels,
+                        depth,
+                        ids.as_deref_mut(),
+                    );
+                }
+                from = next;
+            }
+            end = next;
+        }
+        if from < end {
+            self.draw(&faces[from..end], transform, tint, hit, pixels, depth, ids);
+        }
+    }
+    #[inline]
+    fn rotate(&self, v: V, transform: Option<[V; 4]>) -> V {
+        let [cx, sx, cy, sy] = self.angles;
+        let [x, y, z] = if let Some([a, b, c, o]) = transform {
+            std::array::from_fn(|i| a[i] * v[0] + b[i] * v[1] + c[i] * v[2] + o[i])
+        } else {
+            v
+        };
+        let (y, z) = (cx * y - sx * z, sx * y + cx * z);
+        [
+            cy * x + sy * z - self.eye[0],
+            y - self.eye[1],
+            cy * z - sy * x,
+        ]
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(
+        &self,
+        faces: &[Triangle],
+        transform: Option<[V; 4]>,
+        tint: Option<[u8; 3]>,
+        hit: u16,
+        pixels: &mut [Color32],
+        depth: &mut [f32],
+        mut ids: Option<&mut [u16]>,
+    ) {
+        let n = self.size;
+        let [lx, ly, lz, intensity] = self.light;
+        for &(face, rgb) in faces {
+            let rotated = face.map(|v| self.rotate(v, transform));
+            // Clip at the near plane instead of dropping a wall when only one
+            // vertex is behind the moving camera. At most two triangles remain.
+            let inside = rotated.map(|v| 1. - self.lens * v[2] >= 0.1);
+            if !inside.iter().any(|&b| b) {
+                continue;
+            }
+            let mut polygon = [rotated[0], rotated[1], rotated[2], [0.; 3]];
+            let mut count = 3;
+            if !inside.iter().all(|&b| b) {
+                count = 0;
+                for i in 0..3 {
+                    let j = (i + 1) % 3;
+                    if inside[i] {
+                        polygon[count] = rotated[i];
+                        count += 1;
+                    }
+                    if inside[i] != inside[j] {
+                        let a = rotated[i];
+                        let b = rotated[j];
+                        let t = (0.9 / self.lens - a[2]) / (b[2] - a[2]);
+                        polygon[count] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+                        count += 1;
+                    }
+                }
+            }
+            let mut color = None;
+            for i in 2..count {
+                let projected = [polygon[0], polygon[i - 1], polygon[i]].map(|[x, y, z]| {
+                    let q = 1. / (1. - self.lens * z).max(0.1);
+                    [
+                        (0.5 + self.offset[0] + x * q * self.zoom) * n as f32,
+                        (0.5 + self.offset[1] + y * q * self.zoom) * n as f32,
+                        if self.lens == 0. { z } else { q },
+                    ]
+                });
+                // Most details of a distant map miss all sample centers. Defer
+                // normal calculation and shading until a pixel passes depth.
+                scan(projected, n, n, |i, z, _, _| {
+                    if z <= depth[i] || !z.is_finite() {
+                        return;
+                    }
+                    let pixel = *color.get_or_insert_with(|| {
+                        let [a, b, c] = rotated;
+                        let normal = cross(sub(b, a), sub(c, a));
+                        let len = dot(normal, normal).sqrt();
+                        if !len.is_finite() || len < 1e-10 {
+                            return None;
+                        }
+                        let light =
+                            0.44 + intensity * 0.65 * (dot([lx, ly, lz], normal) / len).abs();
+                        let [r, g, b] = tint.unwrap_or(rgb).map(|c| (c as f32 * light) as u8);
+                        Some(Color32::from_rgb(r, g, b))
+                    });
+                    if let Some(pixel) = pixel {
+                        pixels[i] = pixel;
+                        depth[i] = z;
+                        if let Some(map) = ids.as_deref_mut() {
+                            map[i] = hit;
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    #[test]
+    fn blocks_match_unculled_with_near_plane_and_partial_blocks() {
+        let view = MeshView {
+            size: 64,
+            angles: [1., 0., 1., 0.],
+            eye: [0.; 2],
+            offset: [0.; 2],
+            zoom: 1.,
+            lens: 1.,
+            light: [0., 0., 1., 1.],
+        };
+        let mut faces = vec![([[2., 0., 0.], [3., 0., 0.], [2., 1., 0.]], [0, 255, 0]); 400];
+        faces[209] = (
+            [[-0.2, 0.15, 0.], [0.2, 0.15, 0.], [0., -0.3, 1.2]],
+            [255, 0, 0],
+        );
+        let blocks = Blocks::build(&faces);
+        let draw = |b| {
+            let mut pixels = vec![Color32::TRANSPARENT; 4096];
+            view.draw_blocks(
+                &faces[29..380],
+                b,
+                None,
+                None,
+                0,
+                &mut pixels,
+                &mut vec![f32::NEG_INFINITY; 4096],
+                None,
+            );
+            pixels
+        };
+        let result = draw(Some((&blocks, 29)));
+        assert!(result[32 * 64 + 32].r() > 80);
+        assert_eq!(result, draw(None));
+        assert!(!view.visible(blocks.0[0], &|v| v));
+        assert!(view.visible(blocks.0[3], &|v| v));
     }
 }

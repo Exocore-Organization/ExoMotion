@@ -65,13 +65,13 @@ impl Picker {
                     .add_filter(
                         "3D model",
                         &[
-                            "obj", "fbx", "glb", "gltf", "blend", "bin", "mtl", "rbxl", "rbxlx",
-                            "rbxm", "rbxmx", "rblx",
+                            "exomodel", "obj", "fbx", "glb", "gltf", "blend", "bin", "mtl", "rbxl",
+                            "rbxlx", "rbxm", "rbxmx", "rblx", "zip",
                         ],
                     )
                     .add_filter(
                         "Roblox places and models",
-                        &["rbxl", "rbxlx", "rbxm", "rbxmx", "rblx"],
+                        &["rbxl", "rbxlx", "rbxm", "rbxmx", "rblx", "zip"],
                     )
                     .pick_files()
                     .unwrap_or_default();
@@ -88,6 +88,15 @@ impl Picker {
         });
     }
     pub(super) fn start(&mut self, ctx: &egui::Context, audio: bool, multiple: bool) {
+        self.start_for(ctx, audio, multiple, None)
+    }
+    pub(super) fn start_for(
+        &mut self,
+        ctx: &egui::Context,
+        audio: bool,
+        multiple: bool,
+        scene: Option<f32>,
+    ) {
         if self.busy() {
             return;
         }
@@ -146,7 +155,13 @@ impl Picker {
                         .map_err(|e| e.to_string())?;
                     selection.push(name, data, audio)?;
                 }
-                Ok(selection.finish())
+                match (selection.finish(), scene) {
+                    (Some(Pick::Visual(asset)), Some(start)) => Ok(Some(Pick::Model(
+                        asset.name.clone(),
+                        crate::spatial::Model::picture(asset, start),
+                    ))),
+                    (other, _) => Ok(other),
+                }
             };
             done(read());
         });

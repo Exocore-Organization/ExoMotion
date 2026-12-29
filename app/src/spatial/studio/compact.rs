@@ -21,7 +21,8 @@ const TOOLS: [(Tool, &str); 6] = [
 
 impl Studio {
     pub(super) fn layout(&self, area: Rect) -> (Rect, Option<Rect>, Rect) {
-        if self.lanes.expanded || (self.compact && self.seq.graph) {
+        if !self.kit.selected.is_empty() || self.lanes.expanded || (self.compact && self.seq.graph)
+        {
             let mut view = area;
             let mut tracks = area;
             if area.width() > area.height() * 1.45 && area.width() >= 570. {
@@ -41,7 +42,11 @@ impl Studio {
             return (view, None, tracks);
         }
         let inspector_height: f32 = if self.seq.camera {
-            161.
+            if self.views.aim {
+                161.
+            } else {
+                (area.height() * 0.38).clamp(200., 264.)
+            }
         } else if matches!(self.tool, Tool::Text | Tool::Light) {
             207.
         } else {
@@ -61,7 +66,11 @@ impl Studio {
             tracks.min.x = view.right();
             let panel = self.panel.then(|| {
                 let mut panel = tracks;
-                let available = (area.height() - 141.).max(134.).min(area.height() * 0.55);
+                let available = if self.seq.camera {
+                    (area.height() - 113.).max(140.).min(area.height() * 0.6)
+                } else {
+                    (area.height() - 141.).max(134.).min(area.height() * 0.55)
+                };
                 let height = if self.phone && !self.seq.camera {
                     if self.folded {
                         PHONE_HEADER
@@ -123,7 +132,7 @@ impl Studio {
                 panel.min.x = area.right() - 300.;
                 view.max.x = panel.left();
             } else {
-                let height = if self.adjusting() {
+                let height = if !self.seq.camera && self.adjusting() {
                     182.0_f32
                 } else {
                     inspector_height
@@ -168,21 +177,28 @@ impl Studio {
 
     fn focus(&mut self, proj: Projection) {
         let part = &self.model.parts[self.active];
-        let matrix = self.inspection_world()[self.active];
+        let world = self.inspection_world();
         let mut bounds = Rect::NOTHING;
         let mut lo = [f32::INFINITY; 3];
         let mut hi = [f32::NEG_INFINITY; 3];
-        for (face, _) in &self.model.faces[part.start..self.model.end(self.active)] {
-            for &v in face {
-                let point = matrix.point(v);
-                for j in 0..3 {
-                    lo[j] = lo[j].min(point[j]);
-                    hi[j] = hi[j].max(point[j]);
-                }
-                let [x, y, z] = proj.rotate(point);
-                let w = 1. - z * proj.lens;
-                if w > 0.1 {
-                    bounds.extend_with(Pos2::new(x, y) * (proj.zoom / w));
+        for (i, matrix) in world.iter().enumerate() {
+            if i != self.active
+                && !(part.group && self.model.members_path(i).any(|j| j == self.active))
+            {
+                continue;
+            }
+            for (face, _) in &self.model.faces[self.model.parts[i].start..self.model.end(i)] {
+                for &v in face {
+                    let point = matrix.point(v);
+                    for j in 0..3 {
+                        lo[j] = lo[j].min(point[j]);
+                        hi[j] = hi[j].max(point[j]);
+                    }
+                    let [x, y, z] = proj.rotate(point);
+                    let w = 1. - z * proj.lens;
+                    if w > 0.1 {
+                        bounds.extend_with(Pos2::new(x, y) * (proj.zoom / w));
+                    }
                 }
             }
         }
@@ -247,7 +263,7 @@ impl Studio {
                         ui.toggle_value(&mut self.grid, "Grid");
                         ui.toggle_value(&mut self.xray, "X-ray");
                     });
-                    if ui.button("Use view").clicked() {
+                    if self.kit.level.is_none() && ui.button("Use view").clicked() {
                         self.use_view();
                         ui.close();
                     }
@@ -291,7 +307,7 @@ impl Studio {
                             self.panel ^= true;
                         }
                     }
-                    if Self::overlay(ui, "Camera").clicked() {
+                    if self.kit.level.is_none() && Self::overlay(ui, "Camera").clicked() {
                         self.select_camera();
                     }
                 });
@@ -364,6 +380,9 @@ impl Studio {
                     .max_height(196.)
                     .show(ui, |ui| {
                         for (j, part) in self.model.parts.iter().enumerate() {
+                            if part.owner != self.kit.level {
+                                continue;
+                            }
                             if !filter.is_empty() && !part.name.to_lowercase().contains(&filter) {
                                 continue;
                             }
@@ -455,14 +474,6 @@ impl Studio {
                     .clicked()
                 {
                     self.fit_objects();
-                    ui.close();
-                }
-                if self.model.parts.len() > 1
-                    && ui
-                        .button(egui::RichText::new("Delete object").color(p.danger))
-                        .clicked()
-                {
-                    self.remove();
                     ui.close();
                 }
             });

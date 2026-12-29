@@ -45,6 +45,7 @@ impl File {
 mod looping;
 
 enum Movie {
+    Still(Option<egui::ColorImage>),
     Stream(Stream),
     Gif(looping::Animation),
 }
@@ -54,10 +55,24 @@ impl Movie {
             return looping::Animation::new(crate::media::raw(data)?, src.size, src.fps)
                 .map(Self::Gif);
         }
+        if src.uri.starts_with("data:image/") {
+            let (_, data) = src.uri.split_once(',').ok_or("Invalid embedded picture")?;
+            let raw = crate::media::raw(data)?;
+            let img = crate::media::decode_image(&raw)?;
+            let [w, h] = src.size;
+            let rgba = img.thumbnail(w, h).into_rgba8();
+            return Ok(Self::Still(Some(egui::ColorImage::from_rgba_unmultiplied(
+                [rgba.width() as usize, rgba.height() as usize],
+                rgba.as_raw(),
+            ))));
+        }
         Stream::new(src).map(Self::Stream)
     }
     fn read(&mut self, frame: u64) -> Result<egui::ColorImage, String> {
         match self {
+            Self::Still(img) => img
+                .take()
+                .ok_or_else(|| "Still frame already consumed".into()),
             Self::Stream(s) => s.read(frame),
             Self::Gif(g) => g.read(frame),
         }

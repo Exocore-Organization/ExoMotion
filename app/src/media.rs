@@ -7,6 +7,7 @@ mod video;
 
 pub(crate) use browser::{overlay, poll, tray, Browser};
 pub(crate) use picker::Picker;
+pub(crate) use video::planes;
 pub(crate) use video::{PreviewDecoder, Videos};
 
 use crate::state::{EditorState, Layer, LayerKind};
@@ -82,7 +83,7 @@ pub(crate) struct Asset {
     pub duration_ms: Option<u64>,
     pub fps: Option<f32>,
     has_audio: bool,
-    uri: Arc<str>,
+    pub(crate) uri: Arc<str>,
     // Keep a bounded preview until the user confirms. The original remains in uri.
     preview: Option<Arc<egui::ColorImage>>,
 }

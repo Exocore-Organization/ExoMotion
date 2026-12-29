@@ -8,8 +8,9 @@ mod selectors;
 
 #[derive(Default)]
 pub(crate) struct Selection {
-    effect: String,
-    param: String,
+    pub(crate) effect: String,
+    pub(crate) param: String,
+    graph: bool,
     hint_until: f64,
 }
 
@@ -574,6 +575,77 @@ fn controls(
     changed
 }
 
+fn graph(ui: &mut egui::Ui, s: &mut EditorState, index: usize) {
+    use crate::animation::Curve;
+    let l = s.selected().unwrap();
+    let start = l.start_sec;
+    let id = s.effect_ui.param.clone();
+    let keys = l.effects[index]
+        .keyframes
+        .get(&id)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let n = keys.len();
+    let fps = s.fps();
+    let frame = ((s.playhead_sec - start) * fps).round() as i64;
+    let at = keys.partition_point(|k| k.frame as i64 <= frame);
+    let i = at.saturating_sub(1).min(n.saturating_sub(2));
+    let inside = n >= 2 && at != 0 && frame <= keys[n - 1].frame as i64;
+    let initial = inside.then(|| fx::curve(&keys[i]));
+    let t = if inside {
+        (frame - keys[i].frame as i64) as f32 / (keys[i + 1].frame - keys[i].frame).max(1) as f32
+    } else {
+        0.
+    };
+    let out = crate::animation::panel(ui, initial, n, t, s.curve_clipboard, None);
+    if out.back {
+        s.effect_ui.graph = false;
+        return;
+    }
+    if n < 2 {
+        return;
+    }
+    if out.jump != 0 {
+        let j = if at == 0 {
+            0
+        } else if frame > keys[n - 1].frame as i64 {
+            n - 1
+        } else if out.jump > 0 {
+            i + 1
+        } else if frame == keys[i].frame as i64 {
+            i.saturating_sub(1)
+        } else {
+            i
+        };
+        let time = start + keys[j].frame as f32 / fps;
+        s.playing = false;
+        s.seek(time);
+    }
+    if let Some(c) = out.copy {
+        s.curve_clipboard = Some(c);
+    }
+    if let Some(c) = out.change.filter(|_| inside) {
+        let before = s.edit_snapshot(ui);
+        let e = &mut s.selected_mut().unwrap().effects[index];
+        if let Some(keys) = e.keyframes.get_mut(&id) {
+            for (j, k) in keys.iter_mut().take(n - 1).enumerate() {
+                if j == i || out.all {
+                    k.interpolation = match c {
+                        Curve::Hold => Interpolation::Hold,
+                        Curve::Preset(crate::state::BorderShadowEasing::Linear) => {
+                            Interpolation::Linear
+                        }
+                        _ => Interpolation::Bezier,
+                    };
+                    k.curve = serde_json::to_value(c).ok();
+                }
+            }
+        }
+        s.record_edit(ui, before);
+        s.refresh_visual_clock();
+    }
+}
+
 pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
     let Some(l) = s.selected() else { return false };
     let Some(index) = l
@@ -587,6 +659,10 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
     let Some(d) = s.effect_catalog.as_ref().and_then(|c| c.get(fx::key(e))) else {
         return false;
     };
+    if s.effect_ui.graph && s.effect_ui.effect == e.id {
+        graph(ui, s, index);
+        return true;
+    }
     let name = crate::effect_menu::ENTRIES
         .iter()
         .find(|entry| entry.0 == d.key)
@@ -656,6 +732,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
     let body = Rect::from_min_max(main.min + Vec2::new(2., 36.), main.max - Vec2::splat(2.));
     let mut sel = std::mem::take(&mut s.effect_ui);
     if sel.effect != effect_id {
+        sel.graph = false;
         sel.effect = effect_id.clone();
         sel.param = params
             .iter()
@@ -798,34 +875,13 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
         changed = true;
     }
     let curve = widgets::transport_button(ui, row(1), Icon::Curve, 21., false, "Keyframe easing");
-    egui::Popup::menu(&curve).show(|ui| {
-        if discrete {
+    if discrete {
+        egui::Popup::menu(&curve).show(|ui| {
             ui.label("Switches and choices hold their value until the next key.");
-            return;
-        }
-        let Some(k) = e
-            .keyframes
-            .get_mut(param)
-            .and_then(|keys| keys.iter_mut().rev().find(|k| k.frame <= frame))
-        else {
-            ui.label("Add a parameter key first.");
-            return;
-        };
-        for (mode, label) in [
-            (Interpolation::Linear, "Linear"),
-            (Interpolation::Bezier, "Ease In/Out"),
-            (Interpolation::Hold, "Hold"),
-        ] {
-            if ui
-                .selectable_label(k.interpolation == mode, label)
-                .clicked()
-            {
-                k.interpolation = mode;
-                changed = true;
-                ui.close();
-            }
-        }
-    });
+        });
+    } else if curve.clicked() {
+        sel.graph = true;
+    }
     let actions =
         widgets::transport_button(ui, row(2), Icon::More, 20., false, "Parameter options");
     egui::Popup::menu(&actions).show(|ui| {

@@ -6,10 +6,12 @@ use crate::theme;
 pub(super) struct Adjust {
     axis: usize,
     xy: bool,
+    camera_axis: usize,
     entry: Option<Entry>,
 }
 
 struct Entry {
+    camera: bool,
     original: f32,
     text: String,
     replace: bool,
@@ -50,9 +52,18 @@ impl Studio {
 
     fn type_value(&mut self) {
         self.seq.playing = None;
-        let axis = self.adjust.axis;
-        let v = self.tool.values(&mut self.model.parts[self.active])[axis];
+        let axis = if self.seq.camera {
+            self.adjust.camera_axis
+        } else {
+            self.adjust.axis
+        };
+        let v = if self.seq.camera {
+            *self.camera_component(axis)
+        } else {
+            self.tool.values(&mut self.model.parts[self.active])[axis]
+        };
         self.adjust.entry = Some(Entry {
+            camera: self.seq.camera,
             original: v,
             text: format!("{v:.3}"),
             replace: true,
@@ -252,7 +263,7 @@ impl Studio {
         let Some(mut entry) = self.adjust.entry.take() else {
             return;
         };
-        if entry.part != self.active || entry.tool != self.tool || self.seq.camera {
+        if entry.part != self.active || entry.tool != self.tool || entry.camera != self.seq.camera {
             return;
         }
         let (min, max, _, _) = entry.tool.limits();
@@ -300,9 +311,17 @@ impl Studio {
                 _ => "Move",
             };
             ui.horizontal(|ui| {
-                ui.strong(format!("{title} {}", LABELS[entry.axis]));
+                if entry.camera {
+                    ui.strong(format!("Camera · {}", CAMERA[entry.axis]));
+                } else {
+                    ui.strong(format!("{title} {}", LABELS[entry.axis]));
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.small(format!("{min} to {max}"));
+                    if entry.camera {
+                        ui.small(if entry.axis == 3 { "Lens %" } else { "Degrees" });
+                    } else {
+                        ui.small(format!("{min} to {max}"));
+                    }
                 });
             });
             let valid = entry.value().is_some();
@@ -368,6 +387,10 @@ impl Studio {
             return;
         }
         if let Some(v) = entry.value().filter(|_| apply) {
+            if entry.camera {
+                self.set_camera(entry.axis, v);
+                return;
+            }
             let value = &mut entry.tool.values(&mut self.model.parts[entry.part])[entry.axis];
             if *value != v {
                 *value = v;
@@ -388,7 +411,7 @@ impl Entry {
         self.text
             .parse::<f32>()
             .ok()
-            .filter(|v| v.is_finite() && (min..=max).contains(v))
+            .filter(|v| v.is_finite() && (self.camera || (min..=max).contains(v)))
     }
     fn input(&mut self, c: char) {
         if c == '±' {
@@ -417,5 +440,272 @@ impl Entry {
             '0'..='9' if self.text.len() < 11 => self.text.push(c),
             _ => {}
         }
+    }
+}
+const CAMERA: [&str; 4] = ["Tilt X", "Turn Y", "Roll Z", "Lens"];
+
+impl Studio {
+    fn camera_component(&mut self, i: usize) -> &mut f32 {
+        match i {
+            2 => &mut self.seq.roll,
+            3 => &mut self.pose[2],
+            _ => &mut self.pose[i],
+        }
+    }
+
+    fn set_camera(&mut self, i: usize, v: f32) {
+        if v.is_finite() && *self.camera_component(i) != v {
+            *self.camera_component(i) = v;
+            self.seq.camera_dirty = true;
+            self.record(false);
+        }
+    }
+
+    pub(super) fn camera_controls(&mut self, ui: &mut egui::Ui) {
+        let p = theme::palette();
+        ui.spacing_mut().item_spacing = Vec2::new(4., 4.);
+        ui.horizontal(|ui| {
+            let w = ((ui.available_width() - 122.) / 2.).clamp(42., 74.);
+            for (aim, label) in [(false, "Move"), (true, "Aim")] {
+                let on = self.views.aim == aim;
+                if ui
+                    .add_sized(
+                        [w, 34.],
+                        egui::Button::new(egui::RichText::new(label).strong().color(if on {
+                            p.accent
+                        } else {
+                            p.text_muted
+                        }))
+                        .fill(if on { p.accent_soft } else { p.input_bg })
+                        .stroke(Stroke::NONE),
+                    )
+                    .clicked()
+                {
+                    self.views.aim = aim;
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_sized([116., 34.], egui::Button::new("Reset camera").frame(false))
+                    .clicked()
+                {
+                    self.pose = [0.; 3];
+                    self.seq.roll = 0.;
+                    self.seq.eye = None;
+                    self.seq.position = [0.; 2];
+                    self.seq.camera_dirty = true;
+                    self.record(false);
+                }
+            });
+        });
+        if !self.views.aim {
+            let available = ui.clip_rect().bottom() - ui.cursor().top() - 5.;
+            let short = available < 135. && ui.available_width() >= 268.;
+            let width = ui.available_width();
+            let gap = 4.;
+            let h = if short {
+                available.max(82.)
+            } else {
+                (available - 46.).clamp(90., width.clamp(120., 290.))
+            };
+            let (row, _) = ui.allocate_exact_size(
+                Vec2::new(width, if short { h } else { h + 46. }),
+                Sense::hover(),
+            );
+            let button = if short {
+                Vec2::new(53., (h - gap) * 0.5)
+            } else {
+                Vec2::new((width - 3. * gap) * 0.25, 42.)
+            };
+            for (i, (name, d)) in [
+                ("Left", -Vec2::X),
+                ("Up", -Vec2::Y),
+                ("Down", Vec2::Y),
+                ("Right", Vec2::X),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let col = if short { i % 2 } else { i };
+                let line = if short { i / 2 } else { 0 };
+                let origin = row.min
+                    + Vec2::new(
+                        col as f32 * (button.x + gap),
+                        line as f32 * (button.y + gap),
+                    );
+                if ui
+                    .put(Rect::from_min_size(origin, button), egui::Button::new(name))
+                    .clicked()
+                {
+                    self.move_camera(self.seq.position, d * 0.025);
+                }
+            }
+            let pad = Rect::from_min_max(
+                row.min
+                    + if short {
+                        Vec2::X * (button.x + gap) * 2.
+                    } else {
+                        Vec2::Y * 46.
+                    },
+                row.max,
+            );
+            let response = ui.interact(pad, ui.scope_id().with("camera-swipe"), Sense::drag());
+            ui.painter().rect_filled(
+                pad,
+                8.,
+                if response.dragged() {
+                    p.accent_soft
+                } else {
+                    p.input_bg
+                },
+            );
+            let border = pad.shrink(12.);
+            let ink = if response.dragged() {
+                p.accent
+            } else {
+                p.text_muted
+            };
+            ui.painter()
+                .rect_stroke(pad, 8., Stroke::new(1., p.border), egui::StrokeKind::Inside);
+            for corner in [
+                border.left_top(),
+                border.right_top(),
+                border.left_bottom(),
+                border.right_bottom(),
+            ] {
+                let delta = pad.center() - corner;
+                let d = Vec2::new(delta.x.signum(), delta.y.signum()) * 14.;
+                for v in [Vec2::X * d.x, Vec2::Y * d.y] {
+                    ui.painter()
+                        .line_segment([corner, corner + v], Stroke::new(1.6, ink));
+                }
+            }
+            ui.painter().text(
+                pad.center() - Vec2::Y * 9.,
+                Align2::CENTER_CENTER,
+                "Swipe to move camera",
+                theme::font_semibold(13.),
+                p.text,
+            );
+            let [x, y] = self.seq.position;
+            ui.painter().text(
+                pad.center() + Vec2::Y * 9.,
+                Align2::CENTER_CENTER,
+                format!("X {x:+.3}      Y {y:+.3}"),
+                theme::font_mono(11.),
+                p.text_muted,
+            );
+            let id = response.id.with("camera-xy");
+            if response.drag_started() {
+                if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+                    ui.data_mut(|d| d.insert_temp(id, (origin, self.seq.position)));
+                }
+            }
+            if response.dragged() || response.drag_stopped() {
+                if let (Some(at), Some((origin, xy))) = (
+                    response.interact_pointer_pos(),
+                    ui.data(|d| d.get_temp::<(Pos2, [f32; 2])>(id)),
+                ) {
+                    self.move_camera(xy, (at - origin) * 0.0025);
+                }
+            }
+            if response.drag_stopped() {
+                ui.data_mut(|d| d.remove::<(Pos2, [f32; 2])>(id));
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 12.) / 4.;
+            for (i, label) in CAMERA.iter().enumerate() {
+                let selected = i == self.adjust.camera_axis;
+                let v = *self.camera_component(i);
+                let suffix = if i == 3 { "%" } else { "°" };
+                let (r, response) = ui.allocate_exact_size(Vec2::new(w, 48.), Sense::click());
+                let painter = ui.painter();
+                let color = if selected { p.accent } else { p.text };
+                painter.rect_filled(r, 7., if selected { p.accent_soft } else { p.input_bg });
+                if selected {
+                    painter.rect_stroke(r, 7., Stroke::new(1., p.accent), egui::StrokeKind::Inside);
+                }
+                painter.text(
+                    r.center() - Vec2::Y * 10.,
+                    Align2::CENTER_CENTER,
+                    *label,
+                    theme::font_medium(12.),
+                    color,
+                );
+                let text = format!("{v:.1}{suffix}");
+                let font = theme::font_semibold((w * 1.5 / text.len() as f32).clamp(9., 14.));
+                painter.with_clip_rect(r).text(
+                    r.center() + Vec2::Y * 9.,
+                    Align2::CENTER_CENTER,
+                    text,
+                    font,
+                    color,
+                );
+                if response.clicked() {
+                    self.adjust.camera_axis = i;
+                    if selected {
+                        self.type_value();
+                    }
+                }
+            }
+        });
+        let i = self.adjust.camera_axis;
+        ui.horizontal(|ui| {
+            let step = if i == 3 { 1. } else { 0.5 };
+            let button = |ui: &mut egui::Ui, name: &str, w: f32| {
+                ui.add_sized([w, 42.], egui::Button::new(name)).clicked()
+            };
+            if button(ui, "−", 40.) {
+                let v = *self.camera_component(i);
+                self.set_camera(i, v - step);
+            }
+            let (r, drag) = ui.allocate_exact_size(
+                Vec2::new((ui.available_width() - 103.).max(40.), 42.),
+                Sense::drag(),
+            );
+            ui.painter().rect_filled(
+                r,
+                7.,
+                if drag.dragged() {
+                    p.accent_soft
+                } else {
+                    p.input_bg
+                },
+            );
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                format!("Swipe {}", CAMERA[i]),
+                theme::font_semibold(13.),
+                p.text,
+            );
+            let id = drag.id.with(("camera", i));
+            if drag.drag_started() {
+                if let Some(start) = ui.input(|i| i.pointer.press_origin()) {
+                    let v = *self.camera_component(i);
+                    ui.data_mut(|d| d.insert_temp(id, (start, v)));
+                }
+            }
+            if drag.dragged() || drag.drag_stopped() {
+                if let (Some(pos), Some((start, value))) = (
+                    drag.interact_pointer_pos(),
+                    ui.data(|d| d.get_temp::<(Pos2, f32)>(id)),
+                ) {
+                    self.set_camera(i, value + (pos.x - start.x) * step * 0.5);
+                }
+            }
+            if drag.drag_stopped() {
+                ui.data_mut(|d| d.remove::<(Pos2, f32)>(id));
+            }
+            if button(ui, "+", 40.) {
+                let v = *self.camera_component(i);
+                self.set_camera(i, v + step);
+            }
+            if button(ui, "Type", 50.) {
+                self.type_value();
+            }
+        });
     }
 }

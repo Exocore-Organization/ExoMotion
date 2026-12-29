@@ -512,6 +512,9 @@ public final class EditorActivity extends NativeActivity {
             int count = items == null ? 1 : items.getItemCount();
             if (count > (multiple ? 16 : 1)) return "Too many files selected";
             long remaining = (kind.equals("zip") ? 64 : kind.equals("font") ? 12 : 20) * 1048576L;
+            // Stage models on disk. The native importer streams binary Roblox
+            // data and enforces geometry and decoder budgets independently.
+            if (kind.equals("model")) remaining = Math.max(0L, new File(folder).getUsableSpace() - (128L << 20));
             byte[] buffer = new byte[65536];
             for (int i = 0; i < count; i++) {
                 Uri uri = items == null ? choice.result.getData() : items.getItemAt(i).getUri();
@@ -531,7 +534,7 @@ public final class EditorActivity extends NativeActivity {
                     if (in == null) return "Cannot read document";
                     for (int n; (n = in.read(buffer)) != -1;) {
                         remaining -= n;
-                        if (remaining < 0) return "Selection exceeds the import limit";
+                        if (remaining < 0) return kind.equals("model") ? "Insufficient temporary storage for model" : "Selection exceeds the import limit";
                         out.write(buffer, 0, n);
                     }
                 }

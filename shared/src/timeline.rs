@@ -269,6 +269,7 @@ pub fn set_keyframe(
         Err(index) => keys.insert(
             index,
             Keyframe {
+                curve: None,
                 frame,
                 value,
                 interpolation: Default::default(),

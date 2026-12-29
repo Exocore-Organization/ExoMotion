@@ -57,6 +57,16 @@ keys by three frames per letter. Select the letters together and choose
 **+ New Null parent** in the linked circles menu. Animate the Null for the
 whole word's movement. Tap **Null ▶** to check the result without guides.
 
+## Add photos, GIFs and video to a 3D scene
+
+Choose **Media in 3D** to start with a picture. Inside a scene, move to the desired frame and choose **+ Add → Media**. Pick one PNG, JPEG, WebP, BMP, animated GIF or MP4. Each picture gets its own track. Select it to move, rotate, scale, keyframe, parent or group it like another object. A picture is a flat rectangle in 3D space. Turn it toward the camera if you only see its edge.
+
+The picture appears at the frame where you opened the picker. GIFs loop. MP4 playback holds its last frame if the scene runs longer. New scenes can grow to fit a movie. An existing trimmed scene keeps its boundaries. Extend its layer in the main editor if needed.
+
+The 3D picker accepts visual media only. An MP4 plays silently in the scene. Add sound on the main timeline. The project ZIP includes the original file, including any embedded soundtrack. Use up to eight media objects per scene, 20 MiB per file and about 24 MiB total per scene. Up to eight media objects can be visible across scenes at once.
+
+Tap the time display or bookmark to add or remove a beat. The short red ticks stay in the ruler. Previous and next jump to the nearest beat in that direction, then the start or end of the scene. **Done** shares the beats with the main timeline. **Cancel** discards changes to the scene and beats.
+
 ## Animate a character in 3D Studio
 
 On a phone, tap the object name to search the scene. In portrait the controls sit below the viewport. On short landscape screens the controls and tracks share the right side. Pick a part and tap **Focus** to frame it. The timeline scrolls to its track. Pinch to zoom, pan with two fingers, or tap the percentage to restore the original framing. These controls leave the render camera unchanged. Tap the icon beside **Camera** to hide or restore the tools.
@@ -67,15 +77,36 @@ In **Move**, **Rotate** or **Scale**, tap X, Y or Z. Drag the number or the **Sw
 
 Tap **Type** or tap the highlighted value again for exact input. Use the number pad or a physical keyboard. Tap **±** to change the sign. **Apply** or Enter commits a valid number. **Cancel**, Escape or Android Back leaves the old value in place. The editor updates the current keyframe if the part has animation.
 
-Open **More** (the three dots on phones) for **Parent**, **Rotation pivot**, reset and deletion. On phones this menu also holds **Hide object** and **Show object**. The **Perspective** menu contains grid, X-ray, view presets and **Use view**.
+Open **More** (the three dots on phones) for **Parent**, **Rotation pivot** and reset. On phones this menu also holds **Hide object** and **Show object**. The **Perspective** menu contains grid, X-ray, view presets and **Use view**.
 
 1. Open **+ → 3D → 3D Character**. In an existing scene, use **+ Add → Character**. The practice figure has a body, head, visor, two arms and two legs.
 2. Tap **Arm L** in the viewport, object list or timeline. Choose **Rotate**. At frame 0, tap the diamond. This records the starting position, angles and scale.
-3. Drag the ruler to frame 12. Type **90** into **Z**. Once a track has a key, editing its transform writes a key at the current frame. At frame 24 set **Z** back to **0**. Tap **Play** or press **Space**. Playback stops at the last frame. Use the arrows to step by one frame.
+3. Drag the ruler to frame 12. Type **90** into **Z**. Once a track has a key, editing its transform writes a key at the current frame. At frame 24 set **Z** back to **0**. Tap **Play** or press **Space**. Playback stops at the last frame. With no beats in the scene the arrows step one frame. When beats are present, use the arrows to jump between beats. Drag the time display for single-frame adjustments.
 4. Tap the first diamond on the arm track and open the curve icon. Choose the bottom S-shaped Bézier preset or drag the two white handles. The graph edits the interval starting at the selected key. **⋯ → Hold** jumps to the next pose. Tap the back arrow to return to the tracks.
 5. Select **Body** and add two position keys. Both arms now follow the body while keeping their own motion. On an imported model, choose a separate part and use **Parent** to link it. Set the pivot at the joint before animating. Use **More → Rotation pivot** on phones or **Rotate → Pivot** on desktop. One welded mesh has one track. Bone weights and skeletal animation are outside this editor.
-6. Select **Camera** to check the single render view. Key **Tilt X**, **Turn Y**, **Roll Z** and **Lens** the same way. Try a lens change from 0% to −50%. The camera uses the layer rotation track in **Move & Transform → Rotation → 3D Rotation**. **Work view** returns to inspection. Its zoom and pan do not change the render.
+6. Select the **Camera** track. At frame 0 tap the diamond, move to frame 24, then tap **Right** four times. In **Camera View** the subject moves left as the camera travels right. Switch to **Main View** to see the camera move. Press Play to review the shot.
 7. Tap **Done** to commit the scene and marker edits as one undo step. **Cancel** discards this draft. In the main timeline, select the model and open **Edit 3D scene** to continue.
+
+### Move the camera and switch views
+
+Select **Camera** in the 3D viewport or timeline. Use the two buttons beside Undo and Redo to switch between views of one camera.
+
+- **Camera View** shows the 3D layer through the render camera. Choose **Move** and drag in the direction the camera should travel. Moving up shifts the subject down. Choose **Aim** to drag the angle instead.
+- **Main View** shows the scene from outside. The teal camera and guide lines show its position and field of view. The small gold frame shows the live shot. Drag anywhere in the overview to look around without editing the camera or creating keys.
+- In either view, use **Move** and the four direction buttons for small steps. Swipe the pad to move diagonally. **Aim** offers **Tilt X**, **Turn Y**, **Roll Z** and **Lens**. Select one and use the swipe strip, **−**, **+** or **Type** for an exact value. Negative lens values widen the shot.
+- **Reset camera** centers the camera and resets the angles and lens at the playhead. Tap **Objects** to return to editing parts. The overview, guides and controls stay out of the export.
+
+### Frame a shot and fly the camera
+
+Select the **Camera** track. Tap the aspect ratio beside **Fly** to choose **16:9**, **9:16**, **4:5**, **1:1** or **4:3**. Use **Current project** to match the composition. For a custom frame, set even pixel dimensions from 64 to 4096 and tap **Apply**. The preview uses a centered crop. **Done** applies a changed size to the whole project and fits the 3D layer to it. **Cancel** discards the draft. **3D · Auto** and the other preview quality options remain independent of the output size.
+
+Open **Fly** from Camera View or Main View to scout a shot. The preview pauses on the current frame.
+
+- On desktop, hold **W A S D** to move. **Space** rises and **Shift** descends. Drag to look around or right-click to capture mouse movement. Press **Esc** once to release the pointer.
+- On a phone, hold **Up** to rise or **Down** to descend. These buttons keep the viewing angle fixed even when your finger slides outside the button. Swipe the open view with a second finger to look around while flying.
+- In **Fly → Controls**, adjust **Swipe sensitivity** on a phone or **Mouse sensitivity** on desktop from 5% to 400%. Choose **Fine** (25%) for precise framing, **Smooth** (60%, the default) or **Fast** (150%) for quick turns. At 100% a 100-point swipe rotates the camera 22°. **Fly speed** controls travel separately. Button size, handedness, vertical look inversion and sensitivity are saved on this device.
+- **Top** in Fly aims straight down from the current position. **Top** in Main View only changes the overview. **Cancel** leaves the original camera intact.
+- Tap **Set camera** to use the new pose. To animate a flight, set the first view, tap the camera diamond, move the playhead, fly to another position and tap **Set camera** again. Use **Undo** to revert a shot. Finish with **Done**.
 
 ### Read and navigate the 3D timeline
 
@@ -93,7 +124,7 @@ For a staggered title, add **3D Text**, finish spelling and setting depth, then 
 
 Open a project and choose **+ Add → 3D**. On a phone, the plus button is at the bottom of the timeline. On desktop, the 3D tab is in the right rail.
 
-1. Choose **Import model** and select one file. The picker also accepts the companion files listed below. Choose **3D Scene** for a starter cube or **3D Text** for raised letters.
+1. Choose **Import model** and select one file. The picker also accepts the companion files listed below. Choose **3D Scene** for an empty workspace or **3D Text** for raised letters. In a blank scene, use **+ Add** to insert the first object. Choose **Cube** there if you want a starter mesh. **Done** becomes available once the scene contains an object.
 2. Drag the background to orbit. Pinch or use **− / +** to zoom. Pan with two fingers or the middle mouse button. Tap **Perspective** to inspect the front, back, sides, top or bottom. **Grid** and **X-ray** are workspace guides.
 3. Tap a visible part or pick it in **Objects**. On a wide screen, **Scene collection** lists the parts and their visibility. Choose **Move**, **Rotate** or **Scale** and drag a colored axis handle. Tap a number for a precise value. **Color** changes just that part. **Light** controls the whole scene. Use **Show** in the object list to recover a hidden part.
 4. Use **+ Add** to bring in another model, cube or title. For a title, choose **Text**, enter up to 32 characters and adjust **Depth**. Each new object starts at the scene origin. Move it to separate overlapping objects. Before linking or animating parts, tap **Fit scene** to resize and reposition the visible parts together inside the square frame.
@@ -119,18 +150,24 @@ Open a project and choose **+ Add → 3D**. On a phone, the plus button is at th
 
 Desktop uses Blender 4.3+ on PATH when available. Android and desktops without Blender use the native static mesh reader. It reads a subset of little-endian Blender layouts including 32-bit and 64-bit files, gzip and Zstandard compression. Save a copy with modifiers applied, parents cleared while preserving transforms, XYZ rotation and triangulated faces. For unsupported layouts, export a GLB from Blender.
 
-Source files can be up to 16 MiB. The native Blender reader allows 32 MiB unpacked. A scene holds up to 256 objects and 20,000 triangles. ExoMotion stores normalized geometry and base colors in the project. Depth testing works within a scene. Separate model layers follow timeline order. Imported textures, material node graphs, rigs, source cameras and animation clips are outside this workflow.
+OBJ, FBX, BLEND and glTF imports have a 16 MiB source budget and a 20,000 triangle limit per model. The native Blender reader allows 32 MiB unpacked. Roblox places use a separate streaming importer. ExoMotion stores normalized geometry and base colors in the project. Depth testing works within a scene. Separate model layers follow timeline order. Imported textures, material node graphs, rigs, source cameras and animation clips are outside this workflow.
 
 ### Import a Roblox scene
 
 1. Save a [local place file](https://create.roblox.com/docs/projects/place-files) in Roblox Studio or save a selection as a model. To try it without Studio, use [Lookout.rbxl](../app/tests/fixtures/roblox/Lookout.rbxl).
-2. In ExoMotion, choose **+ Add → 3D → Import model**. Select one place or model. The picker accepts a file named `.rblx` as an alias when it contains valid Roblox binary or XML data.
+2. In ExoMotion, choose **+ Add → 3D → Import model**. Select a place, model or a ZIP containing exactly one Roblox place or model. Use **Import model** for the original ZIP. Use **Project ZIP** on Home for projects exported by ExoMotion. The picker accepts a file named `.rblx` as an alias when it contains valid Roblox binary or XML data.
 3. For a MeshPart called `Roof`, select your own `Roof.obj` or self-contained `Roof.glb` in the same selection. Match the name exactly. ExoMotion fits the mesh to the part size and applies the part color and world transform. Duplicate names share the same geometry. Reimport from the original file with companions if the scene reports missing meshes.
 4. Inspect the parts in **Objects**, adjust their transforms or colors, then choose **Done**. Use **Edit 3D scene** to revise them later. Keyframe **Move & Transform → Rotation** to animate the assembled model.
 
-The importer reads static blocks, balls, cylinders, wedges, corner wedges and corresponding basic mesh modifiers. Seats and trusses use block geometry. Fully transparent parts are omitted. Translucent parts are opaque. World transforms are already applied to nested parts. Above 256 visible parts, ExoMotion batches parts by nearest Model, so a batch is selected and edited together.
+The importer reads static blocks, balls, cylinders, wedges, corner wedges and corresponding basic mesh modifiers. Seats and trusses use block geometry. A classic [Head mesh](https://create.roblox.com/docs/reference/engine/enums/MeshType) uses a beveled cylinder. Fully transparent parts are omitted. Translucent parts are opaque. World transforms are already applied to nested parts. Above 256 visible parts, ExoMotion batches parts by nearest Model. If there are more than 256 such groups, multiple models share a world track. Selecting, moving or deleting a track affects the whole batch. Undo restores the batch. For dense worlds ExoMotion reduces the number of sides on curved surfaces. The import message reports the resulting detail and skipped meshes.
 
-Keep the scene and companions within 16 MiB combined. The importer limits binary data to 32 MiB unpacked, XML to 200,000 nodes, and the scene to 16,384 instances, 256 editable objects and 20,000 triangles. For large maps, save a smaller selection. Scripts never run and no Roblox asset URLs are fetched. Terrain, textures, rig joints, character clips and Roblox camera tracks are excluded. For unions or external mesh assets, provide matching local geometry.
+Binary RBXL and RBXM imports read one chunk at a time with no fixed total source file size. Android needs temporary storage for the selection and leaves 128 MiB free. The importer checks available RAM, up to 262,144 instances, 2,048 classes, 64 MiB per decoded chunk and 1 GiB of decoded property data. XML has a separate 64 MiB and 200,000 node budget. OBJ and GLB companions share a 16 MiB and 20,000 triangle budget.
+
+Scenes hold up to 256 tracks and one million triangles after simplification. Large scenes store their triangles in a compressed format. Open these projects with a build that supports large worlds. If a scene still exceeds memory or geometry limits, split it into regions in Studio. To create a video, choose **Done** and use **Export → MP4** in the main editor.
+
+The **Terrain** track approximates the top surface of binary [SmoothGrid v1](https://github.com/TamedTornado/RobloxToolchain/blob/master/docs/terrain-format.md) data. It samples every fourth voxel across X and Z and uses a simplified color palette. This preserves hills and ground under buildings. Caves, overhangs, thin features, exact material colors and water effects may be lost. Grid processing has a budget of 100,000 surface samples and 268,435,456 decoded cells.
+
+Scripts never run and no Roblox asset URLs are fetched. Textures, rig joints, character clips and Roblox camera tracks are excluded. For unions or external mesh assets, provide matching local geometry.
 
 ## Resize and place marks
 
@@ -231,7 +268,7 @@ can reach the end of a clip sooner.
 
 ## Edit several keyframes
 
-Open **Move & Transform** and tap **More** on the left of the transform pad.
+Open **Move & Transform** and choose **More → Edit Keyframes** on the left of the transform pad.
 Use the **All ▾** menu beside the selection count to choose a channel. Tap frame numbers or timeline diamonds to select keys.
 Drag across the active clip or **Drag to shift** to move the selection. Use
 **−1f** and **+1f** for single frames. To copy the selection, scrub the ruler
@@ -345,3 +382,40 @@ Rapid writes may appear together. Finishing a drag or text edit allows pending
 updates to appear.
 
 If another editor saves first, **Open my edits as a copy** keeps the local work in a separate project. **Discard and reload** drops that draft and loads the shared version. A full shared snapshot clears the previous local undo history. Projects in Trash stay recoverable until permanently deleted.
+
+## Auto-key and timeline gestures
+
+Tap the diamond once to start animating the selected property. Move to a different frame, then drag the transform pad or change the value. ExoMotion adds a key on that animated track. Another adjustment on the same frame updates that key. Tap its diamond to remove it. With the last key removed, adjustments are static again.
+
+The bright diamonds belong to the active property. Faint diamonds show timing on other properties of the same layer. In Effects, select the parameter by tapping its name. Open the curve editor between two keys to change the outgoing easing. Switches and lists hold their value until the next key. With fewer than two keys the editor explains what is missing. Outside a keyed interval, use the arrows on the empty grid to return to a key.
+
+Pinch the timeline to change the time scale. On desktop, use Ctrl and the scroll wheel over the tracks. In 3D Studio, drag horizontally over empty track space to scrub or vertically to browse parts. Dragging a key moves it. Pinching over the 3D viewport controls the view separately.
+
+## Build and animate a model
+
+1. Open **3D Scene → + Add → Shapes & Draw**. Pick a shape, or tap the corners of an outline. You can also draw in one continuous stroke. The last point joins the first. Use **Undo point** to correct the outline, set **Depth**, then choose **Extrude**.
+2. Hold a part name in the 3D timeline for about half a second, or choose **Tools → Select parts**. Tap more rows to check them. Choose **Group** to add a track that moves, rotates and scales the selected parts together. The camera stays separate. The trash button removes only the checked tracks and requires at least one mesh to remain.
+3. Enable **Yellow joints** in Tools. In the work view, drag a yellow dot horizontally to rotate that part around its local Z axis. Use the Rotate controls for X and Y. Add a diamond before moving to another frame to animate the pose.
+4. For lettering choose **+ Add → 3D Text**. Select the text object and open **Tools → 3D Fonts**. Pick a built-in face or import a TTF or OTF with outlines for the characters you need. Apply the face before splitting the word into separate meshes.
+5. Use **Undo** and **Redo** directly below the 3D toolbar. **Cancel** discards draft edits. **Done** commits the scene. Choose **Tools → Effects**, **Blending & Opacity** or **Color & Fill** to preview changes to the whole 3D layer. Drag the time slider to check other frames. **Back to 3D** keeps the edits in your draft. The work view shows the underlying meshes for posing. Solid fill tints the rendered model. Use the part color controls to change individual materials.
+6. Under **+ Add → My Models → Save**, select **Entire scene**, **Selected group** or **Part + children** as appropriate, enter a name and choose **Save to My Models** for a local copy or **Save file** for a portable file with the .exomodel extension. Use a fresh filename for each version. Use **Saved** for local copies, **Built-in** for starter models or **Import model** for a file. The library stores geometry and object tracks. Save the project to retain the composition camera, markers, layer effects and audio.
+
+### Delete objects in 3D Studio
+
+Tap an object or its track, then tap **Delete** on the right of the **Undo** and **Redo** row. Narrow screens may show a trash icon. To remove several objects together, hold one track, tap the other tracks and tap the trash icon. **Undo** brings the entire selection back.
+
+Deleting a group removes its contents. To keep the objects, choose **Tools → Group settings → Ungroup** instead. The scene camera stays in place.
+
+After deleting the last object, use **+ Add** to replace it, **Undo** to bring it back or **Cancel** to discard the draft. If you opened an existing layer, **Delete scene layer** removes that layer from the main timeline. The main editor’s **Undo** restores it.
+
+### Reuse a character or one assembly
+
+To animate both arms, hold **Arm L**, tap **Arm R**, then tap **Group**. Keyframe the new group track. Both arms still follow the body and retain their own animation. Select parts that share a parent, or include their parents in your selection. Selecting a parent includes its descendants in the motion. On desktop you can also start selection with a right-click, Ctrl-click or Shift-click.
+
+The checked tracks collapse to a single group. Select that row or tap one of its meshes in the viewport, then tap **Edit Group** beside the history controls. The 3D view, picker and tracks now show only the contents of this group. Use **Back** to go up one level. Open the camera from the top level to check the complete shot. Effects under **Scene Layer** apply to the whole layer even if you preview them inside a group.
+
+Use **Tools → Group settings** to rename the group, change its pivot or save a copy. **Ungroup** removes the group track and its animation, returning direct children to the outer parent. Use **Undo** to restore it.
+
+Use **Tools → Link parts** for joints. Check a part to link it, or turn on **Members only** to inspect direct children. Link parts before posing because each child inherits its parent’s transform. For example, a visor follows its head even when only the head is in the group. Include the visor in your selection to edit both inside the group. Older scenes with no saved membership list use their existing joint hierarchy.
+
+Choose **Save group** for a copy of the selected group or **Save assembly** for a part with its linked children. Both keep local animation and drop the outside parent. Switch to **Entire scene** to save everything. The .exomodel file limit is 64 MiB. Open a scene with a baked camera through **Import model** from the editor, since adding a second shot to the same scene would discard its camera.

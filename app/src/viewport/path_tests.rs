@@ -80,6 +80,7 @@ fn change(s: &mut EditorState, args: Value) {
 
 fn animate(s: &mut EditorState, id: &str) {
     let keys = [0u64, 24].map(|frame| Keyframe {
+        curve: None,
         frame,
         value: json!(frame / 24),
         interpolation: Interpolation::Linear,

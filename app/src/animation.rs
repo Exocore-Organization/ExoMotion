@@ -205,6 +205,42 @@ impl Layer {
         for key in &self.transform_keyframes {
             overridden[key.channel as usize] = true;
         }
+        // Only write properties that actually moved. Sampling an unarmed
+        // property returns the live value and must not start a new track.
+        let sampled = self.pose_at(time);
+        let changes = [
+            (Channel::X, sampled.position[0] != self.position[0]),
+            (Channel::Y, sampled.position[1] != self.position[1]),
+            (Channel::Z, sampled.z != self.z),
+            (
+                Channel::Rotation,
+                sampled.rotation != self.rotation || sampled.orbit != self.orbit,
+            ),
+            (
+                Channel::Scale,
+                sampled.scale != self.scale || sampled.aspect_lock != self.aspect_lock,
+            ),
+            (
+                Channel::Skew,
+                sampled.skew_x != self.skew_x || sampled.skew_y != self.skew_y,
+            ),
+        ];
+        for (axis, changed) in changes {
+            let track = if overridden[axis as usize] {
+                axis
+            } else {
+                Channel::All
+            };
+            if changed
+                && overridden[track as usize]
+                && !self
+                    .transform_keyframes
+                    .iter()
+                    .any(|k| k.channel == track && (k.time_sec - time).abs() < tolerance)
+            {
+                crate::inspector::insert_transform_key(self, time, track);
+            }
+        }
         for key in &mut self.transform_keyframes {
             if (key.time_sec - time).abs() >= tolerance {
                 continue;
@@ -345,18 +381,20 @@ pub fn graph(ui: &mut egui::Ui, s: &mut EditorState) {
         .partition_point(|k| k.1 <= time)
         .saturating_sub(1)
         .min(keys.len().saturating_sub(2));
-    let (initial, progress) = if keys.len() >= 2 {
-        let (_, a, c) = keys[pos];
-        (
-            Some(c.unwrap_or(Curve::Preset(default))),
-            (time - a) / (keys[pos + 1].1 - a),
-        )
-    } else {
-        (None, 0.)
-    };
+    let (initial, progress) =
+        if keys.len() >= 2 && time >= keys[0].1 && time <= keys.last().unwrap().1 {
+            let (_, a, c) = keys[pos];
+            (
+                Some(c.unwrap_or(Curve::Preset(default))),
+                (time - a) / (keys[pos + 1].1 - a),
+            )
+        } else {
+            (None, 0.)
+        };
     let out = panel(
         ui,
         initial,
+        keys.len(),
         progress,
         s.curve_clipboard,
         (tab == Transform).then_some(channel),
@@ -373,7 +411,11 @@ pub fn graph(ui: &mut egui::Ui, s: &mut EditorState) {
         s.curve_clipboard = Some(c);
     }
     if out.jump != 0 {
-        let next = if out.jump > 0 {
+        let next = if time < keys[0].1 {
+            0
+        } else if time > keys.last().unwrap().1 {
+            keys.len() - 1
+        } else if out.jump > 0 {
             pos + 1
         } else if time <= keys[pos].1 {
             pos.saturating_sub(1)
@@ -410,6 +452,33 @@ mod tests {
     use crate::{inspector, state::LayerKind};
     use exomotion_shared::project::{FrameRate, Project};
 
+    #[test]
+    fn pad_only_autokeys_the_armed_axis() {
+        let p = Project::new(
+            "pad",
+            "Pad",
+            720,
+            720,
+            FrameRate {
+                numerator: 30,
+                denominator: 1,
+            },
+        );
+        let mut s = EditorState::new(p, None);
+        s.add_layer(LayerKind::Null, "Null", "Null", Color32::WHITE);
+        let l = s.selected_mut().unwrap();
+        inspector::toggle_transform_keyframe(l, 0., Channel::X, 30.);
+        for x in [0.6, 0.7, 0.8] {
+            l.position = [x, 0.1];
+            l.update_pose_keys(1., 0.5 / 30.);
+        }
+        assert_eq!(l.transform_keyframes.len(), 2);
+        assert!(l
+            .transform_keyframes
+            .iter()
+            .all(|k| k.channel == Channel::X));
+        assert_eq!(l.pose_at(1.).position[0], 0.8);
+    }
     #[test]
     fn independent_null_tracks_hold_and_reopen_with_per_segment_curves() {
         let mut p = Project::new(

@@ -82,6 +82,9 @@ pub struct MediaRef {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Keyframe {
+    /// Optional outgoing editor curve. Older readers use interpolation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<Value>,
     pub frame: u64,
     pub value: Value,
     #[serde(default)]

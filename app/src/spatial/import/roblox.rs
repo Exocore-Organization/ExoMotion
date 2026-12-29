@@ -1,7 +1,8 @@
 //! Static Roblox geometry. CFrame is already in world space, including within
 //! nested Models. Never execute scripts, dereference Content URLs or use asset
 //! names as paths. Only meshes explicitly picked alongside the scene are read.
-use super::{extension, read, Model, Point, MAX_BYTES, MAX_TRIANGLES};
+use super::{extension, read, Model, Point, MAX_BYTES};
+use crate::spatial::MAX_TRIANGLES;
 use crate::spatial::{studio::MAX_PARTS, Part};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -168,8 +169,8 @@ pub(super) fn load(path: &Path, files: &[PathBuf]) -> Result<Model> {
         remaining -= data.len();
         let mut mesh = Model::default();
         match extension(file).as_str() {
-            "obj" => mesh.ufbx(&data, true, &[])?,
-            "glb" => mesh.gltf(&data, None, &[])?,
+            "obj" => mesh.ufbx_bounded(&data, true, &[], spare)?,
+            "glb" => mesh.gltf_bounded(&data, None, &[], spare, MAX_BYTES)?,
             _ => return Err("For MeshParts select only matching OBJ or GLB files".into()),
         }
         spare = spare.checked_sub(mesh.faces.len()).ok_or(LIMIT)?;

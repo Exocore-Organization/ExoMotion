@@ -18,7 +18,7 @@ Use `model/gltf-binary` for GLB, `model/gltf+json` for glTF, `model/obj` for OBJ
 
 - GLB usually needs one file. A glTF document can reference local BIN files by filename. Supply each one. Re-export nested paths or remote URLs as a self-contained GLB.
 - For OBJ, select the MTL alongside it. For a Roblox place or model, include matching local GLB or OBJ meshes. A ZIP must be a compatible Roblox archive.
-- Call `model_preflight` with `upload_ids` to decode without inserting. Read `stats.import_note`. Standard models allow 16 MiB source files and 20,000 triangles. The 64 MiB staging allowance does not change that limit. glTF imports geometry and base or legacy diffuse RGB. Textures, gloss, transparency, skinning and animation clips do not transfer.
+- Call `model_preflight` with `upload_ids` to decode without inserting. Read `stats.import_note`. Standalone GLB/glTF can use the large-scene store, up to 64 MiB of source/decoded buffers and the one-million-triangle scene capacity, subject to available RAM. Standalone OBJ/FBX/static BLEND also use the large-scene geometry store, with bounded decoders. Roblox companions retain their smaller documented limits. Read import_capabilities_get for separate bounds. glTF imports geometry and base or legacy diffuse RGB. Textures, gloss, transparency, skinning and animation clips do not transfer.
 - Call `model_import` with the same IDs and project_id. Include layer_id only to append to an existing scene. Verify triangle and part counts. Release each upload with `model_upload_status` and `cancel:true`. Idle uploads expire after 15 minutes on subsequent access.
 
 ## Animate a part and the actual scene camera

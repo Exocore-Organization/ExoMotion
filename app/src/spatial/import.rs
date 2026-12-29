@@ -2,15 +2,39 @@
 //! supplied by a model. Android companions must be in the picker selection.
 mod blend;
 mod roblox;
-use super::{Model, Point, MAX_TRIANGLES};
+#[cfg(test)]
+use super::MAX_TRIANGLES;
+use super::{Model, Point};
 use std::path::{Path, PathBuf};
 pub(crate) const MODEL_BYTES: usize = 64 << 20;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+// Standalone glTF uses the large-scene mesh store, not the old small
+// model/Roblox companion limit. Never exceed the shared archive decoder cap.
+pub(crate) const GLTF_BYTES: usize = MODEL_BYTES;
+pub(crate) const GLTF_TRIANGLES: usize = super::MAX_SCENE_FACES;
+pub(crate) const STANDARD_BYTES: usize = MODEL_BYTES;
+pub(crate) const STANDARD_TRIANGLES: usize = super::MAX_SCENE_FACES;
+const GLTF_VISUAL_ONLY: &[&str] = &[
+    "KHR_materials_specular",
+    "KHR_materials_volume",
+    "KHR_materials_variants",
+    "KHR_materials_clearcoat",
+    "KHR_materials_sheen",
+    "KHR_materials_iridescence",
+    "KHR_materials_anisotropy",
+    "KHR_materials_dispersion",
+    "KHR_materials_diffuse_transmission",
+];
+// Estimate simultaneous decoded mesh construction, optional scratch indices,
+// packed geometry and caches conservatively before reserving the large arrays.
+fn gltf_memory(bytes: usize, triangles: usize, vertices: usize, indices: usize) -> usize {
+    bytes
+        .saturating_add(triangles.saturating_mul(144))
+        .saturating_add(vertices.saturating_mul(32))
+        .saturating_add(indices.saturating_mul(4))
+}
 fn limit(stage: &str, actual: usize, maximum: usize) -> String {
     format!("{stage} limit exceeded: {actual} (limit {maximum}). Reduce or split the model before retrying.")
-}
-fn triangles(n: usize) -> String {
-    limit("Triangle", n, MAX_TRIANGLES)
 }
 
 fn memory_guard(bytes: usize, available: Option<u64>) -> Result<(), String> {
@@ -117,7 +141,7 @@ pub(crate) fn load_with(files: &[PathBuf], sandboxed: bool) -> Result<(String, M
     let bytes = if roblox {
         Vec::new()
     } else {
-        read(path, MAX_BYTES)?
+        read(path, STANDARD_BYTES)?
     };
     let mut model = Model::default();
     match ext.as_str() {
@@ -211,9 +235,25 @@ impl Model {
         Ok((center, radius / 0.44))
     }
     pub(super) fn ufbx(&mut self, bytes: &[u8], obj: bool, mtl: &[u8]) -> Result<(), String> {
+        self.ufbx_bounded(bytes, obj, mtl, STANDARD_TRIANGLES)
+    }
+    fn ufbx_bounded(
+        &mut self,
+        bytes: &[u8],
+        obj: bool,
+        mtl: &[u8],
+        triangle_limit: usize,
+    ) -> Result<(), String> {
         use ufbx::CoordinateAxis::*;
-        let limit = || ufbx::AllocatorOpts {
-            memory_limit: 48 << 20,
+        let available = exomotion_health::Memory::sample().available;
+        memory_guard(bytes.len().saturating_add(mtl.len()), available)?;
+        // ufbx uses separate temporary and result allocators. Leave room for
+        // both, the packed mesh, preview, and the rest of the application.
+        let allocator_budget = available
+            .map(|free| (free.saturating_sub(32 << 20) / 6).min(256 << 20) as usize)
+            .unwrap_or(48 << 20);
+        let allocator = || ufbx::AllocatorOpts {
+            memory_limit: allocator_budget,
             ..Default::default()
         };
         let opts = ufbx::LoadOpts {
@@ -228,8 +268,8 @@ impl Model {
                 front: PositiveZ,
             },
             obj_mtl_data: mtl.into(),
-            temp_allocator: limit(),
-            result_allocator: limit(),
+            temp_allocator: allocator(),
+            result_allocator: allocator(),
             ignore_animation: true,
             ignore_embedded: true,
             load_external_files: false,
@@ -242,17 +282,32 @@ impl Model {
             let Some(mesh) = &node.mesh else {
                 continue;
             };
-            if mesh.num_triangles > MAX_TRIANGLES - self.faces.len() {
-                return Err(triangles(
-                    self.faces.len().saturating_add(mesh.num_triangles),
+            let total = self
+                .faces
+                .len()
+                .checked_add(mesh.num_triangles)
+                .ok_or("Triangle count overflow")?;
+            if total > triangle_limit {
+                return Err(limit("Triangle", total, triangle_limit));
+            }
+            let part_start = self.faces.len();
+            if mesh.num_triangles == 0 {
+                continue;
+            }
+            if self.parts.len() >= super::studio::MAX_PARTS {
+                return Err(crate::spatial::import::limit(
+                    "Object count",
+                    self.parts.len() + 1,
+                    super::studio::MAX_PARTS,
                 ));
             }
-            if mesh.num_triangles > 0 {
-                self.parts.push(super::Part::new(
-                    self.faces.len(),
-                    node.element.name.as_ref(),
-                ));
-            }
+            memory_guard(
+                gltf_memory(bytes.len(), total, 0, 0),
+                exomotion_health::Memory::sample().available,
+            )?;
+            self.faces
+                .try_reserve(mesh.num_triangles)
+                .map_err(|_| "Insufficient memory for OBJ / FBX triangles")?;
             for (i, &face) in mesh.faces.iter().enumerate() {
                 if face.num_indices > 2048 {
                     return Err("Triangulate large faces before import".into());
@@ -276,8 +331,15 @@ impl Model {
                         );
                         [p.x as f32, -p.y as f32, p.z as f32]
                     });
+                    if self.faces.len() >= triangle_limit {
+                        return Err(limit("Triangle", self.faces.len() + 1, triangle_limit));
+                    }
                     self.faces.push((tri, rgb));
                 }
+            }
+            if self.faces.len() > part_start {
+                self.parts
+                    .push(super::Part::new(part_start, node.element.name.as_ref()));
             }
         }
         Ok(())
@@ -287,6 +349,16 @@ impl Model {
         bytes: &[u8],
         source: Option<&Path>,
         files: &[PathBuf],
+    ) -> Result<(), String> {
+        self.gltf_bounded(bytes, source, files, GLTF_TRIANGLES, GLTF_BYTES)
+    }
+    fn gltf_bounded(
+        &mut self,
+        bytes: &[u8],
+        source: Option<&Path>,
+        files: &[PathBuf],
+        triangle_limit: usize,
+        byte_limit: usize,
     ) -> Result<(), String> {
         use base64::{engine::general_purpose::STANDARD, Engine};
         use std::borrow::Cow;
@@ -302,8 +374,34 @@ impl Model {
         } else {
             (Cow::Borrowed(bytes), None)
         };
-        let root = gltf::json::deserialize::from_slice(&json)
+        if json.len() >= 1 << 20 {
+            memory_guard(
+                bytes.len().saturating_add(json.len().saturating_mul(4)),
+                exomotion_health::Memory::sample().available,
+            )?;
+        }
+        let mut root: gltf::json::Root = gltf::json::deserialize::from_slice(&json)
             .map_err(|e| format!("Invalid glTF JSON: {e}"))?;
+        // Quantization changes geometry and is decoded below. Material-only
+        // extensions are intentionally projected to base RGB by this renderer.
+        // Do not disable validation or allowlist arbitrary geometry extensions.
+        let quantized = root
+            .extensions_used
+            .iter()
+            .any(|e| e == "KHR_mesh_quantization")
+            || root
+                .extensions_required
+                .iter()
+                .any(|e| e == "KHR_mesh_quantization");
+        let omitted = root
+            .extensions_used
+            .iter()
+            .chain(&root.extensions_required)
+            .filter(|e| GLTF_VISUAL_ONLY.contains(&e.as_str()))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
+        root.extensions_required
+            .retain(|e| e != "KHR_mesh_quantization" && !GLTF_VISUAL_ONLY.contains(&e.as_str()));
         let file = gltf::Document::from_json(root).map_err(|e| {
             let detail = e.to_string();
             if detail.contains("Unsupported extension") {
@@ -335,9 +433,15 @@ impl Model {
         } else {
             "base RGB"
         };
-        self.import_note=format!("Imported geometry and {channels} only. Textures, PBR shading, opacity, authored normals, rigs and animation are omitted.");
+        self.import_note=format!("Imported geometry and {channels} only. Textures (including KHR_texture_transform, BasisU and WebP), PBR shading, opacity, authored normals, rigs and animation are omitted. Vertex colors, when supplied, are averaged per triangle.");
+        if !omitted.is_empty() {
+            self.import_note.push_str(&format!(
+                " Omitted visual extensions: {}.",
+                omitted.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
         let mut buffers = Vec::new();
-        let mut remaining = MAX_BYTES;
+        let mut remaining = byte_limit;
         for buf in file.buffers() {
             if buffers.len() >= 16 {
                 return Err(limit("Buffer count", file.buffers().len(), 16));
@@ -345,9 +449,18 @@ impl Model {
             if buf.length() > remaining {
                 return Err(limit(
                     "Decoded buffer bytes",
-                    (MAX_BYTES - remaining).saturating_add(buf.length()),
-                    MAX_BYTES,
+                    (byte_limit - remaining).saturating_add(buf.length()),
+                    byte_limit,
                 ));
+            }
+            if buf.length() >= 1 << 20 {
+                memory_guard(
+                    bytes
+                        .len()
+                        .saturating_add(byte_limit - remaining)
+                        .saturating_add(buf.length()),
+                    exomotion_health::Memory::sample().available,
+                )?;
             }
             let data = match buf.source() {
                 gltf::buffer::Source::Bin => blob.take().ok_or("Missing GLB binary")?,
@@ -391,31 +504,74 @@ impl Model {
             remaining -= data.len();
             buffers.push(data);
         }
-        // Reject bad offsets before glTF's typed iterators do arithmetic
-        // with untrusted counts and strides (especially on ARMv7).
-        if file.accessors().any(|a| a.sparse().is_some()) {
-            return Err("Expand sparse glTF accessors before import".into());
-        }
+        // Validate every accessed buffer view before typed iterators perform
+        // offset arithmetic, including sparse data and 32-bit Android.
         for view in file.views() {
-            if view.offset().saturating_add(view.length()) > buffers[view.buffer().index()].len() {
+            if view
+                .offset()
+                .checked_add(view.length())
+                .is_none_or(|end| end > buffers[view.buffer().index()].len())
+            {
                 return Err("glTF buffer view outside file".into());
             }
         }
-        let validate = |a: gltf::Accessor| -> Result<(), String> {
-            if a.sparse().is_some() {
-                return Err("Expand sparse glTF accessors before import".into());
-            }
-            let view = a.view().ok_or("Missing glTF buffer view")?;
-            let stride = view.stride().unwrap_or(a.size());
-            if a.count() == 0
-                || a.count() > MAX_TRIANGLES * 3
-                || stride < a.size()
-                || a.offset()
-                    .saturating_add((a.count() - 1).saturating_mul(stride))
-                    .saturating_add(a.size())
-                    > view.length()
+        let span = |view: gltf::buffer::View,
+                    offset: usize,
+                    count: usize,
+                    item: usize|
+         -> Result<usize, String> {
+            let stride = view.stride().unwrap_or(item);
+            if count == 0
+                || stride < item
+                || (count - 1)
+                    .checked_mul(stride)
+                    .and_then(|n| offset.checked_add(n))
+                    .and_then(|n| n.checked_add(item))
+                    .is_none_or(|end| end > view.length())
             {
                 return Err("Invalid or oversized glTF accessor".into());
+            }
+            Ok(stride)
+        };
+        let validate = |a: &gltf::Accessor| -> Result<(), String> {
+            if a.count() == 0 || a.count() > triangle_limit.saturating_mul(3) {
+                return Err("Invalid or oversized glTF accessor".into());
+            }
+            if let Some(view) = a.view() {
+                span(view, a.offset(), a.count(), a.size())?;
+            } else if a.sparse().is_none() {
+                return Err("Missing glTF buffer view".into());
+            }
+            if let Some(sparse) = a.sparse() {
+                let count = sparse.count();
+                if count == 0 || count > a.count() {
+                    return Err("Invalid sparse accessor count".into());
+                }
+                let indices = sparse.indices();
+                let view = indices.view();
+                let size = indices.index_type().size();
+                let stride = span(view.clone(), indices.offset(), count, size)
+                    .map_err(|_| "Invalid sparse accessor indices")?;
+                let values = sparse.values();
+                span(values.view(), values.offset(), count, a.size())
+                    .map_err(|_| "Invalid sparse accessor values")?;
+                let data = buffers[view.buffer().index()].as_ref();
+                let start = view.offset() + indices.offset();
+                let mut previous = None;
+                for i in 0..count {
+                    let offset = start + i * stride;
+                    let value = &data[offset..offset + size];
+                    let index = match size {
+                        1 => value[0] as usize,
+                        2 => u16::from_le_bytes(value.try_into().unwrap()) as usize,
+                        4 => u32::from_le_bytes(value.try_into().unwrap()) as usize,
+                        _ => return Err("Invalid sparse index type".into()),
+                    };
+                    if index >= a.count() || previous.is_some_and(|p| p >= index) {
+                        return Err("Invalid sparse accessor index order or range".into());
+                    }
+                    previous = Some(index);
+                }
             }
             Ok(())
         };
@@ -452,13 +608,15 @@ impl Model {
                     super::studio::MAX_PARTS,
                 ));
             }
-            self.parts.push(super::Part::new(
-                self.faces.len(),
-                node.name().or(mesh.name()).unwrap_or("Mesh"),
-            ));
+            let part_start = self.faces.len();
             for prim in mesh.primitives() {
-                if prim.mode() != gltf::mesh::Mode::Triangles {
-                    return Err("Triangulate the glTF first".into());
+                use gltf::mesh::Mode;
+                let mode = prim.mode();
+                if !matches!(
+                    mode,
+                    Mode::Triangles | Mode::TriangleStrip | Mode::TriangleFan
+                ) {
+                    return Err("glTF points and lines are not triangle meshes".into());
                 }
                 let mat = prim.material();
                 let [r, g, b, _] = mat
@@ -471,21 +629,36 @@ impl Model {
                     .get(&gltf::Semantic::Positions)
                     .ok_or("Missing positions")?;
                 if position.dimensions() != Dimensions::Vec3
-                    || position.data_type() != DataType::F32
+                    || (position.data_type() != DataType::F32
+                        && !(quantized
+                            && matches!(
+                                position.data_type(),
+                                DataType::I8 | DataType::U8 | DataType::I16 | DataType::U16
+                            )))
                 {
-                    return Err("glTF needs float XYZ positions".into());
+                    return Err("glTF needs float or KHR_mesh_quantization XYZ positions".into());
                 }
                 let count = prim.indices().map_or(position.count(), |i| i.count());
-                if count == 0 || !count.is_multiple_of(3) {
+                if count < 3 || (mode == Mode::Triangles && !count.is_multiple_of(3)) {
                     return Err("Invalid triangle index count".into());
                 }
-                let total = self.faces.len() + count / 3;
-                if total > MAX_TRIANGLES {
-                    return Err(triangles(total));
+                let n = if mode == Mode::Triangles {
+                    count / 3
+                } else {
+                    count - 2
+                };
+                let total = self
+                    .faces
+                    .len()
+                    .checked_add(n)
+                    .ok_or("Triangle count overflow")?;
+                if total > triangle_limit {
+                    return Err(limit("Triangle", total, triangle_limit));
                 }
-                validate(position)?;
+                validate(&position)?;
                 if let Some(idx) = prim.indices() {
                     if idx.dimensions() != Dimensions::Scalar
+                        || idx.normalized()
                         || !matches!(
                             idx.data_type(),
                             DataType::U8 | DataType::U16 | DataType::U32
@@ -493,44 +666,146 @@ impl Model {
                     {
                         return Err("glTF needs unsigned triangle indices".into());
                     }
-                    validate(idx)?;
+                    validate(&idx)?;
                 }
-                let reader = prim.reader(|b| buffers.get(b.index()).map(AsRef::as_ref));
-                let pos = reader.read_positions().ok_or("Missing vertex data")?;
-                if pos.len() > MAX_TRIANGLES * 3 {
-                    return Err(triangles(total));
+                memory_guard(
+                    gltf_memory(
+                        bytes.len().saturating_add(byte_limit - remaining),
+                        total,
+                        position.count(),
+                        count,
+                    ),
+                    exomotion_health::Memory::sample().available,
+                )?;
+                self.faces
+                    .try_reserve(n)
+                    .map_err(|_| "Insufficient memory for glTF triangles")?;
+                let fetch = |b: gltf::Buffer| buffers.get(b.index()).map(AsRef::as_ref);
+                let normalized = position.normalized();
+                let mut pos: Vec<Point> = Vec::new();
+                pos.try_reserve_exact(position.count())
+                    .map_err(|_| "Insufficient memory for glTF positions")?;
+                let transform = |p: Point| -> Result<Point, String> {
+                    let v: Point = std::array::from_fn(|r| {
+                        let v = m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r];
+                        if r == 1 {
+                            -v
+                        } else {
+                            v
+                        }
+                    });
+                    if v.iter().all(|v| v.is_finite()) {
+                        Ok(v)
+                    } else {
+                        Err("Invalid vertex".into())
+                    }
+                };
+                macro_rules! positions {
+                    ($t:ty, $max:expr, $min:expr) => {{
+                        let data = gltf::accessor::Iter::<[$t; 3]>::new(position.clone(), fetch)
+                            .ok_or("Missing vertex data")?;
+                        for p in data {
+                            let p = p.map(|v| {
+                                if normalized {
+                                    ((v as f32) / $max).max($min)
+                                } else {
+                                    v as f32
+                                }
+                            });
+                            pos.push(transform(p)?);
+                        }
+                    }};
                 }
-                let pos: Vec<Point> = pos
-                    .map(|p| {
-                        std::array::from_fn(|r| {
-                            let v = m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r];
-                            if r == 1 {
-                                -v
-                            } else {
-                                v
-                            }
-                        })
-                    })
-                    .collect();
-                let indices: Vec<u32> = if let Some(idx) = reader.read_indices() {
-                    idx.into_u32().take(3 * MAX_TRIANGLES + 1).collect()
+                match position.data_type() {
+                    DataType::F32 => {
+                        for p in gltf::accessor::Iter::<Point>::new(position.clone(), fetch)
+                            .ok_or("Missing vertex data")?
+                        {
+                            pos.push(transform(p)?);
+                        }
+                    }
+                    DataType::I8 => positions!(i8, 127., -1.),
+                    DataType::U8 => positions!(u8, 255., 0.),
+                    DataType::I16 => positions!(i16, 32767., -1.),
+                    DataType::U16 => positions!(u16, 65535., 0.),
+                    _ => return Err("Unsupported position component type".into()),
+                }
+                if pos.len() != position.count() {
+                    return Err("Truncated glTF position data".into());
+                }
+                let reader = prim.reader(fetch);
+                let vertex_colors = if let Some(c) = prim.get(&gltf::Semantic::Colors(0)) {
+                    if c.count() != position.count()
+                        || !matches!(c.dimensions(), Dimensions::Vec3 | Dimensions::Vec4)
+                        || !(c.data_type() == DataType::F32
+                            || c.normalized()
+                                && matches!(c.data_type(), DataType::U8 | DataType::U16))
+                    {
+                        return Err("Invalid glTF vertex color accessor".into());
+                    }
+                    validate(&c)?;
+                    let mut colors = Vec::new();
+                    colors
+                        .try_reserve_exact(c.count())
+                        .map_err(|_| "Insufficient memory for glTF colors")?;
+                    colors.extend(
+                        reader
+                            .read_colors(0)
+                            .ok_or("Missing glTF color data")?
+                            .into_rgb_f32(),
+                    );
+                    if colors.len() != c.count() || colors.iter().flatten().any(|v| !v.is_finite())
+                    {
+                        return Err("Invalid or truncated glTF color data".into());
+                    }
+                    Some(colors)
+                } else {
+                    None
+                };
+                let mut indices = Vec::new();
+                indices
+                    .try_reserve_exact(count)
+                    .map_err(|_| "Insufficient memory for glTF indices")?;
+                if let Some(idx) = reader.read_indices() {
+                    indices.extend(idx.into_u32().take(count + 1));
                 } else if prim.indices().is_some() {
                     return Err("Missing index data".into());
                 } else {
-                    (0..pos.len() as u32).collect()
-                };
-                if indices.len() > (MAX_TRIANGLES - self.faces.len()) * 3 {
-                    return Err(triangles(total));
+                    indices.extend(0..pos.len() as u32);
                 }
-                if !indices.len().is_multiple_of(3)
-                    || indices.iter().any(|&i| i as usize >= pos.len())
-                {
+                if indices.len() != count || indices.iter().any(|&i| i as usize >= pos.len()) {
                     return Err("Invalid triangle indices".into());
                 }
-                for t in indices.as_chunks::<3>().0 {
-                    self.faces
-                        .push((std::array::from_fn(|i| pos[t[i] as usize]), rgb));
+                let triangle = |i: usize| -> [u32; 3] {
+                    match mode {
+                        Mode::Triangles => [indices[3 * i], indices[3 * i + 1], indices[3 * i + 2]],
+                        Mode::TriangleFan => [indices[0], indices[i + 1], indices[i + 2]],
+                        Mode::TriangleStrip if i % 2 == 0 => {
+                            [indices[i], indices[i + 1], indices[i + 2]]
+                        }
+                        _ => [indices[i + 1], indices[i], indices[i + 2]],
+                    }
+                };
+                for i in 0..n {
+                    let t = triangle(i);
+                    // Strip/fan restart degenerates have no visible surface.
+                    if mode != Mode::Triangles && (t[0] == t[1] || t[0] == t[2] || t[1] == t[2]) {
+                        continue;
+                    }
+                    let rgb = vertex_colors.as_ref().map_or(rgb, |colors| {
+                        color(std::array::from_fn(|k| {
+                            [r, g, b][k] * t.iter().map(|&i| colors[i as usize][k]).sum::<f32>()
+                                / 3.
+                        }))
+                    });
+                    self.faces.push((t.map(|i| pos[i as usize]), rgb));
                 }
+            }
+            if self.faces.len() > part_start {
+                self.parts.push(super::Part::new(
+                    part_start,
+                    node.name().or(mesh.name()).unwrap_or("Mesh"),
+                ));
             }
         }
         Ok(())
@@ -588,7 +863,7 @@ bpy.ops.wm.obj_export(filepath=sys.argv[-1], export_triangulated_mesh=True,
                 } else {
                     Vec::new()
                 };
-                return self.ufbx(&read(&out, MAX_BYTES)?, true, &data);
+                return self.ufbx(&read(&out, STANDARD_BYTES)?, true, &data);
             }
             if started.elapsed() > Duration::from_secs(60) {
                 let _ = child.kill();
@@ -719,7 +994,7 @@ pub(crate) mod fixtures {
             .unwrap()
             .contains("compressed geometry"));
         doc["extensionsUsed"] = json!([]);
-        doc["accessors"][0]["sparse"] = json!({"count":1,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":0}});
+        doc["accessors"][0]["sparse"] = json!({"count":4,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":0}});
         assert!(render(&doc, &bytes).err().unwrap().contains("sparse"));
     }
     #[test]
@@ -745,10 +1020,12 @@ pub(crate) mod fixtures {
             d["bufferViews"][0]["byteLength"] = json!(bytes.len());
             d["accessors"][0]["count"] = json!(3 * n);
             let mut m = Model::default();
-            let result = m.gltf(
+            let result = m.gltf_bounded(
                 d.to_string().as_bytes(),
                 Some(f.path()),
                 std::slice::from_ref(&bin),
+                MAX_TRIANGLES,
+                MAX_BYTES,
             );
             if n > MAX_TRIANGLES {
                 assert!(result.unwrap_err().contains("Triangle"));
@@ -757,5 +1034,130 @@ pub(crate) mod fixtures {
                 assert_eq!(m.faces.len(), n);
             }
         }
+    }
+    fn glb_from(doc: &Value, mut bytes: Vec<u8>) -> Vec<u8> {
+        let mut j = doc.to_string().into_bytes();
+        j.resize(j.len().next_multiple_of(4), b' ');
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+        let mut out = b"glTF".to_vec();
+        for n in [2, 28 + j.len() + bytes.len(), j.len()] {
+            out.extend((n as u32).to_le_bytes());
+        }
+        out.extend(b"JSON");
+        out.extend(j);
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend(bytes);
+        out
+    }
+
+    #[test]
+    fn expanded_gltf_material_and_large_mesh_roundtrip() {
+        let (mut doc, _) = scene(false);
+        // Like the reported lantern model, the file requires a texture
+        // transform and has much more than 20k ordinary triangles. No
+        // private user asset is needed by this regression test.
+        doc["extensionsRequired"] = json!(["KHR_texture_transform", "KHR_materials_clearcoat"]);
+        doc["extensionsUsed"] = doc["extensionsRequired"].clone();
+        doc["materials"][0]["extensions"]["KHR_materials_clearcoat"] =
+            json!({"clearcoatFactor":1.0});
+        let n = 80_000;
+        let bytes: Vec<u8> = (0..n)
+            .flat_map(|_| [-1f32, -1., 0., 1., -1., 0., 0., 1., 0.])
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        doc["buffers"][0]["byteLength"] = json!(bytes.len());
+        doc["bufferViews"][0]["byteLength"] = json!(bytes.len());
+        doc["accessors"][0]["count"] = json!(3 * n);
+        let file = glb_from(&doc, bytes);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.glb");
+        std::fs::write(&path, file).unwrap();
+        let model = load(&[path]).unwrap().1;
+        assert_eq!(model.faces.len(), n);
+        assert_eq!(model.parts.len(), 1);
+        assert!(model.import_note.contains("KHR_texture_transform"));
+        assert!(model.import_note.contains("KHR_materials_clearcoat"));
+        assert_eq!(model.faces[0].1, [0, 255, 0]);
+        let json = serde_json::to_vec(&model).unwrap();
+        let restored: Model = serde_json::from_slice(&json).unwrap();
+        assert_eq!(model.faces, restored.faces);
+        assert_eq!(restored.parts.len(), 1);
+        assert!(memory_guard(
+            gltf_memory(3 << 20, 80_000, 24_000, 240_000),
+            Some(48 << 20)
+        )
+        .is_err());
+        assert!(memory_guard(
+            gltf_memory(3 << 20, 80_000, 24_000, 240_000),
+            Some(256 << 20)
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn expanded_gltf_strip_fan_quantized_and_sparse() {
+        // Four unsigned 16-bit normalized vertices, forming two triangles.
+        let (mut d, _) = scene(false);
+        let bytes: Vec<u8> = [0u16, 0, 0, 65535, 0, 0, 65535, 65535, 0, 0, 65535, 0]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        d["extensionsRequired"] = json!(["KHR_mesh_quantization"]);
+        d["extensionsUsed"] = d["extensionsRequired"].clone();
+        d["accessors"][0] = json!({"bufferView":0,"componentType":5123,"normalized":true,"type":"VEC3","count":4,"min":[0,0,0],"max":[65535,65535,0]});
+        d["buffers"][0]["byteLength"] = json!(bytes.len());
+        d["bufferViews"][0]["byteLength"] = json!(bytes.len());
+        for mode in [5, 6] {
+            d["meshes"][0]["primitives"][0]["mode"] = json!(mode);
+            let mut model = Model::default();
+            model.gltf(&glb_from(&d, bytes.clone()), None, &[]).unwrap();
+            assert_eq!(model.faces.len(), 2);
+            assert_eq!(model.faces[0].0[1], [1., 0., 0.]);
+            assert_eq!(model.faces[1].0[2], [0., -1., 0.]);
+        }
+        // Dense zero-initialized POSITION with sorted sparse overrides.
+        let (mut d, verts) = scene(false);
+        let mut data = vec![0, 1, 2, 0];
+        data.extend(verts);
+        d["buffers"][0]["byteLength"] = json!(data.len());
+        d["bufferViews"] = json!([{"buffer":0,"byteOffset":0,"byteLength":3},{"buffer":0,"byteOffset":4,"byteLength":36}]);
+        d["accessors"][0] = json!({"componentType":5126,"type":"VEC3","count":3,"min":[-1,-1,0],"max":[1,1,0],
+            "sparse":{"count":3,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}});
+        let mut model = Model::default();
+        model.gltf(&glb_from(&d, data.clone()), None, &[]).unwrap();
+        assert_eq!(model.faces.len(), 1);
+        assert_eq!(model.faces[0].0[2], [0., -1., 0.]);
+        data[1] = 0; // duplicate sparse index must be rejected
+        assert!(Model::default()
+            .gltf(&glb_from(&d, data), None, &[])
+            .unwrap_err()
+            .contains("sparse"));
+    }
+    #[test]
+    fn expanded_obj_and_vertex_color() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.obj");
+        let mut source = String::from("v 0 0 0\nv 1 0 0\nv 0 1 0\n");
+        for _ in 0..25_000 {
+            source.push_str("f 1 2 3\n");
+        }
+        std::fs::write(&path, source).unwrap();
+        assert_eq!(load(&[path]).unwrap().1.faces.len(), 25_000);
+        let (mut d, mut bytes) = scene(false);
+        bytes.extend([255, 0, 0, 255, 0, 0, 255, 0, 0]);
+        d["buffers"][0]["byteLength"] = json!(bytes.len());
+        d["meshes"][0]["primitives"][0]["attributes"]["COLOR_0"] = json!(1);
+        d["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] = json!([1, 1, 1, 1]);
+        d["bufferViews"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"buffer":0,"byteOffset":36,"byteLength":9}));
+        d["accessors"].as_array_mut().unwrap().push(
+            json!({"bufferView":1,"componentType":5121,"normalized":true,"type":"VEC3","count":3}),
+        );
+        let mut model = Model::default();
+        model.gltf(&glb_from(&d, bytes), None, &[]).unwrap();
+        assert_eq!(model.faces[0].1, [255, 0, 0]);
     }
 }

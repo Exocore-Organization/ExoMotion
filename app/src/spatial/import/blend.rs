@@ -1,6 +1,6 @@
 //! Bounded static mesh reader. SDNA describes the writer's layout, including
 //! pointer width. Old addresses are keys only. Never load scripts or libraries.
-use super::{Model, Point, MAX_TRIANGLES};
+use super::{Model, Point, STANDARD_TRIANGLES};
 use crate::spatial::Part;
 use std::{collections::HashMap, io::Read};
 
@@ -149,7 +149,7 @@ impl<'a> File<'a> {
         part.offset = vec3(o("loc")?)?;
         part.scale = vec3(o("size")?)?;
         let verts = m("totvert").and_then(int)?;
-        if verts > MAX_TRIANGLES * 3 {
+        if verts > STANDARD_TRIANGLES * 3 {
             return None;
         }
         let (positions, stride) = if let Some(p) = self.attr(mesh, "vdata", "position") {
@@ -169,12 +169,18 @@ impl<'a> File<'a> {
         let indices = self.attr(mesh, "pdata", "material_index");
         let materials = m("mat").and_then(|b| self.ptr(b));
         let count = m("totpoly").or_else(|| m("totface")).and_then(int)?;
-        if count > MAX_TRIANGLES - model.faces.len() {
+        if count > STANDARD_TRIANGLES - model.faces.len() {
             return None;
         }
         if count == 0 {
             return Some(());
         }
+        super::memory_guard(
+            super::gltf_memory(0, model.faces.len().checked_add(count)?, verts, 0),
+            exomotion_health::Memory::sample().available,
+        )
+        .ok()?;
+        model.faces.try_reserve(count).ok()?;
         model.parts.push(Part::new(model.faces.len(), name));
         for f in 0..count {
             let (data, n, step, slot) = if let (Some(offsets), Some(corners)) = (offsets, corners) {
@@ -202,7 +208,7 @@ impl<'a> File<'a> {
                     .get(f.checked_mul(*self.sizes.get("MFace")?)?..)?;
                 (face, if int(face.get(12..)?)? == 0 { 3 } else { 4 }, 4, 0)
             };
-            if !(3..=256).contains(&n) || model.faces.len() + n - 2 > MAX_TRIANGLES {
+            if !(3..=256).contains(&n) || model.faces.len() + n - 2 > STANDARD_TRIANGLES {
                 return None;
             }
             let rgb = materials
@@ -234,6 +240,14 @@ impl<'a> File<'a> {
                 }
             }
             for i in 1..n - 1 {
+                if model.faces.len() == model.faces.capacity() {
+                    super::memory_guard(
+                        super::gltf_memory(0, model.faces.len().checked_add(1)?, verts, 0),
+                        exomotion_health::Memory::sample().available,
+                    )
+                    .ok()?;
+                    model.faces.try_reserve(1).ok()?;
+                }
                 model
                     .faces
                     .push(([polygon[0], polygon[i], polygon[i + 1]], rgb));

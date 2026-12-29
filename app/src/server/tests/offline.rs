@@ -1929,10 +1929,20 @@ fn studio_workflow(tool: &mut impl FnMut(&'static str, Value) -> Value) {
         "project_create",
         json!({"title":"Studio","width":96,"height":96,"fps":24}),
     )["id"];
+    let capabilities = tool("import_capabilities_get", json!({}));
     assert_eq!(
-        tool("import_capabilities_get", json!({}))["source_bytes"],
-        16 << 20
+        capabilities["source_bytes"],
+        crate::spatial::import::STANDARD_BYTES
     );
+    assert_eq!(
+        capabilities["triangles_per_standard_model"],
+        crate::spatial::import::STANDARD_TRIANGLES
+    );
+    assert_eq!(
+        capabilities["roblox_companion_triangles"],
+        crate::spatial::MAX_TRIANGLES
+    );
+    assert_eq!(capabilities["gltf_sparse_accessors"], true);
     let upload = stage_triangle(tool);
     assert_eq!(
         tool("model_preflight", json!({"upload_ids":[upload]}))["stats"]["triangles"],

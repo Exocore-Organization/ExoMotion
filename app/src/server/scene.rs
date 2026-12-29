@@ -325,9 +325,9 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
             let memory = exomotion_health::Memory::sample();
             return Ok(
                 json!({"formats":["glb","gltf","obj","fbx","blend","rbxl","rbxlx","rbxm","rbxmx","rblx","zip (Roblox)","exomodel"],
-            "supported_material_extensions":["KHR_materials_pbrSpecularGlossiness"],"materials":"Base RGB or diffuse factor only. No PBR, textures or rig import.",
-            "upload":"media_upload","process_rss_bytes":memory.resident,"process_peak_bytes":memory.peak,"chunk_bytes":transfer::CHUNK,"stage_bytes":spatial::import::MODEL_BYTES,"source_bytes":spatial::import::MAX_BYTES,
-            "triangles_per_standard_model":spatial::MAX_TRIANGLES,"scene_tracks":256,"files":16,"available_disk_bytes":exports::available(),"available_memory_bytes":memory.available,"actions":actions()["items"]["properties"]["op"]["enum"],"platform":std::env::consts::OS}),
+            "supported_material_extensions":["KHR_materials_pbrSpecularGlossiness"],"accepted_visual_extensions":["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_unlit","KHR_materials_transmission","KHR_materials_ior","KHR_texture_basisu","EXT_texture_webp","MSFT_texture_dds"],"supported_geometry_extensions":["KHR_mesh_quantization"],"gltf_primitives":["triangles","triangle_strip","triangle_fan"],"gltf_sparse_accessors":true,"materials":"Base RGB or diffuse factor only. Known appearance-only extensions are accepted with explicit import notes; no PBR, textures or rig import.",
+            "upload":"media_upload","process_rss_bytes":memory.resident,"process_peak_bytes":memory.peak,"chunk_bytes":transfer::CHUNK,"stage_bytes":spatial::import::MODEL_BYTES,"source_bytes":spatial::import::STANDARD_BYTES,
+            "triangles_per_standard_model":spatial::import::STANDARD_TRIANGLES,"roblox_companion_bytes":spatial::import::MAX_BYTES,"roblox_companion_triangles":spatial::MAX_TRIANGLES,"gltf_source_bytes":spatial::import::GLTF_BYTES,"gltf_triangles_scene_capacity":spatial::import::GLTF_TRIANGLES,"gltf_memory_budget":"Adaptive available-RAM guard; native scene and transfer bounds still apply.","scene_tracks":256,"files":16,"available_disk_bytes":exports::available(),"available_memory_bytes":memory.available,"actions":actions()["items"]["properties"]["op"]["enum"],"platform":std::env::consts::OS}),
             );
         }
         "model_upload_status" => {

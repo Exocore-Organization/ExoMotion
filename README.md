@@ -92,7 +92,7 @@ dependencies, Windows builds, and Android setup.
 | Android ARM 32-bit, signed release | `bash scripts/package-apk.sh --release --arch=32bit` | `ExoMotion-32bit-release.apk` |
 | Android ARM64, development | `bash scripts/package-apk.sh --debug` | `ExoMotion-64bit-debug.apk` |
 | Android ARM64, signed release | `bash scripts/package-apk.sh --release` | `ExoMotion-64bit-release.apk` |
-| Debian amd64 | `bash scripts/package-deb.sh` | `exomotion_1.1.0-1_amd64.deb` |
+| Debian amd64 | `bash scripts/package-deb.sh` | `exomotion_1.1.1-1_amd64.deb` |
 | Windows x64 | `./scripts/package-exe.ps1` in Developer PowerShell | `ExoMotion.exe` |
 
 On the signing machine, `bash scripts/package-apk.sh` builds **both APKs**

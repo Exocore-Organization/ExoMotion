@@ -150,6 +150,10 @@ Open a project and choose **+ Add → 3D**. On a phone, the plus button is at th
 
 Desktop uses Blender 4.3+ on PATH when available. Android and desktops without Blender use the native static mesh reader. It reads a subset of little-endian Blender layouts including 32-bit and 64-bit files, gzip and Zstandard compression. Save a copy with modifiers applied, parents cleared while preserving transforms, XYZ rotation and triangulated faces. For unsupported layouts, export a GLB from Blender.
 
+On Android, choose **Import model** for a 3D file. The ordinary media picker has a combined 20 MiB allowance. The model picker checks temporary disk space separately, then the native importer checks file size and geometry. If your file manager cannot report a size, the picker checks actual bytes while copying. A message saying “at least” means the copy stopped before reading the entire selection.
+
+For glTF and GLB files using **KHR_materials_pbrSpecularGlossiness**, the importer reads the diffuse RGB factor. Textures, specular highlights and gloss do not carry over. A model whose color comes entirely from a texture can look plain. If the error names a required compression extension, export uncompressed triangles. Expand sparse attributes and select local BIN files together with the glTF document. See the [MCP Studio guide](../mcp/skills/scene3d.md) for the same workflow from an AI client.
+
 OBJ, FBX, BLEND and glTF imports have a 16 MiB source budget and a 20,000 triangle limit per model. The native Blender reader allows 32 MiB unpacked. Roblox places use a separate streaming importer. ExoMotion stores normalized geometry and base colors in the project. Depth testing works within a scene. Separate model layers follow timeline order. Imported textures, material node graphs, rigs, source cameras and animation clips are outside this workflow.
 
 ### Import a Roblox scene

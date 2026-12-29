@@ -73,6 +73,7 @@ impl Picker {
                         "Roblox places and models",
                         &["rbxl", "rbxlx", "rbxm", "rbxmx", "rblx", "zip"],
                     )
+                    .add_filter("All files", &["*"])
                     .pick_files()
                     .unwrap_or_default();
                 if paths.is_empty() {

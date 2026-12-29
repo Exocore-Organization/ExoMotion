@@ -6,6 +6,7 @@ use storage::{load_project, save_project};
 mod catalog;
 pub(crate) mod exports;
 mod library;
+mod scene;
 mod skills;
 #[cfg(any(target_os = "android", test))]
 pub(crate) use library::placeholder;
@@ -416,7 +417,7 @@ fn tool_catalog() -> Value {
         {"name":"effect_inspect","description":"Read an installed effect definition by its relative JSON path.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
         {"name":"project_get","description":"Read the active ExoMotion project and its editor layers.","inputSchema":{"type":"object","properties":{}}},
         {"name":"project_set_title","description":"Set the active project title.","inputSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},
-        {"name":"layer_add","description":"Insert above earlier shots. Defaults from playhead to project end. Supply start_frame and exclusive end_frame or finish each shot with scene_cut. Use shape with vector contours for vector drawing, drawing with strokes for freehand, text for titles, group for an empty group, null for a controller or camera.","inputSchema":{"type":"object","properties":{"start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1},"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"vector":{"type":"object"},"strokes":{"type":"array"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
+        {"name":"layer_add","description":"Insert above earlier shots. Defaults from playhead to project end. Supply start_frame and exclusive end_frame or finish each shot with scene_cut. Use shape with vector contours for vector drawing, drawing with strokes for freehand, text for titles, group for an empty group, null for a controller or camera. For scene3d supply project_id and optional name/start_frame/end_frame to insert a native cube.","inputSchema":{"type":"object","properties":{"start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1},"project_id":{"type":"string"},"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group","scene3d"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"vector":{"type":"object"},"strokes":{"type":"array"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
         {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: orbit (array of Tilt X degrees, Turn Y degrees and Lens percent), z, skew_x, skew_y, aspect_lock, vector, strokes, pivot, text_style, custom_font (null clears an imported face), transform_keyframes, transform_easing, color_keyframes, speed_keyframes, speed_easing, volume_keyframes, volume_easing, name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
         {"name":"layer_delete","description":"Delete a layer from the active project.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_duplicate","description":"Duplicate a layer with a new ID.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
@@ -430,6 +431,7 @@ fn tool_catalog() -> Value {
     }
     list.as_array_mut().unwrap().extend(catalog::extra());
     list.as_array_mut().unwrap().extend(transfer::tools());
+    list.as_array_mut().unwrap().extend(scene::tools());
     list
 }
 
@@ -437,7 +439,7 @@ const EDITING_SKILL: &str = include_str!("../../mcp/skills/SKILL.md");
 const GALLERY_SKILL: &str = include_str!("../../mcp/skills/gallery.md");
 const MEDIA_SKILL: &str = include_str!("../../mcp/docs/transfer.md");
 const CUTS_SKILL: &str = include_str!("../../mcp/skills/cuts.md");
-const EDITING_INSTRUCTIONS: &str = "Always check media_list and skill_read topic media first. Read the relevant skill_read topic before each unfamiliar operation. Discover topics in tools/list or resources/list. Use null for parenting, vector for paths, drawing for brush strokes, effects for verified presets and keyframes for animation. For requested sound, inspect original has_audio, insert the track with audio_track_add or separate an existing video with audio_extract. Verify audio in a temporary MP4 before delivery. For motion edits read skill_read topic cuts. Build timed shots in chronological order. Finish each shot with scene_cut or precise layer ranges and real native effects. Keep continuous audio separate. Group only for shared movement or organization. Before delivery run timeline_review and verify visible FX with project_preview compare_layer_id. Before editing, call skill_read with topic editing or read /mcp/skills/ via resources/read. Study skill_read topic gallery for a worked example. Read tools/list and /mcp/docs for schemas. Check media_list for existing imports. To inspect originals request project_export with format zip and project_id, then download in order. Build editable motion graphics from native shape, vector, drawing, text and group layers. Never substitute a generated composite, a whole slide per image, baked-in titles or a preview render for an editable design. Isolated artwork and user footage are fine. Choose purposeful rendered effects via effect_list preview_supported=true and effect_get, apply layer_effect_add and inspect project_preview PNGs before and after at the same frame. Fix layout and check motion with a temporary project_export.";
+const EDITING_INSTRUCTIONS: &str = "Always check media_list and skill_read topic media first. Read the relevant skill_read topic before each unfamiliar operation. Discover topics in tools/list or resources/list. Use skill_read scene3d for native 3D scenes, imports and animation. Use null for parenting, vector for paths, drawing for brush strokes, effects for verified presets and keyframes for animation. For requested sound, inspect original has_audio, insert the track with audio_track_add or separate an existing video with audio_extract. Verify audio in a temporary MP4 before delivery. For motion edits read skill_read topic cuts. Build timed shots in chronological order. Finish each shot with scene_cut or precise layer ranges and real native effects. Keep continuous audio separate. Group only for shared movement or organization. Before delivery run timeline_review and verify visible FX with project_preview compare_layer_id. Before editing, call skill_read with topic editing or read /mcp/skills/ via resources/read. Study skill_read topic gallery for a worked example. Read tools/list and /mcp/docs for schemas. Check media_list for existing imports. To inspect originals request project_export with format zip and project_id, then download in order. Build editable motion graphics from native shape, vector, drawing, text and group layers. Never substitute a generated composite, a whole slide per image, baked-in titles or a preview render for an editable design. Isolated artwork and user footage are fine. Choose purposeful rendered effects via effect_list preview_supported=true and effect_get, apply layer_effect_add and inspect project_preview PNGs before and after at the same frame. Fix layout and check motion with a temporary project_export.";
 
 fn guide(port: u16) -> String {
     use std::fmt::Write;
@@ -623,6 +625,12 @@ fn layer_create(args: &Value) -> Result<Value, String> {
         return Err("unsupported layer kind".into());
     }
     let mut project = active_project()?;
+    if args["project_id"]
+        .as_str()
+        .is_some_and(|id| id != project.id)
+    {
+        return Err("Active project changed".into());
+    }
     let fps = project.frame_rate.numerator as f64 / project.frame_rate.denominator as f64;
     let end = args["end_frame"]
         .as_u64()
@@ -1036,6 +1044,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     {
         return Err("UI request too large".into());
     }
+    if scene::handles(name) || name == "layer_add" && args["kind"] == "scene3d" {
+        return scene::call(name, args);
+    }
     let _guard = match name {
         "skill_read" | "timeline_review" | "assets_list" | "effect_inspect" | "effect_list"
         | "effect_get" | "home_navigate" | "project_get" | "editor_get" | "editor_view"
@@ -1160,7 +1171,7 @@ fn rpc_response(request: Value, port: u16, remote: bool) -> Option<Value> {
                 response
             };
             Some(match response {
-                Ok(mut metadata) if name == "project_preview" => {
+                Ok(mut metadata) if matches!(name, "project_preview" | "project_contact_sheet") => {
                     // Hand pixels to vision clients once, outside both text and structured JSON.
                     let image = metadata.as_object_mut()?.remove("image")?;
                     let mut reply = json!({"content":[{"type":"text","text":metadata.to_string()}],
@@ -1170,6 +1181,9 @@ fn rpc_response(request: Value, port: u16, remote: bool) -> Option<Value> {
                 }
                 Ok(value) => {
                     json!({"content":[{"type":"text","text":value.to_string()}],"structuredContent":value,"isError":false})
+                }
+                Err(error) if scene::handles(name) || name == "media_upload" => {
+                    scene::failure(&error)
                 }
                 Err(error) => json!({"content":[{"type":"text","text":error}],"isError":true}),
             })

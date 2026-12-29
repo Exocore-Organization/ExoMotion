@@ -87,7 +87,7 @@ machine. [Publishing to GitHub](#publish-to-github-releases) is a separate step.
 
 - Debian 13 on amd64. Run `scripts/package-deb.sh` with the Rust build dependencies,
   dpkg-dev and xz-utils. Install the result with
-  `sudo apt install ./target/dist/exomotion_1.0.0-1_amd64.deb`. The app menu entry
+  `sudo apt install ./target/dist/exomotion_1.1.0-1_amd64.deb`. The app menu entry
   is ExoMotion. The CLI is `exomotion`, including `exomotion mcp-stdio`.
 - Windows x64. Run `./scripts/package-exe.ps1` in Visual Studio Developer
   PowerShell with MSVC, Windows SDK and the Rust x86_64-pc-windows-msvc target.
@@ -134,7 +134,7 @@ Match the version in `app/Cargo.toml` across the workspace, update the Android
 version code, and commit the release notes under `docs/releases/vX.Y.Z.md`.
 Tag the clean main commit locally. The script allows later changes only
 to this guide and the release script itself. For example, use
-`git tag -a v1.0.0 -m "ExoMotion v1.0.0"` if the tag does not yet exist.
+`git tag -a v1.1.0 -m "ExoMotion v1.1.0"` if the tag does not yet exist.
 On a configured signing machine with the Android release key and Debian
 cross-toolchains, `bash scripts/release.sh --build --publish` builds four
 Android ABIs in Debug and Release plus the i386 and amd64 Debian packages,
@@ -327,7 +327,7 @@ A 64-bit Linux package cannot be converted to a 32-bit build by renaming it.
 The master icon is `app/assets/brand/exomotion.png`. Regenerate PNG, ICO and
 Android resources with `python3 scripts/icons.py` (Pillow), then run `python3 scripts/check-icons.py`.
 The generated assets are included so normal builds don't need Python.
-Use `python3 scripts/check-deb.py target/dist/exomotion_1.0.0-1_amd64.deb`
+Use `python3 scripts/check-deb.py target/dist/exomotion_1.1.0-1_amd64.deb`
 with GTK 3 and PyGObject to test desktop launch metadata and PNG lookup
 at each installed size. The check unpacks the package in a temporary directory.
 

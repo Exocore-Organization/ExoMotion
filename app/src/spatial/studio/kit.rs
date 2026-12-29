@@ -617,7 +617,7 @@ impl Studio {
         }
     }
 }
-fn can_link(parts: &[Part], root: usize, child: usize) -> bool {
+pub(super) fn can_link(parts: &[Part], root: usize, child: usize) -> bool {
     let mut next = Some(root);
     for _ in 0..parts.len() {
         let Some(i) = next else { return true };
@@ -628,7 +628,7 @@ fn can_link(parts: &[Part], root: usize, child: usize) -> bool {
     }
     next.is_none()
 }
-fn extrude(path: &[Pos2], depth: f32, name: &str) -> Result<Model, String> {
+pub(super) fn extrude(path: &[Pos2], depth: f32, name: &str) -> Result<Model, String> {
     if !(3..=128).contains(&path.len()) {
         return Err("Draw at least three points".into());
     }
@@ -895,7 +895,7 @@ impl Studio {
 impl Part {
     // Preserve the world-space mesh at every keyed pose when relocating
     // its hinge. For a new pivot q, local(q) must still map q to M(q).
-    fn move_pivot(&mut self, new: Point) {
+    pub(super) fn move_pivot(&mut self, new: Point) {
         let old = self.pivot;
         let fix = |mut pose: motion::Pose| {
             let target = motion::Matrix::local(old, pose).point(new);
@@ -911,7 +911,7 @@ impl Part {
 }
 impl Model {
     // Preserve draw order even when the parent occurs after its children.
-    fn branch(&self, root: usize) -> Self {
+    pub(super) fn branch(&self, root: usize) -> Self {
         let mut result = Model {
             light: self.light,
             ..Default::default()
@@ -963,8 +963,17 @@ impl std::io::Write for LimitedFile<'_> {
         self.0.flush()
     }
 }
-fn save(model: Model, path: PathBuf, file: String, export: bool) -> Result<Output, String> {
+pub(crate) fn encode(model: &Model, file: &mut std::fs::File) -> Result<(), String> {
     use std::io::Write;
+    let mut writer =
+        std::io::BufWriter::new(LimitedFile(file, crate::spatial::import::MODEL_BYTES));
+    serde_json::to_writer(&mut writer, model).map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())
+}
+pub(crate) fn save_library(model: Model, path: PathBuf) -> Result<(), String> {
+    save(model, path, String::new(), false).map(|_| ())
+}
+fn save(model: Model, path: PathBuf, file: String, export: bool) -> Result<Output, String> {
     #[cfg(not(target_os = "android"))]
     let path = if export {
         let Some(mut selected) = rfd::FileDialog::new().set_file_name(file).save_file() else {
@@ -979,14 +988,7 @@ fn save(model: Model, path: PathBuf, file: String, export: bool) -> Result<Outpu
     };
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid model path")?)
         .map_err(|e| e.to_string())?;
-    {
-        let mut writer = std::io::BufWriter::new(LimitedFile(
-            temp.as_file_mut(),
-            crate::spatial::import::MODEL_BYTES,
-        ));
-        serde_json::to_writer(&mut writer, &model).map_err(|e| e.to_string())?;
-        writer.flush().map_err(|e| e.to_string())?;
-    }
+    encode(&model, temp.as_file_mut())?;
     drop(model);
     temp.as_file().sync_all().map_err(|e| e.to_string())?;
     decode(&std::fs::read(temp.path()).map_err(|e| e.to_string())?)?;

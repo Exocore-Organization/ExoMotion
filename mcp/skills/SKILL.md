@@ -14,6 +14,7 @@ Call `skill_read` with a topic from this table. Each guide is also available at 
 | Build artwork | `edit_shape`, `vector`, `drawing`, `text` |
 | Style it | `color_fill`, `color_animation`, `border_shadow`, `blending_opacity`, `presets` |
 | Arrange the scene | `layers`, `edit_group`, `masks`, `null` |
+| Import, model and animate a 3D scene | `scene3d` |
 | Animate | `transform`, `keyframes`, `camera`, `rotation_3d`, `effects` |
 | Cut and mix | `timeline`, `video`, `audio`, `cuts` |
 | Review and deliver | `preview`, `export`, `gallery` |

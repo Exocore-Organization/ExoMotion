@@ -481,6 +481,22 @@ public final class EditorActivity extends NativeActivity {
         }
     }
 
+    // Size from a document provider is optional. Always enforce the same
+    // budget again against the bytes actually read.
+    static final class PickerBudget {
+        static String selectionError(String kind, long selected, long limit, long available, boolean known) {
+            String stage = kind.equals("model") ? "Model staging" : "Selection (" + kind + ")";
+            String size = (known ? "" : "at least ") + selected + " bytes";
+            if (selected > limit) return stage + " exceeds the import limit: " + size + ", allowed " + limit
+                    + " bytes. " + (kind.equals("media") || kind.equals("image")
+                        ? "For GLB and other models use 3D > Import model. Otherwise select fewer or smaller files."
+                        : "Select fewer or smaller files.");
+            if (selected > available) return stage + ": insufficient temporary storage for " + size
+                    + ". Available after reserve: " + available + " bytes. Free space and retry.";
+            return null;
+        }
+    }
+
     // Called on a Rust worker thread. Only dispatching the Intent needs the UI thread.
     public String pick(String kind, boolean multiple, String folder) {
         Choice choice = new Choice();
@@ -511,37 +527,56 @@ public final class EditorActivity extends NativeActivity {
             ClipData items = choice.result.getClipData();
             int count = items == null ? 1 : items.getItemCount();
             if (count > (multiple ? 16 : 1)) return "Too many files selected";
-            long remaining = (kind.equals("zip") ? 64 : kind.equals("font") ? 12 : 20) * 1048576L;
-            // Stage models on disk. The native importer streams binary Roblox
-            // data and enforces geometry and decoder budgets independently.
-            if (kind.equals("model")) remaining = Math.max(0L, new File(folder).getUsableSpace() - (128L << 20));
+            final long limit = kind.equals("model") ? Long.MAX_VALUE
+                    : (kind.equals("zip") ? 64 : kind.equals("font") ? 12 : 20) * 1048576L;
+            final long available = Math.max(0L, new File(folder).getUsableSpace() - (128L << 20));
+            long total = 0;
+            String[] names = new String[count];
+            long reported = 0;
+            boolean known = true;
             byte[] buffer = new byte[65536];
             for (int i = 0; i < count; i++) {
                 Uri uri = items == null ? choice.result.getData() : items.getItemAt(i).getUri();
                 if (uri == null || !"content".equals(uri.getScheme())) return "Choose a document";
                 String name;
                 try (Cursor cursor = getContentResolver().query(uri,
-                        new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                        new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
                     if (cursor == null || !cursor.moveToFirst()) return "Missing file name";
                     name = cursor.getString(0);
+                    int col = cursor.getColumnIndex(OpenableColumns.SIZE);
+                    long size = col < 0 || cursor.isNull(col) ? -1 : cursor.getLong(col);
+                    if (size < 0) known = false;
+                    else reported = reported > Long.MAX_VALUE - size ? Long.MAX_VALUE : reported + size;
+
                 }
                 if (name == null || name.isEmpty() || name.equals(".") || name.equals("..")
                         || name.contains("/") || name.contains("\\")) return "Invalid file name";
+                names[i] = name;
+            }
+            String problem = PickerBudget.selectionError(kind, reported, limit, available, known);
+            if (problem != null) return problem;
+            for (int i = 0; i < count; i++) {
+                Uri uri = items == null ? choice.result.getData() : items.getItemAt(i).getUri();
+                String name = names[i];
                 File dir = new File(folder, Integer.toString(i));
                 if (!dir.mkdir()) return "Cannot stage file";
                 try (InputStream in = getContentResolver().openInputStream(uri);
                      OutputStream out = new FileOutputStream(new File(dir, name))) {
                     if (in == null) return "Cannot read document";
                     for (int n; (n = in.read(buffer)) != -1;) {
-                        remaining -= n;
-                        if (remaining < 0) return kind.equals("model") ? "Insufficient temporary storage for model" : "Selection exceeds the import limit";
+                        if (Thread.currentThread().isInterrupted()) return "Import interrupted";
+                        total += n;
+                        problem = PickerBudget.selectionError(kind, total, limit, available, false);
+                        if (problem != null) return problem;
                         out.write(buffer, 0, n);
                     }
                 }
             }
             return "";
+        } catch (SecurityException e) {
+            return "Document permission expired. Select the files again.";
         } catch (IOException | RuntimeException e) {
-            return "Could not read the selected files";
+            return "Could not stage " + kind + ". Check file access and temporary space, then retry.";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return "Import interrupted";

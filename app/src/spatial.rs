@@ -11,7 +11,7 @@ mod faces;
 mod flight;
 use faces::Mesh;
 use flight::FlightView;
-mod import;
+pub(crate) mod import;
 mod lettering;
 mod motion;
 mod quality;
@@ -19,9 +19,13 @@ pub(crate) use quality::{quality_button, Preview3d};
 mod shot;
 mod studio;
 pub(crate) use import::load;
+pub(crate) use studio::{
+    bridge,
+    kit::{encode, save_library},
+};
 pub(crate) use studio::{edit, menu, open_import, workspace, FlyControls, Studio};
 type Point = [f32; 3];
-const MAX_TRIANGLES: usize = 20_000;
+pub(crate) const MAX_TRIANGLES: usize = 20_000;
 const MAX_SCENE_FACES: usize = 1_000_000;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

@@ -19,6 +19,14 @@ const TYPES: &[&str] = &[
     "audio/mpeg",
     "font/ttf",
     "font/otf",
+    "model/gltf-binary",
+    "model/gltf+json",
+    "model/obj",
+    "model/mtl",
+    "application/octet-stream",
+    "application/zip",
+    "application/x-blender",
+    "application/vnd.autodesk.fbx",
 ];
 
 static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
@@ -36,7 +44,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     vec![
         tool("media_list","Check before editing. Reports has_audio on originals, clip timing, mute flags, layer sources and fonts. For originals use project_export with format zip and this project_id.",&[],json!({"project_id":text})),
         tool("media_import","Upload a base64 data URL. Completed media are saved in Media and report asset_id and has_audio. Insert separately. Fonts are staged temporarily. Use media_upload for larger files.", &["name","data_url"],json!({"name":text,"data_url":text})),
-        tool("media_upload","Stage a chunk up to 384 KiB, independently encoded in base64. First chunk requires name, mime and total bytes. Continue with upload_id at next_offset. At complete, check has_audio, keep the permanent media asset_id and insert separately.",&["data_base64","offset"],json!({"name":text,"mime":{"type":"string","enum":TYPES},"bytes":{"type":"integer","minimum":1,"maximum":MAX},"data_base64":text,"offset":offset,"upload_id":text})),
+        tool("media_upload","Stage a chunk up to 384 KiB, independently encoded in base64. First chunk requires name, mime and total bytes. Continue with upload_id at next_offset. Media returns asset_id. For models and companions use an original filename and model MIME or application/octet-stream. Keep temporary upload_id for model_preflight and model_import.",&["data_base64","offset"],json!({"name":text,"mime":{"type":"string","enum":TYPES},"bytes":{"type":"integer","minimum":1,"maximum":crate::spatial::import::MODEL_BYTES},"data_base64":text,"offset":offset,"upload_id":text})),
         tool("media_layer_add","Insert an uploaded image, MP4 or soundtrack into the active project at frame or the playhead. Use asset_id, upload_id or name plus data_url.",&[],asset.clone()),
         tool("audio_track_add",audio,&[],asset.clone()),
         tool("audio_clip_add",audio,&[],asset),
@@ -87,17 +95,24 @@ fn name(a: &Value) -> Result<String, String> {
     Ok(label.into())
 }
 
+fn is_model(mime: &str) -> bool {
+    mime.starts_with("model/") || mime.starts_with("application/")
+}
 fn validate(mime: &str, total: usize) -> Result<(), String> {
     if !TYPES.contains(&mime) {
         return Err("Unsupported media type".into());
     }
-    let limit = if mime.starts_with("font/") {
+    let limit = if is_model(mime) {
+        crate::spatial::import::MODEL_BYTES
+    } else if mime.starts_with("font/") {
         crate::fonts::MAX
     } else {
         MAX
     };
     if total == 0 || total > limit {
-        return Err("Choose media up to 20 MiB or a font up to 12 MiB".into());
+        return Err(format!(
+            "Upload bytes limit exceeded: {total} (limit {limit}). Choose a smaller file."
+        ));
     }
     Ok(())
 }
@@ -115,6 +130,21 @@ fn inline(a: &Value) -> Result<(String, String, Vec<u8>), String> {
     Ok((label, mime.into(), bytes))
 }
 
+fn staging_space(total: usize, free: Option<u64>) -> Result<(), String> {
+    if let Some(free) = free {
+        let allowed = free.saturating_sub(128 << 20) / 2;
+        if total as u64 > allowed {
+            return Err(format!("Temporary storage bytes limit exceeded: {total} (limit {allowed}). Available {free} bytes. Free space and retry."));
+        }
+    }
+    Ok(())
+}
+#[test]
+fn model_staging_retains_disk_reserve() {
+    let free = Some(160 << 20);
+    assert!(staging_space(16 << 20, free).is_ok());
+    assert!(staging_space((16 << 20) + 1, free).is_err());
+}
 fn stage(a: &Value, direct: bool) -> Result<Value, String> {
     let offset = a["offset"].as_u64().unwrap_or(0);
     let (new, bytes) = if direct {
@@ -146,6 +176,9 @@ fn stage(a: &Value, direct: bool) -> Result<Value, String> {
         if offset != 0 || bytes.len() > total {
             return Err("Invalid first chunk".into());
         }
+        if is_model(&mime) {
+            staging_space(total, exports::available())?;
+        }
         let mut upload = Upload {
             id: handle()?,
             name,
@@ -157,8 +190,24 @@ fn stage(a: &Value, direct: bool) -> Result<Value, String> {
             touched: Instant::now(),
         };
         upload.append(&bytes)?;
-        if store.len() >= 4 {
-            store.remove(0);
+        if is_model(&upload.mime) {
+            if store.iter().filter(|u| is_model(&u.mime)).count() >= 16
+                || store
+                    .iter()
+                    .filter(|u| is_model(&u.mime))
+                    .map(|u| u.total)
+                    .sum::<usize>()
+                    + total
+                    > crate::spatial::import::MODEL_BYTES
+            {
+                return Err(
+                    "Model staging full. Cancel finished uploads or wait for expiry.".into(),
+                );
+            }
+        } else if store.iter().filter(|u| !is_model(&u.mime)).count() >= 4 {
+            if let Some(i) = store.iter().position(|u| !is_model(&u.mime)) {
+                store.remove(i);
+            }
         }
         store.push(upload);
         store.last_mut().unwrap()
@@ -178,7 +227,7 @@ fn stage(a: &Value, direct: bool) -> Result<Value, String> {
     };
     let complete = upload.received == upload.total;
     let mut out = json!({"upload_id":upload.id,"next_offset":upload.received,"complete":complete,"bytes":upload.total});
-    if complete && !upload.mime.starts_with("font/") {
+    if complete && !is_model(&upload.mime) && !upload.mime.starts_with("font/") {
         let saved = assets::complete(upload);
         match saved {
             Ok(mut v) => {
@@ -217,7 +266,7 @@ impl Upload {
     }
 }
 
-fn source(a: &Value) -> Result<(String, String, Vec<u8>), String> {
+pub(super) fn source(a: &Value) -> Result<(String, String, Vec<u8>), String> {
     if ["asset_id", "upload_id", "data_url"]
         .iter()
         .filter(|k| a.get(**k).is_some())
@@ -245,6 +294,9 @@ fn source(a: &Value) -> Result<(String, String, Vec<u8>), String> {
         .ok_or("Unknown or expired upload")?;
     if u.received != u.total {
         return Err("Finish the upload first".into());
+    }
+    if is_model(&u.mime) {
+        return Err("Use model_import for 3D files".into());
     }
     let bytes = if let Some(id) = &u.stored {
         assets::load(id)?.1
@@ -407,4 +459,96 @@ pub(super) fn call(tool: &str, a: &Value) -> Result<Value, String> {
     };
     workspace::save(state)?;
     Ok(result)
+}
+
+pub(super) fn model_status(id: &str, cancel: bool) -> Result<Value, String> {
+    let mut store = uploads()?;
+    let u = store
+        .iter()
+        .find(|u| u.id == id && is_model(&u.mime))
+        .ok_or("Unknown or expired model upload")?;
+    let result = json!({"bytes":u.total,"received":u.received,"complete":u.total==u.received,"cancelled":cancel});
+    if cancel {
+        store.retain(|u| u.id != id);
+    }
+    Ok(result)
+}
+
+// Never pass client paths or file URLs to a decoder. Use a private directory
+// so sidecar resolution cannot see unrelated files, even on desktop.
+pub(super) fn model_files(ids: &[Value]) -> Result<(String, crate::spatial::Model), String> {
+    let dir = tempfile::tempdir().map_err(|_| "Temporary storage unavailable")?;
+    let mut paths = Vec::new();
+    // Clone file descriptors, then release the upload registry before any
+    // disk copies. Opaque IDs cannot be appended to once complete.
+    let mut sources = Vec::new();
+    {
+        let mut store = uploads()?;
+        for id in ids {
+            let u = store
+                .iter_mut()
+                .find(|u| u.id == *id && is_model(&u.mime))
+                .ok_or("Unknown or expired model upload")?;
+            if u.received != u.total {
+                return Err("Finish the upload first".into());
+            }
+            let name = &u.name;
+            let stem = Path::new(name)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_uppercase();
+            if matches!(stem.as_str(), "CON" | "AUX" | "PRN" | "NUL")
+                || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+                    && stem.len() == 4
+                    && stem.as_bytes()[3].is_ascii_digit())
+                || name.contains(['/', '\\', ':', '%'])
+                || name.starts_with('.')
+                || name.ends_with('.')
+                || !matches!(
+                    Path::new(name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "" | "obj"
+                        | "mtl"
+                        | "glb"
+                        | "gltf"
+                        | "bin"
+                        | "fbx"
+                        | "blend"
+                        | "rbxl"
+                        | "rbxlx"
+                        | "rbxm"
+                        | "rbxmx"
+                        | "rblx"
+                        | "zip"
+                        | "exomodel"
+                )
+            {
+                return Err("Expected a plain model filename with extension".into());
+            }
+            let source = u.file.try_clone().map_err(|_| "Cannot read model upload")?;
+            sources.push((dir.path().join(name), source, u.total));
+            u.touched = Instant::now();
+        }
+    }
+    staging_space(
+        sources.iter().map(|(_, _, size)| size).sum(),
+        exports::available(),
+    )?;
+    for (path, mut input, total) in sources {
+        let mut output =
+            fs::File::create_new(&path).map_err(|_| "Duplicate filename or staging unavailable")?;
+        input.rewind().map_err(|_| "Cannot read model upload")?;
+        let n =
+            std::io::copy(&mut input, &mut output).map_err(|_| "Insufficient temporary storage")?;
+        if n != total as u64 {
+            return Err("Truncated model upload".into());
+        }
+        paths.push(path);
+    }
+    crate::spatial::import::load_with(&paths, true)
 }

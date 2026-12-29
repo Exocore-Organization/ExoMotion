@@ -113,6 +113,41 @@ pub(crate) fn preview_png(project: Project, size: (u32, u32)) -> Result<Vec<u8>,
     Ok(bytes.into_inner())
 }
 
+/// One renderer and at most one temporary frame per tile, even for large projects.
+pub(crate) fn contact_sheet(
+    project: Project,
+    frames: &[u64],
+    side: u32,
+) -> Result<(Vec<u8>, [u32; 2], u32), String> {
+    if !(1..=12).contains(&frames.len())
+        || !(64..=384).contains(&side)
+        || frames.iter().any(|&f| f >= project.duration_frames)
+    {
+        return Err("Use 1–12 project frames and a tile size of 64–384".into());
+    }
+    let scale = (side as f64 / project.width.max(project.height) as f64).min(1.);
+    let w = (project.width as f64 * scale).round().max(1.) as u32;
+    let h = (project.height as f64 * scale).round().max(1.) as u32;
+    let cols = (frames.len() as u32).min(3);
+    let mut tiles = image::RgbaImage::new(w * cols, h * (frames.len() as u32).div_ceil(cols));
+    let mut r = Renderer::at_size(project, (w, h))?;
+    for (i, frame) in frames.iter().enumerate() {
+        r.state.seek_frame(*frame as i64);
+        let tile = r.render()?;
+        image::imageops::replace(
+            &mut tiles,
+            &tile,
+            (i as u32 % cols * w).into(),
+            (i as u32 / cols * h).into(),
+        );
+    }
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    tiles
+        .write_to(&mut cursor, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok((cursor.into_inner(), [w, h], cols))
+}
+
 /// Compare the same composition twice using one private renderer. No project
 /// writes, no selection changes and no second copy of the source media.
 pub(crate) fn compare_layer_fx(

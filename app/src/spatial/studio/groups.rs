@@ -112,7 +112,7 @@ impl Studio {
             self.kit.selected.push(i);
         }
     }
-    fn group_selected(&mut self) -> Result<(), &'static str> {
+    pub(super) fn group_selected(&mut self) -> Result<(), &'static str> {
         let parts = &mut self.model.parts;
         if parts.len() >= MAX_PARTS {
             return Err("Scene is full (256 tracks)");

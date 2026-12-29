@@ -3,6 +3,7 @@
 use super::*;
 mod adjust;
 mod appearance;
+pub(crate) mod bridge;
 mod camera;
 mod compact;
 mod fly;

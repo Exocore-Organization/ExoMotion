@@ -361,3 +361,25 @@ The import also accepts data:application/xml;base64, with a complete ExoMotion X
 Use `project_export` with `{"format":"mp4"}`. Desktop selects 4:4:4 for visible visual effects and 4:2:0 otherwise. For hardware players, pass `{"format":"mp4","chroma":"420"}`. Android always uses 4:2:0. Fine saturated lines, grain and halftones can lose color detail in 4:2:0. Compare a decoded frame against `project_preview` at the same frame. For desktop review you can request `"chroma":"444"` explicitly.
 
 Poll `export_status`, read successive chunks with `export_download` and release the temporary export with `export_discard`. Video repeats with a time delay consume additional decoder slots. The combined limit is eight simultaneous video samples. Keep the main layers and reduce delayed copies if the export exceeds that limit.
+
+## Native 3D Studio
+
+Read the scene3d skill first. Use media_upload with the original filenames. Substitute the actual returned upload and project IDs. Use model_import to create a layer from a file, or scene3d_create for a native starting shape. Both return layer_id. Inspect again after structural changes because part indices can shift.
+
+{"name":"import_capabilities_get","arguments":{}}
+{"name":"model_upload_status","arguments":{"upload_id":"MODEL"}}
+{"name":"model_preflight","arguments":{"upload_ids":["MODEL","BIN"]}}
+{"name":"model_import","arguments":{"project_id":"PROJECT","upload_ids":["MODEL","BIN"]}}
+{"name":"scene3d_create","arguments":{"project_id":"PROJECT","seed":"character","name":"Actor"}}
+{"name":"scene3d_list","arguments":{"project_id":"PROJECT"}}
+{"name":"scene3d_get","arguments":{"project_id":"PROJECT","layer_id":"SCENE","part":0,"frame":0}}
+{"name":"scene3d_edit","arguments":{"project_id":"PROJECT","layer_id":"SCENE","revision":"REV","actions":[{"op":"transform","part":0,"rotation":[0,30,0],"frame":12},{"op":"camera","rotation":[0,15,0],"frame":12}]}}
+{"name":"media3d_import","arguments":{"project_id":"PROJECT","layer_id":"SCENE","asset_id":"IMAGE","frame":0}}
+{"name":"scene3d_history","arguments":{"project_id":"PROJECT","revision":"REV","action":"undo"}}
+{"name":"project_contact_sheet","arguments":{"project_id":"PROJECT","frames":[0,6,12],"tile_size":192}}
+{"name":"model_export_exomodel","arguments":{"project_id":"PROJECT","layer_id":"SCENE"}}
+{"name":"model_library_save","arguments":{"project_id":"PROJECT","layer_id":"SCENE","model":"Robot"}}
+{"name":"model_library_list","arguments":{}}
+{"name":"model_library_open","arguments":{"project_id":"PROJECT","model":"Robot"}}
+{"name":"model_preflight","arguments":{"upload_ids":["MODEL"],"background":true}}
+{"name":"model_import_status","arguments":{"job_id":"JOB"}}

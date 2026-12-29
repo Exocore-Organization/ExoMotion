@@ -128,6 +128,7 @@ impl MotionApp {
             || self.library.has_prompt()
             || self.editor.as_ref().is_some_and(|s| {
                 s.dirty
+                    || s.studio.is_some()
                     || s.timeline_drag_start.is_some()
                     || s.holding_track()
                     || s.media_browser.busy()
@@ -202,7 +203,7 @@ impl MotionApp {
                 "project_id":s.project.id,
                 "layer_ids":s.selected_ids.iter().take(128).filter(|id|id.len()<=128).collect::<Vec<_>>(),
                 "group_path":s.group_path.iter().take(32).filter(|id|id.len()<=128).collect::<Vec<_>>(),
-                "tab":s.tab, "add_tab":s.add_tab, "inspector_open":s.inspector_open,
+                "studio_open":s.studio.is_some(),"tab":s.tab, "add_tab":s.add_tab, "inspector_open":s.inspector_open,
                 "zoom_pct":s.zoom_pct, "show_grid":s.show_grid, "playing":s.playing, "looping":s.looping,
                 "camera_view":s.camera_view,"null_preview":s.null_preview,"null_solo":s.null_solo,"audio_pending":self.sound.loading(), "stage_tools":s.stage_tools,
                 "frame":(s.playhead_sec*s.fps()).round() as u64, "effect_id":s.expanded_effect,
@@ -441,6 +442,9 @@ impl MotionApp {
                 s.toggle_playback();
             }
             set!(s.looping, "looping");
+            if v["open_studio"] == true && s.studio.is_none() {
+                crate::spatial::edit(s);
+            }
             set!(s.expanded_effect, "effect_id");
             set!(s.effect_browser_category, "category");
             set!(s.effect_search, "search");

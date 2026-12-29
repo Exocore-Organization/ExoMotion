@@ -124,3 +124,32 @@ Required inputs come from the local schema. A dash means there is no uncondition
 | `export_discard` | `id` | Cancel a running review render or release a completed temporary download. |
 | `export_download` | `id` | Read one base64 chunk of a completed render. Start at byte 0. Decode data_base64 and continue at next_offset until eof. ZIP chunks must be read in order and the final chunk releases the ZIP. |
 | `export_status` | `id` | Poll a temporary project_export handle until progress reaches 100. |
+
+## Native 3D Studio
+
+Start with the [Studio walkthrough](../mcp/skills/scene3d.md). See [validation results](mcp-studio-validation.md) for tested workflows and device limits. The scene is a real timeline layer. Use the existing layer tools to duplicate, trim or remove it. The camera inside a scene is separate from the composition camera. For the native Add tab use `editor_view` with `add_tab` set to `scene`. To open a saved scene in an idle editor send its layer_id and `open_studio:true`. The editor reports `studio_open` in its observed state.
+
+| Tool | Required inputs | How to use it |
+| --- | --- | --- |
+| `import_capabilities_get` | — | Read current platform, RAM and disk availability, supported formats, limits and actions. |
+| `model_upload_status` | upload_id | Check bytes received or request removal of a temporary upload with cancel. |
+| `model_preflight` | upload_ids | Check a staged model and its companion files. The result describes geometry and omitted features. |
+| `model_import` | project_id, upload_ids | Create a scene or append to layer_id. Supply optional animation actions in the same write. |
+| `model_import_status` | job_id | Check a background job, read its result or request cancellation. |
+| `model_export_exomodel` | project_id, layer_id | Read the temporary native model with export_download, optionally selecting a part and descendants. |
+| `model_library_list` | — | Find native seeds and saved models. |
+| `model_library_save` | project_id, layer_id, model | Save a named copy in My Models. Existing names are protected. |
+| `model_library_open` | project_id, model | Insert a saved model as an editable copy or append to layer_id. |
+| `scene3d_create` | project_id | Start from a character, cube or your own mesh, outline or text. |
+| `scene3d_list` | project_id | Read scene IDs, geometry counts and the active revision. |
+| `scene3d_get` | project_id, layer_id | Inspect a frame, object hierarchy, markers and camera. Supply part for its object keys. |
+| `scene3d_edit` | project_id, layer_id, actions | Apply a single ordered batch. Set validate_only to inspect a proposed change without saving. |
+| `scene3d_history` | project_id, revision, action | Undo or redo a recent Studio write in this server session. |
+| `media3d_import` | project_id, layer_id, one asset_id or upload_id | Add an image, animated GIF or silent MP4 plane. Add audio separately on the main timeline. |
+| `project_contact_sheet` | project_id, frames | Inspect a native PNG of up to twelve frames in row order. |
+
+### Current boundaries
+
+Studio edits commit to the saved project in one batch. A desktop or Android user owns any open local draft. Finish that draft before remote editing. The server cannot take over the local draft, its live orbit, X-ray overlay or undo stack. Use project_preview and project_contact_sheet to see the rendered composition. Use a project ZIP to preserve the composition and layer camera.
+
+The native character uses rigid parts. There is no weighted rig, IK, clip conversion, physics or facial animation import. Use the transform and key actions for poses and letter motion. There is no automatic simplification, texture conversion, PBR lighting, remote model library rename or deletion, cross-tool transaction or general-purpose job queue. Preview controls affect the connected editor. Export uses the requested output size.

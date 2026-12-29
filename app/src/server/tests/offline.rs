@@ -514,6 +514,7 @@ fn mcp_all_tools_over_http() {
         .as_array()
         .unwrap()
         .is_empty());
+    studio_workflow(&mut tool);
     let expected: BTreeSet<_> = catalog
         .as_array()
         .unwrap()
@@ -1852,6 +1853,10 @@ fn task_skills_execute_against_isolated_mcp_projects() {
                 }
                 let result = call(name, args.take());
                 match name {
+                    "scene3d_create" => {
+                        ids.insert("$SCENE", result["layer_id"].clone());
+                        ids.insert("$REV", result["revision"].clone());
+                    }
                     "layer_add" => {
                         ids.insert(
                             if skill.topic == "null" { "$N" } else { "$NEW" },
@@ -1893,6 +1898,405 @@ fn task_skills_execute_against_isolated_mcp_projects() {
                 );
                 assert_ne!(previews[0]["data_url"], previews[2]["data_url"]);
             }
+        }
+    });
+}
+
+fn stage_triangle(tool: &mut impl FnMut(&'static str, Value) -> Value) -> Value {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let bytes = crate::spatial::import::fixtures::glb(true);
+    let init = tool(
+        "media_upload",
+        json!({"name":"triangle.glb","mime":"model/gltf-binary","bytes":bytes.len(),"offset":0,"data_base64":STANDARD.encode(&bytes[..40])}),
+    );
+    let id = init["upload_id"].clone();
+    assert_eq!(
+        tool("model_upload_status", json!({"upload_id":id}))["received"],
+        40
+    );
+    assert_eq!(
+        tool(
+            "media_upload",
+            json!({"upload_id":id,"offset":40,"data_base64":STANDARD.encode(&bytes[40..])})
+        )["complete"],
+        true
+    );
+    id
+}
+fn studio_workflow(tool: &mut impl FnMut(&'static str, Value) -> Value) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let project = &tool(
+        "project_create",
+        json!({"title":"Studio","width":96,"height":96,"fps":24}),
+    )["id"];
+    assert_eq!(
+        tool("import_capabilities_get", json!({}))["source_bytes"],
+        16 << 20
+    );
+    let upload = stage_triangle(tool);
+    assert_eq!(
+        tool("model_preflight", json!({"upload_ids":[upload]}))["stats"]["triangles"],
+        1
+    );
+    let scene = tool(
+        "model_import",
+        json!({"project_id":project,"upload_ids":[upload]}),
+    );
+    let layer = &scene["layer_id"];
+    let pending = tool(
+        "model_preflight",
+        json!({"upload_ids":[upload],"background":true}),
+    );
+    let started = std::time::Instant::now();
+    loop {
+        let status = tool("model_import_status", json!({"job_id":pending["job_id"]}));
+        if status["done"] == true {
+            assert_eq!(status["phase"], "finished", "{status}");
+            assert_eq!(status["result"]["stats"]["triangles"], 1);
+            break;
+        }
+        assert!(started.elapsed().as_secs() < 15);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+
+    let shot = tool(
+        "project_contact_sheet",
+        json!({"project_id":project,"frames":[0,1]}),
+    );
+    assert_eq!(shot["columns"], 2);
+    let file = tool(
+        "model_export_exomodel",
+        json!({"project_id":project,"layer_id":layer}),
+    );
+    let bytes = tool("export_download", json!({"id":file["id"],"offset":0}));
+    assert_eq!(bytes["released"], true);
+    let model = tool(
+        "media_upload",
+        json!({"name":"back.exomodel","mime":"application/octet-stream","bytes":file["bytes"],"offset":0,"data_base64":bytes["data_base64"]}),
+    );
+    assert_eq!(
+        tool(
+            "model_preflight",
+            json!({"upload_ids":[model["upload_id"]]})
+        )["stats"]["triangles"],
+        1
+    );
+    tool(
+        "model_upload_status",
+        json!({"upload_id":model["upload_id"],"cancel":true}),
+    );
+    let draft = tool(
+        "scene3d_edit",
+        json!({"project_id":project,"layer_id":layer,"validate_only":true,"actions":[
+            {"op":"mesh","name":"Fin","vertices":[[0,0,0],[1,0,0],[0,1,0]],"triangles":[[0,1,2]],"rgb":[10,20,30]},
+            {"op":"aspect","size":[320,180]},
+            {"op":"text","text":"AB","font":"Mono","depth":0.1},
+            {"op":"split_letters","part":2},
+            {"op":"group","parts":[0,1]},
+            {"op":"ungroup","part":0}
+        ]}),
+    );
+    assert_eq!(draft["stats"]["objects"], 4);
+    assert_eq!(draft["committed"], false);
+    assert_eq!(
+        tool(
+            "scene3d_get",
+            json!({"project_id":project,"layer_id":layer,"part":0})
+        )["parts"][0]["first_face_rgb"],
+        json!([255, 0, 0])
+    );
+    assert_eq!(
+        tool(
+            "model_upload_status",
+            json!({"upload_id":upload,"cancel":true})
+        )["cancelled"],
+        true
+    );
+    assert_eq!(
+        invoke(
+            "model_import",
+            json!({"project_id":project,"upload_ids":[upload]})
+        )["isError"],
+        true
+    );
+    let changed = tool(
+        "scene3d_edit",
+        json!({"project_id":project,"layer_id":layer,"actions":[{"op":"rename","part":0,"name":"Signal"},{"op":"marker","frame":2,"enabled":true}]}),
+    );
+    assert_eq!(changed["parts"][0]["name"], "Signal");
+    let undo = tool(
+        "scene3d_history",
+        json!({"project_id":project,"action":"undo","revision":changed["revision"]}),
+    );
+    assert_ne!(
+        tool(
+            "scene3d_get",
+            json!({"project_id":project,"layer_id":layer})
+        )["parts"][0]["name"],
+        "Signal"
+    );
+    tool(
+        "scene3d_history",
+        json!({"project_id":project,"action":"redo","revision":undo["revision"]}),
+    );
+    assert_eq!(
+        invoke(
+            "scene3d_edit",
+            json!({"project_id":project,"layer_id":layer,"actions":[{"op":"rename","part":0,"name":"Bad"},{"op":"delete","part":99}]})
+        )["isError"],
+        true
+    );
+    assert_eq!(
+        tool(
+            "scene3d_get",
+            json!({"project_id":project,"layer_id":layer})
+        )["parts"][0]["name"],
+        "Signal"
+    );
+    let mut png = Vec::new();
+    image::DynamicImage::new_rgba8(2, 2)
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let media = tool(
+        "media_import",
+        json!({"name":"banner.png","data_url":format!("data:image/png;base64,{}",STANDARD.encode(png))}),
+    );
+    assert_eq!(
+        tool(
+            "media3d_import",
+            json!({"project_id":project,"layer_id":layer,"upload_id":media["upload_id"]})
+        )["stats"]["media"],
+        1
+    );
+    tool(
+        "scene3d_create",
+        json!({"project_id":project,"seed":"character","actions":[{"op":"transform","part":1,"rotation":[0,15,0],"frame":2}]}),
+    );
+    assert_eq!(
+        tool("scene3d_list", json!({"project_id":project}))["scenes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let replacement = tool(
+        "media3d_import",
+        json!({"project_id":project,"layer_id":layer,"upload_id":media["upload_id"],"replace_part":1,"frame":3}),
+    );
+    assert_eq!(replacement["stats"]["media"], 1);
+    assert_eq!(replacement["parts"][1]["media"]["start"], 0.125);
+    let check = tool(
+        "scene3d_edit",
+        json!({"project_id":project,"layer_id":layer,"validate_only":true,"actions":[
+            {"op":"cube"},{"op":"transform","part":0,"position":[-0.25,0,0]},
+            {"op":"transform","part":2,"position":[0.5,0,0]},
+            {"op":"arrange","parts":[0,1,2],"axis":"x","mode":"distribute"},
+            {"op":"copy_pose","from":0,"to":2,"source_frame":0,"frame":1,"mirror_x":true}
+        ]}),
+    );
+    assert_eq!(check["parts"][1]["position"][0], 0.125);
+    assert_eq!(check["parts"][2]["position"][0], 0.25);
+    let stale = invoke(
+        "scene3d_edit",
+        json!({"project_id":project,"revision":"stale","layer_id":layer,"actions":[{"op":"cube"}]}),
+    );
+    assert_eq!(
+        stale["structuredContent"]["error"]["code"],
+        "stale_revision"
+    );
+    let bad = invoke(
+        "scene3d_edit",
+        json!({"project_id":project,"layer_id":layer,"actions":[{"op":"parent","part":0,"parent":1},{"op":"parent","part":1,"parent":0}]}),
+    );
+    assert_eq!(bad["isError"], true);
+    let new_scene = tool(
+        "scene3d_create",
+        json!({"project_id":project,"seed":"actions","actions":[
+            {"op":"text","text":"XY","depth":0.1,"font":"Mono"},
+            {"op":"transform","part":0,"frame":0,"position":[0,0,0]},
+            {"op":"key","part":0,"frame":0,"action":{"duplicate":7}},
+            {"op":"key","part":0,"frame":7,"action":{"move":9}},
+            {"op":"key","part":0,"frame":0,"action":{"curve":"Hold"}}
+        ]}),
+    );
+    assert_eq!(new_scene["stats"]["objects"], 1);
+    let save = json!({"project_id":project,"layer_id":new_scene["layer_id"],"model":"Title"});
+    assert_eq!(tool("model_library_save", save.clone())["saved"], true);
+    assert_eq!(invoke("model_library_save", save)["isError"], true);
+    assert_eq!(
+        tool("model_library_list", json!({}))["saved"],
+        json!(["Title"])
+    );
+    let copy = tool(
+        "model_library_open",
+        json!({"project_id":project,"model":"Title"}),
+    );
+    let part = tool(
+        "scene3d_get",
+        json!({"project_id":project,"layer_id":copy["layer_id"],"part":0}),
+    );
+    assert_eq!(part["parts"][0]["font"], "Mono");
+    assert_eq!(part["parts"][0]["keys"][0]["curve"], "Hold");
+    assert_eq!(part["parts"][0]["keys"][1]["frame"], 9);
+    let cube = tool("layer_add", json!({"project_id":project,"kind":"scene3d"}));
+    assert_eq!(cube["stats"]["triangles"], 12);
+    let edit = tool(
+        "editor_view",
+        json!({"layer_id":cube["layer_id"],"open_studio":true}),
+    );
+    assert_eq!(edit["view"]["open_studio"], true);
+}
+
+#[test]
+#[cfg(not(target_os = "android"))]
+fn mcp_glb_camera_reopen_export() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
+    with_temporary_library(|| {
+        let mut call = |name: &'static str, args: Value| {
+            let mut out = invoke(name, args);
+            assert_eq!(
+                out["isError"], false,
+                "{name} {}",
+                out["content"][0]["text"]
+            );
+            out["structuredContent"].take()
+        };
+        let id = call(
+            "project_create",
+            json!({"title":"Motion","width":160,"height":160,"fps":12}),
+        )["id"]
+            .clone();
+        call("project_settings", json!({"duration_frames":8}));
+        let upload = stage_triangle(&mut call);
+        let start = Instant::now();
+        let scene = call(
+            "model_import",
+            json!({"project_id":id,"upload_ids":[upload]}),
+        );
+        eprintln!("GLB commit through MCP {:?}", start.elapsed());
+        let l = &scene["layer_id"];
+        let q = json!({"project_id":id,"layer_id":l,"part":0,"frame":7});
+        call(
+            "scene3d_edit",
+            json!({"project_id":id,"layer_id":l,"revision":scene["revision"],"actions":[
+           {"op":"transform","part":0,"frame":0,"position":[-0.2,0,0],"curve":{"Cubic":[0.4,0,0.6,1]}},
+           {"op":"transform","part":0,"frame":7,"position":[0.2,0,0]},
+           {"op":"camera","frame":0,"rotation":[0,0,0]},
+           {"op":"camera","frame":7,"rotation":[0,35,0]}]}),
+        );
+        let data = call("scene3d_get", q.clone());
+        assert_eq!(data["camera"]["keys"][1]["frame"], 7);
+        assert_eq!(data["parts"][0]["keys"][1]["frame"], 7);
+        assert_eq!(data["stats"]["triangles"], 1);
+        let capture = |frame| {
+            let r = invoke(
+                "project_preview",
+                json!({"project_id":id,"frame":frame,"max_size":160}),
+            );
+            assert_eq!(r["isError"], false, "{}", r["content"][0]["text"]);
+            STANDARD
+                .decode(r["content"][1]["data"].as_str().unwrap())
+                .unwrap()
+        };
+        let sheet = invoke(
+            "project_contact_sheet",
+            json!({"project_id":id,"frames":[0,3,7],"tile_size":160}),
+        );
+        let png = STANDARD
+            .decode(sheet["content"][1]["data"].as_str().unwrap())
+            .unwrap();
+        let tiles = image::load_from_memory(&png).unwrap();
+        let a = capture(0);
+        let b = capture(7);
+        let red_center = |bytes: &[u8]| {
+            let mut sum = 0;
+            let mut count = 0;
+            for (i, p) in bytes.as_chunks::<3>().0.iter().enumerate() {
+                if p[0] > 60 && p[1] < 30 && p[2] < 30 {
+                    sum += i % 160;
+                    count += 1;
+                }
+            }
+            assert!(count > 100, "no red triangle, got {count} pixels");
+            sum as f32 / count as f32
+        };
+        let center =
+            |png: &[u8]| red_center(&image::load_from_memory(png).unwrap().to_rgb8().into_raw());
+        for (i, frame) in [(0, &a), (2, &b)] {
+            assert_eq!(
+                tiles.crop_imm(i * 160, 0, 160, 160).to_rgba8(),
+                image::load_from_memory(frame).unwrap().to_rgba8()
+            );
+        }
+        let (x, y) = (center(&a), center(&b));
+        assert!((x - y).abs() > 2., "{x} {y}");
+        call(
+            "project_create",
+            json!({"title":"Other","width":160,"height":160,"fps":12}),
+        );
+        call("project_open", json!({"id":id}));
+        let saved = call("scene3d_get", q);
+        assert_eq!(saved["parts"], data["parts"]);
+        assert_eq!(saved["camera"], data["camera"]);
+        assert_eq!(capture(7), b);
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("FFmpeg unavailable, skipped MP4");
+            return;
+        }
+        let job = call(
+            "project_export",
+            json!({"project_id":id,"format":"mp4","width":160}),
+        );
+        while call("export_status", json!({"id":job["id"]}))["progress"] != 100 {
+            assert!(start.elapsed().as_secs() < 60);
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let mut bytes = Vec::new();
+        loop {
+            let block = call(
+                "export_download",
+                json!({"id":job["id"],"offset":bytes.len(),"length":8192}),
+            );
+            bytes.extend(
+                STANDARD
+                    .decode(block["data_base64"].as_str().unwrap())
+                    .unwrap(),
+            );
+            if block["eof"] == true {
+                break;
+            }
+        }
+        call("export_discard", json!({"id":job["id"]}));
+        let mut temp = tempfile::NamedTempFile::new().unwrap();
+        temp.write_all(&bytes).unwrap();
+        let result = Command::new("ffmpeg")
+            .args(["-v", "error", "-i"])
+            .arg(temp.path())
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let size = 160 * 160 * 3;
+        assert_eq!(result.stdout.len(), size * 8);
+        assert!((red_center(&result.stdout[..size]) - x).abs() < 2.);
+        assert!((red_center(&result.stdout[7 * size..]) - y).abs() < 2.);
+        if let Some(dir) = env::var_os("EXOMOTION_3D_REVIEW") {
+            let path = std::path::PathBuf::from(dir);
+            fs::write(path.join("sheet.png"), png).unwrap();
+            for (file, content) in [("start.png", a), ("end.png", b), ("motion.mp4", bytes)] {
+                fs::write(path.join(file), content).unwrap();
+            }
+        }
+        if let Ok(status) = fs::read_to_string("/proc/self/status") {
+            eprintln!(
+                "Workflow {:?} {:?}",
+                start.elapsed(),
+                status.lines().find(|s| s.starts_with("VmHWM:"))
+            );
         }
     });
 }

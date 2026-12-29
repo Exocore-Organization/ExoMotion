@@ -4,28 +4,46 @@ mod blend;
 mod roblox;
 use super::{Model, Point, MAX_TRIANGLES};
 use std::path::{Path, PathBuf};
-pub(super) const MODEL_BYTES: usize = 64 << 20;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
-const TOO_BIG: &str = "Choose a model under 16 MiB and 20,000 triangles";
+pub(crate) const MODEL_BYTES: usize = 64 << 20;
+pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+fn limit(stage: &str, actual: usize, maximum: usize) -> String {
+    format!("{stage} limit exceeded: {actual} (limit {maximum}). Reduce or split the model before retrying.")
+}
+fn triangles(n: usize) -> String {
+    limit("Triangle", n, MAX_TRIANGLES)
+}
 
+fn memory_guard(bytes: usize, available: Option<u64>) -> Result<(), String> {
+    if let Some(free) = available {
+        let budget = (free.saturating_sub(32 << 20) / 4).min(usize::MAX as u64) as usize;
+        if bytes > budget {
+            return Err(format!("Read memory bytes limit exceeded: {bytes} (limit {budget}). Available RAM {free} bytes. Close other apps or simplify the file."));
+        }
+    }
+    Ok(())
+}
 fn read(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
     let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.len() > max as u64 {
-        return Err(format!(
-            "This file exceeds its {} MiB budget or is not a regular file",
-            max >> 20
-        ));
+    if !meta.is_file() {
+        return Err("Select a regular file, not a link".into());
+    }
+    let size = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+    if size > max {
+        return Err(limit("Source bytes", size, max));
+    }
+    if size >= 1 << 20 {
+        memory_guard(size, exomotion_health::Memory::sample().available)?;
     }
     let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size + 1)
+        .map_err(|_| format!("Insufficient memory to read {size} bytes"))?;
     std::fs::File::open(path)
-        .and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes))
+        .and_then(|f| f.take(size as u64 + 1).read_to_end(&mut bytes))
         .map_err(|e| e.to_string())?;
-    if bytes.len() > max {
-        return Err(format!(
-            "This file exceeds its {} MiB budget or is not a regular file",
-            max >> 20
-        ));
+    if bytes.len() != size {
+        return Err("File changed while reading. Select it again.".into());
     }
     Ok(bytes)
 }
@@ -38,6 +56,17 @@ fn companion(path: &Path, files: &[PathBuf], ext: &str) -> PathBuf {
         .unwrap_or(p)
 }
 pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
+    load_with(files, false)
+}
+pub(crate) fn load_with(files: &[PathBuf], sandboxed: bool) -> Result<(String, Model), String> {
+    if files.len() > 16 {
+        return Err(limit("File count", files.len(), 16));
+    }
+    for (i, file) in files.iter().enumerate() {
+        if files[..i].iter().any(|p| p.file_name() == file.file_name()) {
+            return Err("Duplicate companion filename".into());
+        }
+    }
     let is_roblox = |path: &Path| roblox::supported(path) || extension(path) == "zip";
     let roblox = files.iter().any(|p| is_roblox(p));
     let mut main = files.iter().filter(|p| {
@@ -51,7 +80,30 @@ pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
     if main.next().is_some() {
         return Err("Select one primary 3D file with its optional companions".into());
     }
-    let ext = extension(path);
+    let mut ext = extension(path);
+    if ext.is_empty() {
+        use std::io::Read;
+        let mut header = [0; 16];
+        if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            return Err("Choose a regular model file".into());
+        }
+        let n = std::fs::File::open(path)
+            .and_then(|mut f| f.read(&mut header))
+            .map_err(|e| e.to_string())?;
+        ext = match &header[..n] {
+            b if b.starts_with(b"glTF") => "glb",
+            b if b.starts_with(b"BLENDER") => "blend",
+            b if b.starts_with(b"Kaydara FBX") => "fbx",
+            b if b.trim_ascii_start().starts_with(b"{") => "gltf",
+            _ => {
+                return Err(
+                    "Missing model extension. Rename the file with its original extension.".into(),
+                )
+            }
+        }
+        .into()
+    }
+    let _ = sandboxed;
     if ext == "exomodel" {
         let bytes = read(path, MODEL_BYTES)?;
         return Ok((
@@ -71,7 +123,16 @@ pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
     match ext.as_str() {
         _ if roblox => model = roblox::load(path, files)?,
         "fbx" | "obj" => {
-            let mtl = companion(path, files, "mtl");
+            let mut mtl = companion(path, files, "mtl");
+            if ext == "obj" && !mtl.exists() {
+                let mut selected = files.iter().filter(|f| extension(f) == "mtl");
+                if let Some(first) = selected.next() {
+                    if selected.next().is_some() {
+                        return Err("Select one matching OBJ material file".into());
+                    }
+                    mtl = first.clone();
+                }
+            }
             let data = if ext == "obj" && mtl.exists() {
                 read(&mtl, 1024 * 1024)?
             } else {
@@ -86,7 +147,9 @@ pub(crate) fn load(files: &[PathBuf]) -> Result<(String, Model), String> {
                 model = blend::load(&bytes)?;
             }
             #[cfg(not(target_os = "android"))]
-            if let Err(reason) = model.convert_blend(&bytes) {
+            if sandboxed {
+                model = blend::load(&bytes)?;
+            } else if let Err(reason) = model.convert_blend(&bytes) {
                 model = blend::load(&bytes).map_err(|e| format!("{reason}. {e}"))?;
             }
         }
@@ -180,7 +243,9 @@ impl Model {
                 continue;
             };
             if mesh.num_triangles > MAX_TRIANGLES - self.faces.len() {
-                return Err(TOO_BIG.into());
+                return Err(triangles(
+                    self.faces.len().saturating_add(mesh.num_triangles),
+                ));
             }
             if mesh.num_triangles > 0 {
                 self.parts.push(super::Part::new(
@@ -224,20 +289,80 @@ impl Model {
         files: &[PathBuf],
     ) -> Result<(), String> {
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let mut file = gltf::Gltf::from_slice(bytes).map_err(|e| format!("Invalid glTF: {e}"))?;
+        use std::borrow::Cow;
+        // Validate the container size before the gltf parser subtracts its
+        // header. Borrow BIN from the bounded source instead of cloning it.
+        let (json, mut blob) = if bytes.starts_with(b"glTF") {
+            if bytes.get(8..12) != Some((bytes.len() as u32).to_le_bytes().as_slice()) {
+                return Err("Invalid GLB length. Re-export or retry the complete file.".into());
+            }
+            let glb =
+                gltf::binary::Glb::from_slice(bytes).map_err(|e| format!("Invalid GLB: {e}"))?;
+            (glb.json, glb.bin)
+        } else {
+            (Cow::Borrowed(bytes), None)
+        };
+        let root = gltf::json::deserialize::from_slice(&json)
+            .map_err(|e| format!("Invalid glTF JSON: {e}"))?;
+        let file = gltf::Document::from_json(root).map_err(|e| {
+            let detail = e.to_string();
+            if detail.contains("Unsupported extension") {
+                format!("{detail}. Export an uncompressed GLB with core glTF materials and meshes.")
+            } else {
+                format!("Invalid glTF: {detail}")
+            }
+        })?;
+        if let Some(ext) = file.extensions_used().find(|e| {
+            matches!(
+                *e,
+                "KHR_draco_mesh_compression"
+                    | "EXT_meshopt_compression"
+                    | "KHR_meshopt_compression"
+            )
+        }) {
+            return Err(format!(
+                "Unsupported compressed geometry: {ext}. Export an uncompressed GLB."
+            ));
+        }
+        if file.nodes().len() > 4096 {
+            return Err(limit("Node count", file.nodes().len(), 4096));
+        }
+        let legacy = file
+            .materials()
+            .any(|m| m.pbr_specular_glossiness().is_some());
+        let channels = if legacy {
+            "diffuse/base RGB"
+        } else {
+            "base RGB"
+        };
+        self.import_note=format!("Imported geometry and {channels} only. Textures, PBR shading, opacity, authored normals, rigs and animation are omitted.");
         let mut buffers = Vec::new();
         let mut remaining = MAX_BYTES;
-        for buf in file.document.buffers() {
-            if buf.length() > remaining || buffers.len() >= 16 {
-                return Err(TOO_BIG.into());
+        for buf in file.buffers() {
+            if buffers.len() >= 16 {
+                return Err(limit("Buffer count", file.buffers().len(), 16));
+            }
+            if buf.length() > remaining {
+                return Err(limit(
+                    "Decoded buffer bytes",
+                    (MAX_BYTES - remaining).saturating_add(buf.length()),
+                    MAX_BYTES,
+                ));
             }
             let data = match buf.source() {
-                gltf::buffer::Source::Bin => file.blob.take().ok_or("Missing GLB binary")?,
+                gltf::buffer::Source::Bin => blob.take().ok_or("Missing GLB binary")?,
                 gltf::buffer::Source::Uri(uri) if uri.starts_with("data:") => {
                     let (_, body) = uri
                         .split_once(";base64,")
                         .ok_or("Invalid embedded buffer")?;
-                    STANDARD.decode(body).map_err(|_| "Invalid base64")?
+                    if body.len() > remaining.div_ceil(3) * 4 {
+                        return Err(limit(
+                            "Encoded buffer bytes",
+                            body.len(),
+                            remaining.div_ceil(3) * 4,
+                        ));
+                    }
+                    Cow::Owned(STANDARD.decode(body).map_err(|_| "Invalid base64")?)
                 }
                 gltf::buffer::Source::Uri(uri) => {
                     let ext = Path::new(uri);
@@ -254,8 +379,10 @@ impl Model {
                         .iter()
                         .find(|p| p.file_name() == path.file_name())
                         .unwrap_or(&path);
-                    read(companion, remaining)
-                        .map_err(|_| "Select the matching .bin together with the .gltf")?
+                    if !companion.exists() {
+                        return Err(format!("Missing glTF companion {uri}. Select the matching .bin together with the .gltf"));
+                    }
+                    Cow::Owned(read(companion, remaining)?)
                 }
             };
             if data.len() < buf.length() || data.len() > remaining {
@@ -266,6 +393,9 @@ impl Model {
         }
         // Reject bad offsets before glTF's typed iterators do arithmetic
         // with untrusted counts and strides (especially on ARMv7).
+        if file.accessors().any(|a| a.sparse().is_some()) {
+            return Err("Expand sparse glTF accessors before import".into());
+        }
         for view in file.views() {
             if view.offset().saturating_add(view.length()) > buffers[view.buffer().index()].len() {
                 return Err("glTF buffer view outside file".into());
@@ -296,6 +426,9 @@ impl Model {
         let mut seen = std::collections::HashSet::new();
         let identity =
             std::array::from_fn(|i| std::array::from_fn(|j| if i == j { 1. } else { 0. }));
+        if scene.nodes().len() > 4096 {
+            return Err(limit("Scene root count", scene.nodes().len(), 4096));
+        }
         let mut stack: Vec<(_, [[f32; 4]; 4])> = scene.nodes().map(|n| (n, identity)).collect();
         while let Some((node, parent)) = stack.pop() {
             if !seen.insert(node.index()) || seen.len() > 4096 {
@@ -305,10 +438,20 @@ impl Model {
             let m: [[f32; 4]; 4] = std::array::from_fn(|c| {
                 std::array::from_fn(|r| (0..4).map(|i| parent[i][r] * local[c][i]).sum())
             });
+            if stack.len() + node.children().len() > 4096 {
+                return Err("Invalid glTF node hierarchy".into());
+            }
             stack.extend(node.children().map(|child| (child, m)));
             let Some(mesh) = node.mesh() else {
                 continue;
             };
+            if self.parts.len() >= super::studio::MAX_PARTS {
+                return Err(limit(
+                    "Object count",
+                    self.parts.len() + 1,
+                    super::studio::MAX_PARTS,
+                ));
+            }
             self.parts.push(super::Part::new(
                 self.faces.len(),
                 node.name().or(mesh.name()).unwrap_or("Mesh"),
@@ -317,7 +460,11 @@ impl Model {
                 if prim.mode() != gltf::mesh::Mode::Triangles {
                     return Err("Triangulate the glTF first".into());
                 }
-                let [r, g, b, _] = prim.material().pbr_metallic_roughness().base_color_factor();
+                let mat = prim.material();
+                let [r, g, b, _] = mat
+                    .pbr_specular_glossiness()
+                    .map(|legacy| legacy.diffuse_factor())
+                    .unwrap_or_else(|| mat.pbr_metallic_roughness().base_color_factor());
                 let rgb = color([r, g, b]);
                 use gltf::accessor::{DataType, Dimensions};
                 let position = prim
@@ -327,6 +474,14 @@ impl Model {
                     || position.data_type() != DataType::F32
                 {
                     return Err("glTF needs float XYZ positions".into());
+                }
+                let count = prim.indices().map_or(position.count(), |i| i.count());
+                if count == 0 || !count.is_multiple_of(3) {
+                    return Err("Invalid triangle index count".into());
+                }
+                let total = self.faces.len() + count / 3;
+                if total > MAX_TRIANGLES {
+                    return Err(triangles(total));
                 }
                 validate(position)?;
                 if let Some(idx) = prim.indices() {
@@ -340,10 +495,10 @@ impl Model {
                     }
                     validate(idx)?;
                 }
-                let reader = prim.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
+                let reader = prim.reader(|b| buffers.get(b.index()).map(AsRef::as_ref));
                 let pos = reader.read_positions().ok_or("Missing vertex data")?;
                 if pos.len() > MAX_TRIANGLES * 3 {
-                    return Err(TOO_BIG.into());
+                    return Err(triangles(total));
                 }
                 let pos: Vec<Point> = pos
                     .map(|p| {
@@ -365,7 +520,7 @@ impl Model {
                     (0..pos.len() as u32).collect()
                 };
                 if indices.len() > (MAX_TRIANGLES - self.faces.len()) * 3 {
-                    return Err(TOO_BIG.into());
+                    return Err(triangles(total));
                 }
                 if !indices.len().is_multiple_of(3)
                     || indices.iter().any(|&i| i as usize >= pos.len())
@@ -441,6 +596,166 @@ bpy.ops.wm.obj_export(filepath=sys.argv[-1], export_triangulated_mesh=True,
                 return Err("Blender conversion timed out".into());
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixtures {
+    use super::*;
+    use serde_json::{json, Value};
+    fn scene(legacy: bool) -> (Value, Vec<u8>) {
+        let mut doc = json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1]}}],
+        "accessors":[{"bufferView":0,"componentType":5126,"type":"VEC3","count":3,"min":[-1,-1,0],"max":[1,1,0]}],
+        "bufferViews":[{"buffer":0,"byteLength":36}],"buffers":[{"byteLength":36}]});
+        if legacy {
+            let ext = "KHR_materials_pbrSpecularGlossiness";
+            doc["extensionsRequired"] = json!([ext]);
+            doc["extensionsUsed"] = json!([ext]);
+            doc["materials"][0]["extensions"][ext] = json!({"diffuseFactor":[1,0,0,1]});
+        }
+        (
+            doc,
+            [-1f32, -1., 0., 1., -1., 0., 0., 1., 0.]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect(),
+        )
+    }
+    pub(crate) fn glb(legacy: bool) -> Vec<u8> {
+        let (doc, bin) = scene(legacy);
+        let mut j = doc.to_string().into_bytes();
+        j.resize(j.len().next_multiple_of(4), b' ');
+        let mut out = b"glTF".to_vec();
+        for n in [2, 28 + j.len() + bin.len(), j.len()] {
+            out.extend((n as u32).to_le_bytes());
+        }
+        out.extend(b"JSON");
+        out.extend(j);
+        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend(bin);
+        out
+    }
+    #[test]
+    fn studio_native_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.glb");
+        for (legacy, color) in [(false, [0, 255, 0]), (true, [255, 0, 0])] {
+            std::fs::write(&path, glb(legacy)).unwrap();
+            let (_, m) = load(std::slice::from_ref(&path)).unwrap();
+            assert_eq!(m.faces.len(), 1);
+            assert_eq!(m.faces[0].1, color);
+        }
+        let (mut d, buf) = scene(true);
+        let side = dir.path().join("verts.bin");
+        std::fs::write(&side, buf).unwrap();
+        let pair = [path.clone(), side.clone()];
+        let run = |doc: &Value| {
+            std::fs::write(&path, doc.to_string()).unwrap();
+            load_with(&pair, true)
+        };
+        for url in [
+            "missing.bin",
+            "../verts.bin",
+            "https://example.org/verts.bin",
+        ] {
+            d["buffers"][0]["uri"] = json!(url);
+            assert!(run(&d).is_err());
+        }
+        d["buffers"][0]["uri"] = json!("verts.bin");
+        assert_eq!(run(&d).unwrap().1.faces[0].1, [255, 0, 0]);
+        d["extensionsRequired"] = json!(["EXT_unknown"]);
+        assert!(run(&d).err().unwrap().contains("Unsupported extension"));
+        let obj = dir.path().join("a.obj");
+        let mtl = dir.path().join("paint.mtl");
+        std::fs::write(
+            &obj,
+            "mtllib paint.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl red\nf 1 2 3\n",
+        )
+        .unwrap();
+        std::fs::write(&mtl, "newmtl red\nKd 1 0 0\n").unwrap();
+        assert_eq!(load(&[obj, mtl]).unwrap().1.faces[0].1, [255, 0, 0]);
+    }
+    #[test]
+    fn studio_invalid_containers_and_indices() {
+        let mut tiny = glb(true);
+        tiny[8..12].copy_from_slice(&0u32.to_le_bytes());
+        assert!(Model::default()
+            .gltf(&tiny, None, &[])
+            .unwrap_err()
+            .contains("length"));
+        let (mut doc, mut bytes) = scene(false);
+        bytes.extend([0, 1, 2, 0]);
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("tri.bin");
+        let path = dir.path().join("tri.gltf");
+        let render = |doc: &Value, bytes: &[u8]| {
+            std::fs::write(&bin, bytes).unwrap();
+            std::fs::write(&path, doc.to_string()).unwrap();
+            load(std::slice::from_ref(&path))
+        };
+        doc["buffers"][0] = json!({"uri":"tri.bin","byteLength":40});
+        for key in ["bufferViews", "accessors", "nodes"] {
+            doc[key].as_array_mut().unwrap().push(Value::Null);
+        }
+        doc["bufferViews"][1] = json!({"buffer":0,"byteOffset":36,"byteLength":3});
+        doc["accessors"][1] =
+            json!({"bufferView":1,"componentType":5121,"type":"SCALAR","count":3});
+        doc["meshes"][0]["primitives"][0]["indices"] = json!(1);
+        doc["nodes"][0]["children"] = json!([1]);
+        doc["nodes"][1] = json!({"mesh":0,"translation":[4,0,0]});
+        let m = render(&doc, &bytes).unwrap().1;
+        assert_eq!(m.faces.len(), 2);
+        assert!(m.parts[1].pivot[0] > m.parts[0].pivot[0]);
+        bytes[38] = 3;
+        assert!(render(&doc, &bytes).err().unwrap().contains("indices"));
+        bytes[38] = 2;
+        doc["extensionsUsed"] = json!(["KHR_draco_mesh_compression"]);
+        assert!(render(&doc, &bytes)
+            .err()
+            .unwrap()
+            .contains("compressed geometry"));
+        doc["extensionsUsed"] = json!([]);
+        doc["accessors"][0]["sparse"] = json!({"count":1,"indices":{"bufferView":1,"componentType":5121},"values":{"bufferView":0}});
+        assert!(render(&doc, &bytes).err().unwrap().contains("sparse"));
+    }
+    #[test]
+    fn studio_budget_edges() {
+        assert!(memory_guard(16 << 20, Some(96 << 20)).is_ok());
+        assert!(memory_guard(16 << 20, Some((96 << 20) - 1)).is_err());
+        let f = tempfile::NamedTempFile::new().unwrap();
+        for size in [MAX_BYTES - 1, MAX_BYTES, MAX_BYTES + 1] {
+            f.as_file().set_len(size as u64).unwrap();
+            assert_eq!(read(f.path(), MAX_BYTES).is_ok(), size <= MAX_BYTES);
+        }
+        let (mut d, _) = scene(false);
+        d["buffers"][0]["uri"] = json!("points.bin");
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("points.bin");
+        for n in [MAX_TRIANGLES - 1, MAX_TRIANGLES, MAX_TRIANGLES + 1] {
+            let bytes = (0..n)
+                .flat_map(|_| [0f32, 0., 0., 1., 0., 0., 0., 1., 0.])
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>();
+            std::fs::write(&bin, &bytes).unwrap();
+            d["buffers"][0]["byteLength"] = json!(bytes.len());
+            d["bufferViews"][0]["byteLength"] = json!(bytes.len());
+            d["accessors"][0]["count"] = json!(3 * n);
+            let mut m = Model::default();
+            let result = m.gltf(
+                d.to_string().as_bytes(),
+                Some(f.path()),
+                std::slice::from_ref(&bin),
+            );
+            if n > MAX_TRIANGLES {
+                assert!(result.unwrap_err().contains("Triangle"));
+            } else {
+                result.unwrap();
+                assert_eq!(m.faces.len(), n);
+            }
         }
     }
 }

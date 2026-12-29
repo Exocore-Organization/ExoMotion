@@ -196,6 +196,7 @@ pub(super) fn private_route<'a>(headers: &'a str, key: &str) -> Option<&'a str> 
 // Only these tools can be invoked from a private link.
 fn allowed(tool: &str) -> bool {
     super::transfer::handles(tool)
+        || super::scene::handles(tool)
         || matches!(
             tool,
             "editor_get"

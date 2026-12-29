@@ -28,6 +28,7 @@ pub(super) fn embedded_only(p: &Project) -> Result<(), String> {
                     v.is_null()
                         || v.as_str().is_some_and(|s| {
                             s.starts_with("data:image/")
+                                || (k == "source" && crate::media::embedded(s))
                                 || (k == "fill_media_source" && s.starts_with("builtin:"))
                         })
                 }
@@ -364,6 +365,12 @@ fn edit(name: &str, a: &Value) -> Result<Value, String> {
             );
         }
         "editor_view" => {
+            if a["open_studio"] == true
+                && (a["layer_id"].as_str().is_none()
+                    || s.selected().and_then(|l| l.model.as_ref()).is_none())
+            {
+                return Err("open_studio requires a native scene layer_id".into());
+            }
             if let Some(key) = a["effect_type"].as_str() {
                 definition(&s, key)?;
             }

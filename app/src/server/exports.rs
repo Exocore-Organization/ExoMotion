@@ -126,7 +126,7 @@ fn target(dir: &Path, title: &str, ext: &str) -> Result<PathBuf, String> {
         .ok_or("Too many exports with this title".into())
 }
 
-fn checked_dir(folder: &str) -> Result<PathBuf, String> {
+pub(super) fn checked_dir(folder: &str) -> Result<PathBuf, String> {
     let dir = projects_dir().join(folder);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
@@ -449,6 +449,36 @@ pub(crate) fn status(id: &str) -> Result<Value, String> {
         None => Ok(json!({"id":id,"progress":t.progress})),
     }
 }
+pub(super) fn model_download(model: &crate::spatial::Model) -> Result<Value, String> {
+    let mut file = tempfile::tempfile().map_err(|_| "Temporary storage unavailable")?;
+    crate::spatial::encode(model, &mut file)?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let id = super::transfer::handle()?;
+    let mut jobs = JOBS.lock().map_err(|_| "Export list unavailable")?;
+    if jobs
+        .iter()
+        .any(|t| t.result.is_none() || t.destination == Destination::Transfer)
+        || jobs.len() >= 16
+    {
+        return Err("Finish or discard the pending export before downloading a model".into());
+    }
+    jobs.push(Ticket {
+        id: id.clone(),
+        progress: 100,
+        result: Some(Ok(Output::Download(Download {
+            file,
+            ext: "exomodel",
+            size,
+            through: 0,
+        }))),
+        destination: Destination::Transfer,
+        canceled: false,
+        reused: false,
+        #[cfg(target_os = "android")]
+        public: None,
+    });
+    Ok(json!({"id":id,"progress":100,"format":"exomodel","bytes":size,"temporary":true}))
+}
 pub(super) fn download(action: &str, args: &Value) -> Result<Value, String> {
     use base64::{engine::general_purpose::STANDARD, Engine};
     use std::io::{Seek, SeekFrom};
@@ -486,9 +516,9 @@ pub(super) fn download(action: &str, args: &Value) -> Result<Value, String> {
                 );
             }
             let offset = args["offset"].as_u64().unwrap_or_default();
-            if *ext == "zip" && offset > *through {
+            if matches!(*ext, "zip" | "exomodel") && offset > *through {
                 return Err(format!(
-                    "Read ZIP chunks in order. Next offset is {through}"
+                    "Read archive chunks in order. Next offset is {through}"
                 ));
             }
             if offset >= *size {
@@ -509,7 +539,7 @@ pub(super) fn download(action: &str, args: &Value) -> Result<Value, String> {
             let next = offset + count;
             let total = *size;
             *through = (*through).max(next);
-            let released = *ext == "zip" && next == total;
+            let released = matches!(*ext, "zip" | "exomodel") && next == total;
             if released {
                 jobs.retain(|t| t.id != id);
                 RELEASE_DOWNLOAD.notify_all();

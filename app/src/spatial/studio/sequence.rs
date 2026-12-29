@@ -235,14 +235,14 @@ impl Studio {
             }
         }
     }
-    fn keys(&self) -> &[Key] {
+    pub(super) fn keys(&self) -> &[Key] {
         if self.seq.camera {
             &self.seq.camera_keys
         } else {
             &self.model.parts[self.active].keys
         }
     }
-    fn keys_mut(&mut self) -> &mut Vec<Key> {
+    pub(super) fn keys_mut(&mut self) -> &mut Vec<Key> {
         if self.seq.camera {
             self.seq.camera_dirty = true;
             &mut self.seq.camera_keys
@@ -250,7 +250,7 @@ impl Studio {
             &mut self.model.parts[self.active].keys
         }
     }
-    fn key_index(&self) -> Result<usize, usize> {
+    pub(super) fn key_index(&self) -> Result<usize, usize> {
         self.keys()
             .binary_search_by_key(&self.seq.frame, |k| self.seq.at(k.time))
     }

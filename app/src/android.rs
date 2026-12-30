@@ -362,3 +362,57 @@ pub(crate) fn publish_export(path: &std::path::Path, name: &str) -> Result<PathB
         None => Ok(PathBuf::from(result)),
     }
 }
+
+pub(crate) fn effects_choose_folder() -> Result<(), String> {
+    with_activity("Open Effect Browser on the device first", |env, a| {
+        env.call_method(a, "effectsChooseFolder", "()V", &[])?;
+        Ok(())
+    })
+}
+pub(crate) fn effects_scan() -> Result<serde_json::Value, String> {
+    let result: String = with_activity("Effects SAF service unavailable", |env, a| {
+        let v = env
+            .call_method(a, "effectsScan", "()Ljava/lang/String;", &[])?
+            .l()?;
+        Ok(env.get_string(&JString::from(v))?.into())
+    })?;
+    if let Some(e) = result.strip_prefix('!') {
+        return Err(e.into());
+    }
+    serde_json::from_str(&result).map_err(|e| e.to_string())
+}
+pub(crate) fn effects_install(bytes: &[u8], expected: &serde_json::Value) -> Result<(), String> {
+    let result: String = with_activity("Effects SAF installation unavailable", |env, a| {
+        let archive = env.byte_array_from_slice(bytes)?;
+        let expected = env.new_string(expected.to_string())?;
+        let v = env
+            .call_method(
+                a,
+                "effectsInstall",
+                "([BLjava/lang/String;)Ljava/lang/String;",
+                &[JValue::Object(&archive), JValue::Object(&expected)],
+            )?
+            .l()?;
+        Ok(env.get_string(&JString::from(v))?.into())
+    })?;
+    if let Some(e) = result.strip_prefix('!') {
+        Err(e.into())
+    } else if result.is_empty() {
+        Ok(())
+    } else {
+        Err("Unexpected storage result".into())
+    }
+}
+pub(crate) fn effects_export(bytes: &[u8], name: &str) -> Result<(), String> {
+    with_activity("Effect package picker unavailable", |env, a| {
+        let b = env.byte_array_from_slice(bytes)?;
+        let n = env.new_string(name)?;
+        env.call_method(
+            a,
+            "effectsExport",
+            "([BLjava/lang/String;)V",
+            &[JValue::Object(&b), JValue::Object(&n)],
+        )?;
+        Ok(())
+    })
+}

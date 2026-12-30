@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "apiVersion": 1,
+  "id": "org.exocore.sdk.advanced_glow",
+  "folderName": "advanced_glow",
+  "name": "Advanced Glow",
+  "author": "Exocore Organization",
+  "description": "Public SDK sample: Advanced Glow.",
+  "category": "color_light",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "license": "MIT",
+  "createdBy": "featured",
+  "renderer": {
+    "language": "wgsl",
+    "entryPoint": "effect",
+    "alphaMode": "premultiplied"
+  },
+  "passes": [
+    {
+      "shader": "pass0.wgsl",
+      "scale": 0.5
+    },
+    {
+      "shader": "pass1.wgsl",
+      "scale": 0.5
+    },
+    {
+      "shader": "pass2.wgsl",
+      "scale": 1.0
+    }
+  ],
+  "parameters": [
+    {
+      "id": "strength",
+      "name": "Strength",
+      "type": "float",
+      "default": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "step": 0.01,
+      "animatable": true
+    }
+  ],
+  "newInstanceValues": {
+    "strength": 0.6
+  },
+  "thumbnailValues": {
+    "strength": 0.8
+  },
+  "presets": [
+    {
+      "id": "soft",
+      "name": "Soft",
+      "values": {
+        "strength": 0.25
+      }
+    },
+    {
+      "id": "bold",
+      "name": "Bold",
+      "values": {
+        "strength": 0.85
+      }
+    }
+  ]
+}

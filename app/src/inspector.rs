@@ -4617,9 +4617,16 @@ fn effects(ui: &mut egui::Ui, state: &mut EditorState) {
                             c.get(key)
                                 .or_else(|| c.definitions.iter().find(|e| e.id == *key))
                         });
-                        let name = definition
-                            .map_or(key.as_str(), |e| e.name.as_str())
-                            .to_owned();
+                        let name = if let Some(id) = key.strip_prefix(crate::custom_effects::PREFIX)
+                        {
+                            crate::custom_effects::lookup_cached(id)
+                                .map(|s| s.manifest.name)
+                                .unwrap_or_else(|_| format!("Missing Effect: {id}"))
+                        } else {
+                            definition
+                                .map_or(key.as_str(), |e| e.name.as_str())
+                                .to_owned()
+                        };
                         let params = definition
                             .filter(|_| {
                                 expanded.as_ref()
@@ -4962,6 +4969,7 @@ fn browser(ui: &mut egui::Ui, state: &mut EditorState) {
         });
         ui.add_space(10.);
     }
+    crate::custom_effects::ui::browser(ui, state);
     let query = state.effect_search.trim().to_ascii_lowercase();
     if state.effect_browser_category.is_some() || !query.is_empty() || state.effect_favorites_only {
         let catalog = state.effect_catalog.as_ref().unwrap();

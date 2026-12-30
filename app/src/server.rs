@@ -1,3 +1,4 @@
+mod custom_fx;
 use exomotion_shared::effects::EffectDefinition;
 use exomotion_shared::project::{FrameRate, Project};
 mod storage;
@@ -432,6 +433,7 @@ fn tool_catalog() -> Value {
     list.as_array_mut().unwrap().extend(catalog::extra());
     list.as_array_mut().unwrap().extend(transfer::tools());
     list.as_array_mut().unwrap().extend(scene::tools());
+    list.as_array_mut().unwrap().extend(custom_fx::tools());
     list
 }
 
@@ -468,6 +470,14 @@ fn guide(port: u16) -> String {
             tool["inputSchema"]
         )
         .unwrap();
+        if custom_fx::handles(name) {
+            writeln!(
+                guide,
+                "{}\n",
+                json!({"name":name,"arguments":custom_fx::example(name)})
+            )
+            .unwrap();
+        }
     }
     guide
 }
@@ -1047,6 +1057,10 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     if scene::handles(name) || name == "layer_add" && args["kind"] == "scene3d" {
         return scene::call(name, args);
     }
+    if custom_fx::handles(name) {
+        let _guard = session_lock()?;
+        return custom_fx::call(name, args);
+    }
     let _guard = match name {
         "skill_read" | "timeline_review" | "assets_list" | "effect_inspect" | "effect_list"
         | "effect_get" | "home_navigate" | "project_get" | "editor_get" | "editor_view"
@@ -1171,7 +1185,15 @@ fn rpc_response(request: Value, port: u16, remote: bool) -> Option<Value> {
                 response
             };
             Some(match response {
-                Ok(mut metadata) if matches!(name, "project_preview" | "project_contact_sheet") => {
+                Ok(mut metadata)
+                    if matches!(
+                        name,
+                        "project_preview"
+                            | "project_contact_sheet"
+                            | "effect_preview"
+                            | "effect_preview_frame"
+                    ) =>
+                {
                     // Hand pixels to vision clients once, outside both text and structured JSON.
                     let image = metadata.as_object_mut()?.remove("image")?;
                     let mut reply = json!({"content":[{"type":"text","text":metadata.to_string()}],

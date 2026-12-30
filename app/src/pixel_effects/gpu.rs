@@ -181,6 +181,11 @@ pub(crate) fn preview(
     frame: f32,
     g: Grid,
 ) -> Option<TextureId> {
+    if layer.effects.iter().any(|e| {
+        e.enabled && e.strength > 0. && e.effect_type.starts_with(crate::custom_effects::PREFIX)
+    }) {
+        return None;
+    }
     let mut stack = layer
         .effects
         .iter()

@@ -46,6 +46,12 @@ public final class EditorActivity extends NativeActivity {
     public void cancelAppUpdate() { updater.cancel(); }
     public void installAppUpdate() { updater.requestInstall(); }
     private final ExportFiles exports = new ExportFiles(this);
+    private final EffectFiles effectFiles = new EffectFiles(this);
+    public String effectsScan() { return effectFiles.scan(); }
+    public String effectsInstall(byte[] archive,String expected) { return effectFiles.install(archive,expected); }
+    public void effectsChooseFolder() { effectFiles.choose(); }
+    public void effectsExport(byte[] archive,String name) { effectFiles.exportPackage(archive,name); }
+
     public String publishExport(String path,String name) { return exports.publish(path,name); }
     static { System.loadLibrary("exomotion_app"); }
     public Object openVideoReader(String path, int width, int height, double constantFps) throws IOException {
@@ -314,6 +320,10 @@ public final class EditorActivity extends NativeActivity {
         private static final String STOP = "com.exomotion.FORCE_CLOSE";
         private volatile boolean online, running;
         private final ExportFiles exports = new ExportFiles(this);
+        private final EffectFiles effectFiles = new EffectFiles(this);
+        public String effectsScan() { return effectFiles.scan(); }
+        public String effectsInstall(byte[] archive,String expected) { return effectFiles.install(archive,expected); }
+
         public String publishExport(String path, String name) { return exports.publish(path, name); }
         public Object openVideoReader(String path, int w, int h, double fps) throws IOException {
             return new VideoReader(path, w, h, fps);
@@ -501,6 +511,7 @@ public final class EditorActivity extends NativeActivity {
         super.onActivityResult(request, result, data);
         if (request == ApkUpdater.UNKNOWN_SOURCES) updater.resumed();
         exports.result(request, result, data);
+        effectFiles.result(request,result,data);
         Choice choice = pending.get();
         if (request == REQUEST && choice != null) {
             if (result == RESULT_OK) choice.result = data;

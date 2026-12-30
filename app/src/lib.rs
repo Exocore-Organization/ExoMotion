@@ -4,6 +4,7 @@ mod animation;
 mod app;
 mod archive;
 mod audio;
+mod custom_effects;
 mod effect_menu;
 mod export;
 mod fonts;

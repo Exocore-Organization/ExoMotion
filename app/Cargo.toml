@@ -11,10 +11,10 @@ name = "exomotion"
 path = "src/main.rs"
 
 [dev-dependencies]
-pollster = "1.0.3"
 gif = { version = "0.14.2", default-features = false, features = ["std","raii_no_panic"] }
 
 [dependencies]
+pollster = "1.0.3"
 getrandom = "0.4.4"
 semver = "1.0.28"
 exomotion-shared = { path = "../shared" }

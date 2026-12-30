@@ -510,6 +510,7 @@ fn mcp_all_tools_over_http() {
         .unwrap()
         .iter()
         .map(|t| t["name"].as_str().unwrap())
+        .filter(|name| !super::custom_fx::handles(name))
         .collect();
     assert_eq!(used, expected);
     eprintln!("{} tools exercised", used.len());
@@ -2299,4 +2300,341 @@ fn mcp_glb_camera_reopen_export() {
             );
         }
     });
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter"]
+fn custom_sdk_mcp_workflow() {
+    let _lock = ENV_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let _env = ProjectEnvironment::set(
+        &root.path().join("active.json"),
+        Some(&root.path().join("library")),
+    );
+    let old = env::var_os("EXOMOTION_EFFECTS_DIR");
+    env::set_var("EXOMOTION_EFFECTS_DIR", root.path().join("effects"));
+    struct Reset(Option<std::ffi::OsString>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if let Some(s) = self.0.take() {
+                env::set_var("EXOMOTION_EFFECTS_DIR", s)
+            } else {
+                env::remove_var("EXOMOTION_EFFECTS_DIR");
+            }
+            crate::custom_effects::invalidate();
+        }
+    }
+    let _reset = Reset(old);
+    let mut used = BTreeSet::new();
+    let mut call = |name: &'static str, args: Value| {
+        let r = invoke(name, args);
+        assert_eq!(r["isError"], false, "{name} {}", r["content"][0]["text"]);
+        used.insert(name);
+        r
+    };
+    for n in [
+        "effect_sdk_get",
+        "effect_schema_get",
+        "effect_shader_api_get",
+        "effect_capabilities_get",
+        "effect_categories_list",
+        "effect_templates_list",
+        "effect_custom_list",
+        "effect_drive_status",
+    ] {
+        call(n, json!({}));
+    }
+    let template = super::custom_fx::example("effect_create");
+    for n in [
+        "effect_validate",
+        "effect_compile",
+        "effect_preview",
+        "effect_benchmark",
+        "effect_create",
+    ] {
+        call(n, template.clone());
+    }
+    let effect_id = template["manifest"]["id"].as_str().unwrap();
+    assert!(root.path().join("effects/rgb_split/effect.json").is_file());
+    call("effect_files_list", json!({"id":effect_id}));
+    call(
+        "effect_read_file",
+        json!({"id":effect_id,"file":"shader.wgsl"}),
+    );
+    call("effect_reload", json!({}));
+    for n in [
+        "effect_parameters_get",
+        "effect_presets_get",
+        "effect_register",
+    ] {
+        call(n, json!({"id":effect_id}));
+    }
+    call("effect_diagnostics_get", json!({}));
+    call(
+        "effect_duplicate",
+        json!({"id":effect_id,"new_id":"local.sdk.duplicate","folder_name":"duplicate","name":"Duplicate RGB"}),
+    );
+    call(
+        "effect_fork",
+        json!({"id":effect_id,"new_id":"local.sdk.fork","folder_name":"fork","name":"Fork RGB","author":"QA"}),
+    );
+    let archive =
+        call("effect_export", json!({"id":effect_id}))["structuredContent"]["base64"].clone();
+    assert!(archive.as_str().unwrap().len() > 500);
+    let mut update = template.clone();
+    update["manifest"]["versionCode"] = json!(2);
+    update["manifest"]["version"] = json!("1.0.1");
+    call("effect_update", update);
+    // Reimport a separate package only after source has been explicitly removed
+    // by the test owner (MCP does not expose destructive folder deletion).
+    fs::remove_dir_all(root.path().join("effects/rgb_split")).unwrap();
+    call("effect_import", json!({"base64":archive}));
+    let project = call(
+        "project_create",
+        json!({"title":"SDK QA","width":320,"height":200,"fps":30}),
+    )["structuredContent"]["id"]
+        .clone();
+    let layer = call(
+        "layer_add",
+        json!({"kind":"shape","shape":"Rectangle","name":"SDK rectangle"}),
+    )["structuredContent"]["layer"]["id"]
+        .clone();
+    let instance = call(
+        "effect_apply",
+        json!({"id":effect_id,"project_id":project,"layer_id":layer}),
+    )["structuredContent"]["effect_id"]
+        .clone();
+    call(
+        "effect_parameter_set",
+        json!({"project_id":project,"layer_id":layer,"effect_id":instance,"values":{"strength":0.8}}),
+    );
+    call(
+        "effect_keyframe_set",
+        json!({"project_id":project,"layer_id":layer,"effect_id":instance,"parameter":"strength","keyframes":[{"frame":0,"value":0.0},{"frame":20,"value":0.9}]}),
+    );
+    let result = call(
+        "project_preview",
+        json!({"project_id":project,"frame":20,"compare_layer_id":layer,"max_size":320}),
+    );
+    eprintln!(
+        "Native SDK project comparison {}",
+        result["structuredContent"]
+    );
+    assert!(
+        result["structuredContent"]["effect_check"]["changed_pixels"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "no native pixel effect"
+    );
+    assert!(result["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["type"] == "image"));
+    let second = call(
+        "effect_preview_frame",
+        json!({"project_id":project,"layer_id":layer,"frame":20,"max_size":320}),
+    );
+    assert_eq!(
+        result["structuredContent"]["effect_check"],
+        second["structuredContent"]["effect_check"]
+    );
+    let project_result = call("project_get", json!({}))["structuredContent"].clone();
+    assert!(project_result
+        .to_string()
+        .contains("custom:org.exocore.sdk.rgb_split"));
+    let expected = super::custom_fx::tools()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert!(expected.iter().all(|n| used.contains(n.as_str())));
+    assert!(invoke("effect_create", template)["isError"] == true);
+}
+
+#[test]
+#[ignore = "requires wgpu and ffmpeg"]
+fn custom_sdk_text_glow_export_parity() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let _lock = ENV_LOCK.lock().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let _env = ProjectEnvironment::set(
+        &root.path().join("active.json"),
+        Some(&root.path().join("library")),
+    );
+    let old = env::var_os("EXOMOTION_EFFECTS_DIR");
+    struct Reset(Option<std::ffi::OsString>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if let Some(s) = self.0.take() {
+                env::set_var("EXOMOTION_EFFECTS_DIR", s)
+            } else {
+                env::remove_var("EXOMOTION_EFFECTS_DIR");
+            }
+            crate::custom_effects::invalidate();
+        }
+    }
+    let _reset = Reset(old);
+    env::set_var("EXOMOTION_EFFECTS_DIR", root.path().join("creator/effects"));
+    let call = |name: &str, args: Value| {
+        let r = invoke(name, args);
+        assert_eq!(r["isError"], false, "{name} {}", r["content"][0]["text"]);
+        r
+    };
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../../ExoMotion/effects/text_glow/effect.json"
+    ))
+    .unwrap();
+    let id = manifest["id"].as_str().unwrap().to_owned();
+    call(
+        "effect_create",
+        json!({"manifest":manifest,"shaders":{"shader.wgsl":include_str!("../../../../ExoMotion/effects/text_glow/shader.wgsl")}}),
+    );
+    let archive = call("effect_export", json!({"id":id}))["structuredContent"]["base64"].clone();
+    // A completely separate recipient directory has no effect until imported.
+    env::set_var(
+        "EXOMOTION_EFFECTS_DIR",
+        root.path().join("recipient/effects"),
+    );
+    crate::custom_effects::invalidate();
+    assert_eq!(
+        call("effect_custom_list", json!({}))["structuredContent"]["effects"],
+        json!([])
+    );
+    call("effect_import", json!({"base64":archive}));
+    let project = call(
+        "project_create",
+        json!({"title":"Text glow QA","width":320,"height":200,"fps":24}),
+    )["structuredContent"]["id"]
+        .clone();
+    call("project_settings", json!({"duration_frames":24}));
+    let layer = call(
+        "layer_add",
+        json!({"kind":"text","name":"Text","text":"EXO","color":[220,240,255,255],"end_frame":24}),
+    )["structuredContent"]["layer"]["id"]
+        .clone();
+    let instance = call(
+        "effect_apply",
+        json!({"id":id,"project_id":project,"layer_id":layer}),
+    )["structuredContent"]["effect_id"]
+        .clone();
+    call(
+        "effect_keyframe_set",
+        json!({"project_id":project,"layer_id":layer,"effect_id":instance,"parameter":"strength","keyframes":[{"frame":0,"value":0.0},{"frame":12,"value":1.0}]}),
+    );
+    let preview = call(
+        "project_preview",
+        json!({"project_id":project,"frame":12,"max_size":320,"compare_layer_id":layer}),
+    );
+    assert!(
+        preview["structuredContent"]["effect_check"]["changed_pixels"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    let png = STANDARD
+        .decode(
+            preview["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["type"] == "image")
+                .unwrap()["data"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+    let expected = image::load_from_memory(&png).unwrap().to_rgba8();
+    // Reload native project/state from disk (the MCP editor does this for each call).
+    crate::custom_effects::invalidate();
+    let reopened = call(
+        "project_preview",
+        json!({"project_id":project,"frame":12,"max_size":320}),
+    );
+    assert_eq!(
+        reopened["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "image")
+            .unwrap()["data"],
+        preview["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "image")
+            .unwrap()["data"]
+    );
+    let job = call(
+        "project_export",
+        json!({"project_id":project,"format":"mp4","width":320,"chroma":"444"}),
+    )["structuredContent"]["id"]
+        .clone();
+    let start = std::time::Instant::now();
+    loop {
+        let s = call("export_status", json!({"id":job}))["structuredContent"].clone();
+        if s["progress"] == 100 {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 60, "export timeout: {s}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let mut bytes = Vec::new();
+    loop {
+        let part = call(
+            "export_download",
+            json!({"id":job,"offset":bytes.len(),"length":8192}),
+        )["structuredContent"]
+            .clone();
+        bytes.extend(
+            STANDARD
+                .decode(part["data_base64"].as_str().unwrap())
+                .unwrap(),
+        );
+        if part["eof"] == true {
+            break;
+        }
+    }
+    let movie = root.path().join("text_glow.mp4");
+    fs::write(&movie, &bytes).unwrap();
+    let result = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&movie)
+        .args([
+            "-vf",
+            "select=eq(n\\,12)",
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(result.stdout.len(), 320 * 200 * 3);
+    let mut err = 0u64;
+    let mut count = 0u64;
+    for (a, b) in expected.pixels().zip(result.stdout.chunks_exact(3)) {
+        for c in 0..3 {
+            let target = (u16::from(a[c]) * u16::from(a[3]) / 255) as u8;
+            err += u64::from(target.abs_diff(b[c]));
+            count += 1;
+        }
+    }
+    let mae = err as f64 / count as f64;
+    eprintln!("Text Glow recipient import and reopened preview matched; MP4 frame 12 RGB MAE={mae:.3}, changed_pixels={}",preview["structuredContent"]["effect_check"]["changed_pixels"]);
+    assert!(mae < 10., "Preview and encoded video mismatch: {mae}");
+    if let Some(dir) = env::var_os("EXOMOTION_SDK_QA_DIR") {
+        let p = std::path::PathBuf::from(dir);
+        fs::create_dir_all(&p).unwrap();
+        fs::write(p.join("Text-Glow-Native-Preview.png"), png).unwrap();
+        fs::write(p.join("Text-Glow-Native-Export.mp4"), bytes).unwrap();
+    }
 }

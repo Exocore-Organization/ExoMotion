@@ -228,6 +228,9 @@ use exomotion_shared::effect_runtime::{stage, Stage};
 
 fn active(e: &Effect, frame: f32) -> bool {
     let name = fx::key(e);
+    if name.starts_with(crate::custom_effects::PREFIX) {
+        return e.enabled && e.strength > 0.;
+    }
     if !e.enabled || e.strength <= 0. || stage(name) != Some(Stage::Raster) {
         return false;
     }
@@ -332,6 +335,9 @@ pub fn padding(
     for e in stack(layer, frame) {
         let strength = fx::value(e, "strength", frame, 0.15).clamp(0., 2.);
         pad += match fx::key(e) {
+            key if key.starts_with(crate::custom_effects::PREFIX) => {
+                egui::Vec2::splat(28. * unit.max(0.25))
+            }
             "flip"
                 if FLIP_PROJECTION
                     .iter()
@@ -487,6 +493,27 @@ fn apply_stack(
             continue;
         }
         let mut next = match fx::key(e) {
+            key if key.starts_with(crate::custom_effects::PREFIX) => {
+                match crate::custom_effects::lookup_cached(
+                    &key[crate::custom_effects::PREFIX.len()..],
+                )
+                .and_then(|s| {
+                    crate::custom_effects::render(
+                        &s,
+                        src,
+                        e,
+                        frame,
+                        grid.fps,
+                        layer.end_sec - layer.start_sec,
+                    )
+                }) {
+                    Ok(image) => image,
+                    Err(err) => {
+                        crate::custom_effects::report_error(err);
+                        continue;
+                    }
+                }
+            }
             "turbulentdisplace" => turbulent::render(src, e, frame, grid, layer.rotation),
             "videofeedback" | "datamosh" => feedback::render(src, layer, e, frame, grid),
             "shutterblur" => legacy_color::shutter(src, layer, e, frame, grid),

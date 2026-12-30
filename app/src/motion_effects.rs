@@ -32,6 +32,12 @@ fn ease(k: &Keyframe, t: f32) -> f32 {
 }
 
 pub fn key(effect: &Effect) -> &str {
+    if effect
+        .effect_type
+        .starts_with(crate::custom_effects::PREFIX)
+    {
+        return &effect.effect_type;
+    }
     exomotion_shared::effects::resolve_key(&effect.effect_type)
 }
 
@@ -299,6 +305,104 @@ pub fn controls(
     time: &mut ParameterTime,
     params: &[EffectParam],
 ) -> bool {
+    if let Some(id) = e.effect_type.strip_prefix(crate::custom_effects::PREFIX) {
+        let Ok(source) = crate::custom_effects::lookup_cached(id) else {
+            ui.colored_label(
+                theme::palette().danger,
+                "Missing Effect: import its source to restore",
+            );
+            return false;
+        };
+        let mut changed = false;
+        ui.small("Custom WGSL · GPU");
+        for p in &source.manifest.parameters {
+            ui.push_id(&p.id, |ui| {
+                if p.animatable && matches!(p.kind.as_str(), "float" | "angle" | "percentage") {
+                    changed |= number(
+                        ui,
+                        e,
+                        time,
+                        &p.id,
+                        &p.name,
+                        p.default.as_f64().unwrap_or(0.) as f32,
+                        p.min..=p.max,
+                    );
+                } else {
+                    let mut v = e.parameters.get(&p.id).unwrap_or(&p.default).clone();
+                    let edited = match p.kind.as_str() {
+                        "boolean" => {
+                            let mut n = v.as_bool().unwrap_or(false);
+                            let c = ui.checkbox(&mut n, &p.name).changed();
+                            if c {
+                                v = n.into()
+                            }
+                            c
+                        }
+                        "enum" => {
+                            let old = v.clone();
+                            egui::ComboBox::from_label(&p.name)
+                                .selected_text(
+                                    p.options
+                                        .get(v.as_u64().unwrap_or(0) as usize)
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                )
+                                .show_ui(ui, |ui| {
+                                    for (i, o) in p.options.iter().enumerate() {
+                                        ui.selectable_value(&mut v, (i as u64).into(), o);
+                                    }
+                                });
+                            old != v
+                        }
+                        _ if v.is_array() => {
+                            let mut c = false;
+                            ui.label(&p.name);
+                            if let Some(xs) = v.as_array_mut() {
+                                for x in xs {
+                                    let mut n = x.as_f64().unwrap_or(0.) as f32;
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut n)
+                                                .range(p.min..=p.max)
+                                                .speed(p.step),
+                                        )
+                                        .changed()
+                                    {
+                                        *x = n.into();
+                                        c = true
+                                    }
+                                }
+                            }
+                            c
+                        }
+                        _ => {
+                            let mut n = v.as_f64().unwrap_or(0.) as f32;
+                            let c = ui
+                                .add(
+                                    egui::Slider::new(&mut n, p.min..=p.max)
+                                        .text(&p.name)
+                                        .step_by(p.step as f64),
+                                )
+                                .changed();
+                            if c {
+                                v = if p.kind == "integer" {
+                                    (n.round() as i64).into()
+                                } else {
+                                    n.into()
+                                };
+                            }
+                            c
+                        }
+                    };
+                    if edited && p.check(&v).is_ok() {
+                        e.parameters.insert(p.id.clone(), v);
+                        changed = true;
+                    }
+                }
+            });
+        }
+        return changed;
+    }
     let mut changed = false;
     let mut slider = |ui: &mut egui::Ui,
                       e: &mut Effect,

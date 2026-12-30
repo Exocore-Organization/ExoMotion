@@ -651,7 +651,14 @@ fn capabilities(s: &EditorState, d: &EffectDefinition) -> Value {
 }
 fn effect_info(s: &EditorState, a: &Value, name: &str) -> Result<Value, String> {
     if name == "effect_get" {
-        let d = definition(s, a["effect_type"].as_str().unwrap())?;
+        let key = a["effect_type"].as_str().unwrap();
+        if let Some(id) = key.strip_prefix(crate::custom_effects::PREFIX) {
+            let source = crate::custom_effects::lookup(id)?;
+            return Ok(
+                json!({"key":key,"name":source.manifest.name,"category":source.manifest.category,"custom":true,"manifest":source.manifest,"preview_supported":crate::custom_effects::capabilities()["gpu"]["available"]}),
+            );
+        }
+        let d = definition(s, key)?;
         let duration = s
             .selected()
             .map(|l| l.end_sec - l.start_sec)
@@ -676,12 +683,34 @@ fn effect_info(s: &EditorState, a: &Value, name: &str) -> Result<Value, String> 
                 .is_none_or(|wanted| wanted == supported(&d.key))
         })
         .collect();
-    let offset = a["offset"].as_u64().unwrap_or(0).min(matches.len() as u64) as usize;
-    let limit = a["limit"].as_u64().unwrap_or(matches.len() as u64) as usize;
-    let rows: Vec<_> = matches.iter().skip(offset).take(limit)
-        .map(|d|json!({"runtime":capabilities(s,d),"key":d.key,"name":d.name,"description":d.description,"category":d.category,"preview_supported":supported(&d.key),"favorite":browser::favorite(s,&d.key,None)})).collect();
+    let mut rows = Vec::new();
+    if let Ok(sources) = crate::custom_effects::catalog_cached() {
+        let query = a["query"].as_str().unwrap_or("").to_ascii_lowercase();
+        if !sources.is_empty() {
+            let gpu = crate::custom_effects::capabilities()["gpu"]["available"] == true;
+            for source in sources {
+                let m = source.manifest;
+                let key = format!("{}{}", crate::custom_effects::PREFIX, m.id);
+                if a["category"].as_str().is_none_or(|c| c == m.category)
+                    && (query.is_empty()
+                        || format!("{} {} {}", m.name, m.author, m.id)
+                            .to_ascii_lowercase()
+                            .contains(&query))
+                    && (a["favorites_only"] != true || browser::favorite(s, &key, None))
+                    && a["preview_supported"].as_bool().is_none_or(|v| v == gpu)
+                {
+                    rows.push(json!({"key":key,"name":m.name,"description":m.description,"category":m.category,"author":m.author,"version":m.version,"custom":true,"preview_supported":gpu,"favorite":browser::favorite(s,&key,None)}));
+                }
+            }
+        }
+    }
+    rows.extend(matches.iter().map(|d|json!({"runtime":capabilities(s,d),"key":d.key,"name":d.name,"description":d.description,"category":d.category,"preview_supported":supported(&d.key),"favorite":browser::favorite(s,&d.key,None)})));
+    let count = rows.len();
+    let offset = a["offset"].as_u64().unwrap_or(0).min(count as u64) as usize;
+    let limit = a["limit"].as_u64().unwrap_or(count as u64) as usize;
+    let rows: Vec<_> = rows.into_iter().skip(offset).take(limit).collect();
     Ok(
-        json!({"count":matches.len(),"offset":offset,"returned":rows.len(),"categories":exomotion_shared::effects::CATEGORIES,"effects":rows}),
+        json!({"count":count,"offset":offset,"returned":rows.len(),"categories":exomotion_shared::effects::CATEGORIES,"custom_categories":crate::custom_effects::CATEGORIES,"effects":rows}),
     )
 }
 
@@ -712,6 +741,14 @@ fn effect_edit(s: &mut EditorState, a: &Value, name: &str) -> Result<Value, Stri
         .map(|l| l.end_sec - l.start_sec)
         .unwrap_or(s.duration_sec);
     if let Some(key) = a["effect_type"].as_str() {
+        if key.starts_with(crate::custom_effects::PREFIX) && name == "effect_favorite" {
+            crate::custom_effects::lookup(&key[crate::custom_effects::PREFIX.len()..])?;
+            let code = "";
+            if browser::favorite(s, key, Some(code)) != (a["favorite"] == true) {
+                browser::star(s, key, code);
+            }
+            return Ok(json!({"key":key,"preset":code,"favorite":a["favorite"]}));
+        }
         let d = definition(s, key)?;
         let code = a["preset"].as_str().unwrap_or("");
         let preset = browser::presets(d, duration)

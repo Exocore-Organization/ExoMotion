@@ -19,6 +19,9 @@ pub enum Format {
 // survive any further taps on the video header and must use its own cache key.
 #[cfg(not(target_os = "android"))]
 fn visual_effect(id: &str) -> bool {
+    if id.starts_with(crate::custom_effects::PREFIX) {
+        return true;
+    }
     let key = exomotion_shared::effects::resolve_key(id);
     key != "textblips" && exomotion_shared::effect_runtime::stage(key).is_some()
 }
@@ -329,6 +332,7 @@ impl Renderer {
         let state = &self.state;
         let (w, h) = self.size;
         let stage = Rect::from_min_size(Pos2::ZERO, Vec2::new(w as f32, h as f32));
+        crate::custom_effects::take_error();
         let mut out = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(stage),
@@ -351,6 +355,9 @@ impl Renderer {
                 );
             },
         );
+        if let Some(err) = crate::custom_effects::take_error() {
+            return Err(format!("Custom effect: {err}"));
+        }
         for (id, updates) in &out.textures_delta.set {
             for delta in updates {
                 let ImageData::Color(src) = &delta.image;

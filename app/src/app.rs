@@ -4894,15 +4894,70 @@ mod editor_checks {
                             );
                             right = r.right();
                         }
-                        for title in ["“Where do I start?”", "Getting started  ·  8 steps"] {
-                            let r = bounds(title);
+                        let guide_titles = ["“Where do I start?”", "Getting started  ·  8 steps"];
+                        let both_visible = |output: &egui::FullOutput| {
+                            guide_titles.iter().all(|title| output.shapes.iter().any(|s|
+                                matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == *title)))
+                        };
+                        let mut scrolled = None;
+                        // The official links may occupy the first screen on very
+                        // small phones. Verify that the onboarding guide is
+                        // reachable by scrolling, not necessarily above the fold.
+                        if !both_visible(&out) {
+                            for step in 0..20 {
+                                let mut raw = input();
+                                if step == 0 || step == 10 {
+                                    raw.events.push(egui::Event::PointerMoved(egui::pos2(
+                                        w / 2.,
+                                        h / 2.,
+                                    )));
+                                    raw.events.push(egui::Event::MouseWheel {
+                                        unit: egui::MouseWheelUnit::Point,
+                                        delta: Vec2::new(0., -160.),
+                                        phase: egui::TouchPhase::Move,
+                                        source: egui::MouseWheelSource::Unknown,
+                                        modifiers: Default::default(),
+                                    });
+                                }
+                                let next = ctx.run_ui(raw, |ui| home.home_ui(ui, &ctx));
+                                if both_visible(&next) {
+                                    scrolled = Some(next);
+                                    break;
+                                }
+                                next.drop_without_applying_deltas();
+                            }
+                        }
+                        let guide = scrolled.as_ref().unwrap_or(&out);
+                        assert!(
+                            both_visible(guide),
+                            "onboarding guide not reachable at {size:?}"
+                        );
+                        let visible: Vec<_> = guide
+                            .shapes
+                            .iter()
+                            .filter_map(|s| {
+                                if let egui::Shape::Text(t) = &s.shape {
+                                    Some((
+                                        t.galley.text(),
+                                        egui::Rect::from_min_size(t.pos, t.galley.size()),
+                                    ))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect();
+                        for title in guide_titles {
+                            let r = visible.iter().find(|(n, _)| *n == title).unwrap().1;
                             assert!(
-                                labels
+                                visible
                                     .iter()
                                     .filter(|(n, _)| *n == "View all ›")
                                     .all(|(_, b)| !r.intersects(*b)),
                                 "{title} at {size:?}"
                             );
+                        }
+                        if let Some(next) = scrolled {
+                            next.drop_without_applying_deltas();
                         }
                     }
                 }

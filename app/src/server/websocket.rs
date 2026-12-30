@@ -585,9 +585,14 @@ mod tests {
     fn oversized_messages_are_not_accepted() {
         let (port, server) = listener();
         let mut socket = connect(port, "/mcp/ws");
-        socket
-            .send(Message::Text("x".repeat(LIMIT + 1).into()))
-            .unwrap();
+        // The server may reject the frame from its header before the sender
+        // finishes writing the payload. Both an early broken pipe/reset and
+        // receiving a close are valid rejections; a normal reply is not.
+        if let Err(error) = socket.send(Message::Text("x".repeat(LIMIT + 1).into())) {
+            assert!(
+                matches!(error, Error::Io(ref e) if matches!(e.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::ConnectionAborted))
+            );
+        }
         assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
         drop(server);
     }

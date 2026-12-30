@@ -6,11 +6,11 @@ Read this before creating or revising a composition. Use the running editor's MC
 
 ## Choose a guide
 
-Call `skill_read` with a topic from this table. Each guide is also available at `/mcp/skills/<topic>` and via MCP resources. Read only the guides that apply to the current edit. For anime or reusable story artwork, read story_assets, list the private character/location library before uploading new artwork, and use stable IDs to reuse existing native assets; save only user-authorized new creations.
+Call `skill_read` with a topic from this table. Each guide is also available at `/mcp/skills/<topic>` and via MCP resources. Read only the guides that apply to the current edit. For anime or reusable story artwork, read story_assets and exojoint, list the private character/location library before uploading new artwork, and use stable IDs to reuse existing native assets; save only user-authorized new creations.
 
 | Task | Topics |
 | --- | --- |
-| Start safely | `projects`, `templates`, `media`, `story_assets` |
+| Start safely | `projects`, `templates`, `media`, `story_assets`, `exojoint` |
 | Build artwork | `edit_shape`, `vector`, `drawing`, `text` |
 | Style it | `color_fill`, `color_animation`, `border_shadow`, `blending_opacity`, `presets` |
 | Arrange the scene | `layers`, `edit_group`, `masks`, `null` |
@@ -20,6 +20,8 @@ Call `skill_read` with a topic from this table. Each guide is also available at 
 | Review and deliver | `preview`, `export`, `gallery` |
 
 Each JSON line is the params object of a tools/call request. Replace $A and $B with real sibling IDs from layer_list. The examples assume a 30 fps practice composition starting at zero, at least six seconds long. Use separate practice copies for independent exercises. For existing work preserve the user's timing, read layer_get first, and merge changes to arrays. Resolve $NEW and $N from layer_add.layer.id, $FX from layer_effect_add.id, $GROUP from layer_group.id and $PROJECT from editor_get.project.id. Never paste literal placeholder IDs into the editor. Stop on an error and check the active project before retrying.
+
+For 2D character joints, read rig2d: native editable cutouts with independent pivots, parenting, poses and saved rigs.
 
 ## What must stay editable
 

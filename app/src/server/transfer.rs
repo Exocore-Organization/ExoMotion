@@ -25,6 +25,7 @@ const TYPES: &[&str] = &[
     "model/mtl",
     "application/octet-stream",
     "application/zip",
+    "application/vnd.exomotion.exojoint+zip",
     "application/x-blender",
     "application/vnd.autodesk.fbx",
 ];
@@ -44,7 +45,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     vec![
         tool("media_list","Check before editing. Reports has_audio on originals, clip timing, mute flags, layer sources and fonts. For originals use project_export with format zip and this project_id.",&[],json!({"project_id":text})),
         tool("media_import","Upload a base64 data URL. Completed media are saved in Media and report asset_id and has_audio. Insert separately. Fonts are staged temporarily. Use media_upload for larger files.", &["name","data_url"],json!({"name":text,"data_url":text})),
-        tool("media_upload","Stage a chunk up to 384 KiB, independently encoded in base64. First chunk requires name, mime and total bytes. Continue with upload_id at next_offset. Media returns asset_id. For models and companions use an original filename and model MIME or application/octet-stream. Keep temporary upload_id for model_preflight and model_import.",&["data_base64","offset"],json!({"name":text,"mime":{"type":"string","enum":TYPES},"bytes":{"type":"integer","minimum":1,"maximum":crate::spatial::import::MODEL_BYTES},"data_base64":text,"offset":offset,"upload_id":text})),
+        tool("media_upload","Stage a chunk up to 384 KiB, independently encoded in base64. First chunk requires name, mime and total bytes. Continue with upload_id at next_offset. Media returns asset_id. For models and companions use an original filename and model MIME or application/octet-stream. Keep temporary upload_id for model_preflight and model_import. For a .exojoint package use application/vnd.exomotion.exojoint+zip or application/zip, then exojoint_validate/compile/save.",&["data_base64","offset"],json!({"name":text,"mime":{"type":"string","enum":TYPES},"bytes":{"type":"integer","minimum":1,"maximum":crate::spatial::import::MODEL_BYTES},"data_base64":text,"offset":offset,"upload_id":text})),
         tool("media_layer_add","Insert an uploaded image, MP4 or soundtrack into the active project at frame or the playhead. Use asset_id, upload_id or name plus data_url.",&[],asset.clone()),
         tool("audio_track_add",audio,&[],asset.clone()),
         tool("audio_clip_add",audio,&[],asset),
@@ -472,6 +473,43 @@ pub(super) fn model_status(id: &str, cancel: bool) -> Result<Value, String> {
         store.retain(|u| u.id != id);
     }
     Ok(result)
+}
+
+/// Copy one completed opaque .exojoint upload into a fresh anonymous file.
+/// A separate native compiler validates this declarative ZIP; it is never
+/// passed to a model importer or an arbitrary client-supplied path.
+pub(super) fn exojoint_upload(id: &str, limit: u64) -> Result<fs::File, String> {
+    let mut store = uploads()?;
+    let u = store
+        .iter_mut()
+        .find(|u| u.id == id)
+        .ok_or("Unknown or expired .exojoint upload")?;
+    if u.received != u.total {
+        return Err("Finish the .exojoint upload first".into());
+    }
+    if !matches!(
+        u.mime.as_str(),
+        "application/vnd.exomotion.exojoint+zip" | "application/zip" | "application/octet-stream"
+    ) || !u.name.to_ascii_lowercase().ends_with(".exojoint")
+        || u.total == 0
+        || u.total as u64 > limit
+    {
+        return Err("Expected a completed .exojoint package within its byte limit".into());
+    }
+    let mut output = tempfile::tempfile().map_err(|_| "Temporary package storage unavailable")?;
+    u.file
+        .rewind()
+        .map_err(|_| "Cannot read .exojoint upload")?;
+    let count = std::io::copy(&mut (&mut u.file).take(u.total as u64 + 1), &mut output)
+        .map_err(|_| "Cannot stage .exojoint upload")?;
+    if count != u.total as u64 {
+        return Err("Incomplete .exojoint upload".into());
+    }
+    output
+        .rewind()
+        .map_err(|_| "Cannot rewind .exojoint package")?;
+    u.touched = Instant::now();
+    Ok(output)
 }
 
 // Never pass client paths or file URLs to a decoder. Use a private directory

@@ -92,6 +92,8 @@ pub struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pivot: Option<crate::rig::Pivot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rig2d: Option<crate::rig::JointLabel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<std::sync::Arc<crate::spatial::Model>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model_origin_sec: Option<f32>,
@@ -833,7 +835,7 @@ fn remove_layers_recursive(layers: &mut Vec<Layer>, ids: &std::collections::Hash
     });
 }
 
-fn regenerate_layer_ids(layer: &mut Layer, mapping: &mut Vec<(LayerId, LayerId)>) {
+pub(crate) fn regenerate_layer_ids(layer: &mut Layer, mapping: &mut Vec<(LayerId, LayerId)>) {
     let previous_id = layer.id.clone();
     layer.id = unique_id(if layer.is_group { "group" } else { "layer" });
     mapping.push((previous_id, layer.id.clone()));
@@ -1113,6 +1115,7 @@ impl Layer {
             is_group: kind == LayerKind::Group,
             binding: None,
             pivot: None,
+            rig2d: None,
             model: None,
             model_origin_sec: None,
             group_mode: GroupMode::Normal,

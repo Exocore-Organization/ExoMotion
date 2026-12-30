@@ -72,6 +72,17 @@ pub(crate) struct Binding {
     locked: bool,
 }
 
+/// Named rigid cutout joint, stored alongside the native layer and binding.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct JointLabel {
+    pub(crate) joint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) rig_name: Option<String>,
+    // A detached/deleted joint cannot make a supposedly complete rig silently partial.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) expected_joints: Vec<String>,
+}
+
 /// The local anchor and its fixed compensation are in project pixels.
 /// Moving the anchor preserves the pose at the current frame, including shear.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

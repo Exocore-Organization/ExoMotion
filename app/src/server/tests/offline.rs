@@ -518,6 +518,7 @@ fn mcp_all_tools_over_http() {
     assert_eq!(starter["committed"], false);
     assert!(starter["stats"]["triangles"].as_u64().unwrap() > 40);
     studio_workflow(&mut tool);
+    super::rig2d::exercise(&mut tool);
     let expected: BTreeSet<_> = catalog
         .as_array()
         .unwrap()
@@ -526,6 +527,7 @@ fn mcp_all_tools_over_http() {
         .filter(|name| {
             !super::custom_fx::handles(name)
                 && !super::story_assets::handles(name)
+                && !super::exojoint::handles(name)
                 && (!super::templates::handles(name) || *name == "template_list")
         })
         .collect();
@@ -1819,7 +1821,10 @@ fn task_skills_execute_against_isolated_mcp_projects() {
             // documented tool schema; exercise safe discovery here. Dedicated
             // template and story tests cover the actual install/open/restore
             // and immutable series workflows with isolated real fixtures.
-            if matches!(skill.topic, "templates" | "story_assets") {
+            if matches!(
+                skill.topic,
+                "templates" | "story_assets" | "rig2d" | "exojoint"
+            ) {
                 let catalog = tool_catalog();
                 for line in skill.body.lines().filter(|line| line.starts_with('{')) {
                     let example: Value = serde_json::from_str(line).unwrap();
@@ -1835,9 +1840,12 @@ fn task_skills_execute_against_isolated_mcp_projects() {
                 }
                 if skill.topic == "templates" {
                     assert_eq!(call("template_list", json!({}))["templates"], json!([]));
-                } else {
+                } else if skill.topic == "story_assets" {
                     assert_eq!(call("story_asset_list", json!({}))["assets"], json!([]));
                     assert_eq!(call("story_series_list", json!({}))["series"], json!([]));
+                } else if skill.topic == "exojoint" {
+                    assert!(call("exojoint_schema_get", json!({}))["schema"].is_object());
+                    assert_eq!(call("exojoint_list", json!({}))["packages"], json!([]));
                 }
                 continue;
             }

@@ -200,6 +200,8 @@ fn allowed(tool: &str) -> bool {
     super::custom_fx::remote_allowed(tool)
         || super::transfer::handles(tool)
         || super::scene::handles(tool)
+        || super::rig2d::handles(tool)
+        || super::exojoint::handles(tool)
         || (super::templates::handles(tool) && tool != "template_delete")
         || matches!(
             tool,

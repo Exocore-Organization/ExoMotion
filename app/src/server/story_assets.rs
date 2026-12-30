@@ -45,7 +45,7 @@ impl Kind {
         }
     }
 }
-fn slug(s: &str) -> bool {
+pub(super) fn slug(s: &str) -> bool {
     let reserved = [
         "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
         "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
@@ -213,7 +213,7 @@ impl Manifest {
 fn reason(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-fn real_dir(path: &Path, create: bool) -> Result<(), String> {
+pub(super) fn real_dir(path: &Path, create: bool) -> Result<(), String> {
     if create {
         match fs::create_dir(path) {
             Ok(()) => {}
@@ -226,7 +226,7 @@ fn real_dir(path: &Path, create: bool) -> Result<(), String> {
     }
     Ok(())
 }
-fn story_root() -> Result<PathBuf, String> {
+pub(super) fn story_root() -> Result<PathBuf, String> {
     crate::storage::story_assets_root()
 }
 fn category(root: &Path, kind: Kind, create: bool) -> Result<PathBuf, String> {
@@ -234,11 +234,11 @@ fn category(root: &Path, kind: Kind, create: bool) -> Result<PathBuf, String> {
     real_dir(&dir, create)?;
     Ok(dir)
 }
-fn target(root: &Path, id: &str, create_category: bool) -> Result<PathBuf, String> {
+pub(super) fn target(root: &Path, id: &str, create_category: bool) -> Result<PathBuf, String> {
     let (kind, key) = parse_id(id)?;
     Ok(category(root, kind, create_category)?.join(key))
 }
-fn lock(root: &Path) -> Result<fs::File, String> {
+pub(super) fn lock(root: &Path) -> Result<fs::File, String> {
     let path = root.join(".story.lock");
     match path.symlink_metadata() {
         Ok(m) if !m.is_file() => return Err("Invalid story library lock".into()),
@@ -641,6 +641,18 @@ fn list(a: &Value) -> Result<Value, String> {
                 continue;
             };
             let id = format!("{}/{}", kind.singular(), key);
+            // An independent portable 2D rig/reference may live in a character
+            // folder without a 3D story asset. Discover it with exojoint_list.
+            if kind == Kind::Character
+                && !item.path().join(META_NAME).exists()
+                && item
+                    .path()
+                    .join(format!("{key}.exojoint"))
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file())
+            {
+                continue;
+            }
             match manifest(&root, &id) {
                 Ok((_, m))
                     if q.is_empty()

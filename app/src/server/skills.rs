@@ -56,6 +56,7 @@ pub(super) const ALL: &[Skill] = &[
     topic!("edit_group", "Editing children and moving groups"),
     topic!("masks", "Mask, exclude and stencil order"),
     topic!("border_shadow", "Stroke trim, borders and shadows"),
+    topic!("rig2d", "Named 2D character cutout joints and poses"),
     topic!("transform", "Position, scale, pivot and rotation"),
     topic!("keyframes", "Independent channels and cubic curves"),
     topic!("camera", "Camera view and depth"),
@@ -75,6 +76,7 @@ pub(super) const ALL: &[Skill] = &[
         "story_assets",
         "Reuse durable private story characters and locations"
     ),
+    topic!("exojoint", "Compile portable editable 2D cutout characters"),
     topic!("color_animation", "Animated palette changes"),
 ];
 pub(super) fn find(topic: &str) -> Option<&'static Skill> {

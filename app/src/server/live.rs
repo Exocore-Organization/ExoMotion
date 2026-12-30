@@ -147,6 +147,8 @@ pub(super) fn run(name: &str, args: &Value) -> Result<Value, String> {
         | "model_library_open" | "model_import" | "media3d_import" | "story_asset_open" => {
             "3D scene updated"
         }
+        "rig2d_create" | "rig2d_pose" | "rig2d_add" => "2D character rig updated",
+        "exojoint_compile" => "2D rig compiled",
         "layer_add" => "Layer added",
         "layer_delete" => "Layer removed",
         "layer_move" => "Layers reordered",

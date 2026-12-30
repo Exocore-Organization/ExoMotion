@@ -432,8 +432,27 @@ Read the scene3d skill first. Use media_upload with the original filenames. Subs
 {"name":"story_asset_open","arguments":{"id":"character/lia","project_id":"PROJECT"}}
 {"name":"story_asset_restore_sources","arguments":{"id":"character/lia"}}
 {"name":"story_asset_thumbnail","arguments":{"id":"character/lia"}}
+{"name":"exojoint_schema_get","arguments":{}}
+{"name":"exojoint_list","arguments":{}}
+{"name":"exojoint_validate","arguments":{"upload_id":"UPLOAD-ID"}}
+{"name":"exojoint_compile","arguments":{"project_id":"PROJECT","saved_id":"character/lolo-isidro","start_frame":0,"validate_only":true}}
+{"name":"exojoint_save","arguments":{"expected_id":"character/lolo-isidro","upload_id":"UPLOAD-ID"}}
 {"name":"story_series_list","arguments":{}}
 {"name":"story_series_get","arguments":{"id":"lia-stories"}}
 {"name":"story_series_save","arguments":{"id":"lia-stories","title":"Lia Stories","part":1,"project_id":"PROJECT","summary":"Lia visits the park.","last_scene":"Lia reaches the bridge.","asset_ids":["character/lia","location/park"],"next_hook":"A new friend arrives."}}
 {"name":"model_preflight","arguments":{"upload_ids":["MODEL"],"background":true}}
 {"name":"model_import_status","arguments":{"job_id":"JOB"}}
+
+
+## Native 2D cutout rigs
+
+Create separate native layers for each independently articulated part. Use the actual IDs returned by image_add/layer_add. Read skill topic rig2d; no segmentation or skin bending is claimed.
+
+```json
+{"name":"rig2d_create","arguments":{"project_id":"PROJECT","name":"Traveler","root_layer_id":"TORSO","root_joint":"torso","root_pivot_px":[0,20],"joints":[{"joint":"head","layer_id":"HEAD","parent":"torso","pivot_px":[0,30]},{"joint":"upper_arm_l","layer_id":"UPPER_ARM","parent":"torso","pivot_px":[0,-25]},{"joint":"forearm_l","layer_id":"FOREARM","parent":"upper_arm_l","pivot_px":[0,-18]}],"validate_only":true}}
+{"name":"rig2d_list","arguments":{"project_id":"PROJECT"}}
+{"name":"rig2d_get","arguments":{"project_id":"PROJECT","rig_id":"TORSO","frame":12}}
+{"name":"rig2d_pose","arguments":{"project_id":"PROJECT","rig_id":"TORSO","frame":12,"easing":"ease-in-out","joints":[{"joint":"head","rotation":12},{"joint":"forearm_l","rotation":-40}]}}
+{"name":"rig2d_save","arguments":{"project_id":"PROJECT","rig_id":"TORSO","name":"Traveler rig"}}
+{"name":"rig2d_add","arguments":{"project_id":"PROJECT","element_id":"ELEMENT","validate_only":true}}
+```

@@ -18,6 +18,18 @@ const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const RELEASES: &str = "https://github.com/Exocore-Organization/ExoMotion/releases";
 type Response<T> = Result<T, String>;
 
+#[cfg(any(target_os = "android", test))]
+fn android_abi(arch: &str) -> Option<&'static str> {
+    // This identifies the installed native binary, not the phone's preferred ABI.
+    match arch {
+        "arm" => Some("armeabi-v7a"),
+        "aarch64" => Some("arm64-v8a"),
+        "x86" => Some("x86"),
+        "x86_64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
 fn latest(body: &str) -> Response<Option<Version>> {
     let data: Value = serde_json::from_str(body).map_err(|_| "Invalid GitHub reply")?;
     if data["draft"] == true || data["prerelease"] == true {
@@ -203,6 +215,11 @@ pub(super) struct Panel {
     notes: [Option<Response<String>>; 2],
     pub(super) update_status: String,
     available: Option<Version>,
+    update_progress: Option<Value>,
+    #[cfg(target_os = "android")]
+    update_poll_at: Option<Instant>,
+    #[cfg(test)]
+    capture_android_update: bool,
 }
 impl Panel {
     pub(super) fn start(&mut self, ctx: &egui::Context, port: Option<u16>, owner: bool) {
@@ -707,7 +724,146 @@ impl Panel {
             };
         }
     }
+    fn android_update_ui(&self) -> bool {
+        #[cfg(test)]
+        if self.capture_android_update {
+            return true;
+        }
+        cfg!(target_os = "android")
+    }
+
+    #[cfg(test)]
+    pub(super) fn capture_update(&mut self, downloading: bool) {
+        self.capture_android_update = true;
+        self.available = Some(Version::new(1, 1, 2));
+        if downloading {
+            self.update_progress = Some(
+                json!({"state":"downloading","downloaded":19200000,"total":46688173,"message":"Downloading ExoMotion-32bit-release.apk"}),
+            );
+        }
+    }
+
+    fn start_update(&mut self, ctx: &egui::Context, version: &Version) {
+        #[cfg(target_os = "android")]
+        {
+            let result = android_abi(std::env::consts::ARCH)
+                .ok_or_else(|| "Unsupported installed architecture.".to_owned())
+                .and_then(|abi| crate::android::start_app_update(&format!("v{version}"), abi));
+            self.update_progress = Some(match result {
+                Ok(()) => {
+                    json!({"state":"downloading","message":"Preparing official update…","downloaded":0,"total":0})
+                }
+                Err(e) => json!({"state":"error","message":e}),
+            });
+            ctx.request_repaint();
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            ctx.open_url(egui::OpenUrl::new_tab(format!("{RELEASES}/tag/v{version}")));
+            self.available = None;
+        }
+    }
+
+    fn update_modal(&mut self, ctx: &egui::Context, version: Version, width: f32) {
+        let p = theme::palette();
+        let android = self.android_update_ui();
+        let progress = self.update_progress.clone().unwrap_or(Value::Null);
+        let phase = progress["state"].as_str().unwrap_or("available");
+        let showing_progress = !matches!(phase, "available" | "error" | "cancelled" | "complete");
+        let modal = egui::Modal::new(egui::Id::unique("new-release"))
+            .frame(egui::Frame::new().fill(p.panel).inner_margin(18).corner_radius(16).stroke(egui::Stroke::new(1.,p.border)))
+            .show(ctx, |ui| {
+                ui.set_width(width.min(382.));
+                ui.spacing_mut().item_spacing.y = 9.;
+                ui.horizontal(|ui| {
+                    let (r,_) = ui.allocate_exact_size(Vec2::splat(43.),egui::Sense::hover());
+                    widgets::paint_icon(ui.painter(),widgets::Icon::Brand,r,p.text);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("EXOMOTION").font(theme::font_semibold(12.)).color(p.text_muted));
+                        ui.label(RichText::new("Official update").font(theme::font_bold(19.)).color(p.text));
+                    });
+                });
+                ui.add_space(3.);
+                ui.label(RichText::new(if phase == "available" {"A new version is ready"} else if phase == "error" {"Update interrupted"} else if phase == "complete" {"You're up to date"} else {"Updating ExoMotion"}).font(theme::font_extrabold(21.)).color(p.text));
+                egui::Frame::new().fill(p.surface).corner_radius(10).inner_margin(12).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("INSTALLED").size(10.).color(p.text_muted));
+                            ui.label(RichText::new(format!("v{CURRENT}")).font(theme::font_semibold(14.)).color(p.text));
+                        });
+                        ui.label(RichText::new("→").size(18.).color(p.text_muted));
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("AVAILABLE").size(10.).color(p.text_muted));
+                            ui.label(RichText::new(format!("v{version}")).font(theme::font_semibold(14.)).color(p.accent));
+                        });
+                    });
+                });
+                if phase == "available" {
+                    hint(ui,if android {"Download the matching APK right here. Android will ask you to confirm installation. Your projects and settings stay intact."} else {"Get the official installer for your device. Your projects and settings stay intact."});
+                    if primary(ui,"Update now",false) { self.start_update(ctx,&version); }
+                    if ui.add_sized([ui.available_width(),36.],egui::Button::new("Later").corner_radius(9)).clicked() { self.available=None; }
+                } else {
+                    let message = progress["message"].as_str().unwrap_or("Preparing your update…");
+                    hint(ui,message);
+                    let downloaded = progress["downloaded"].as_u64().unwrap_or(0);
+                    let total = progress["total"].as_u64().unwrap_or(0);
+                    if matches!(phase,"downloading"|"verifying"|"installing") {
+                        let fraction = if total>0 { (downloaded as f32/total as f32).clamp(0.,1.) } else {0.};
+                        ui.add(egui::ProgressBar::new(fraction).desired_width(ui.available_width()).show_percentage().animate(total==0));
+                        if total>0 {
+                            ui.label(RichText::new(format!("{:.1} / {:.1} MB", downloaded as f64/1_000_000.,total as f64/1_000_000.)).size(12.).color(p.text_muted));
+                        }
+                    }
+                    if matches!(phase,"ready"|"permission"|"confirmation") {
+                        if primary(ui,if phase=="permission"{"Allow installation"} else if phase=="confirmation"{"Open Android installer"} else {"Install update"},false) {
+                            #[cfg(target_os="android")]
+                            if let Err(e)=crate::android::app_update_action(true) {self.update_progress=Some(json!({"state":"error","message":e}));}
+                        }
+                    }
+                    if matches!(phase,"error"|"cancelled") {
+                        if primary(ui,"Try again",false) {self.start_update(ctx,&version);}
+                    }
+                    if !matches!(phase,"installing"|"confirmation") {
+                        if ui.add_sized([ui.available_width(),36.],egui::Button::new(if showing_progress {"Cancel"} else {"Close"}).corner_radius(9)).clicked() {
+                            #[cfg(target_os="android")]
+                            if showing_progress {let _=crate::android::app_update_action(false);}
+                            if !showing_progress {self.available=None;self.update_progress=None;}
+                        }
+                    }
+                }
+            });
+        if modal.should_close() && !showing_progress {
+            self.available = None;
+            self.update_progress = None;
+        }
+    }
+
     pub(super) fn show(&mut self, ctx: &egui::Context, home: bool) {
+        #[cfg(target_os = "android")]
+        if self.update_progress.as_ref().is_some_and(|v| {
+            matches!(
+                v["state"].as_str().unwrap_or(""),
+                "downloading"
+                    | "verifying"
+                    | "ready"
+                    | "permission"
+                    | "installing"
+                    | "confirmation"
+            )
+        }) {
+            if self
+                .update_poll_at
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(250))
+            {
+                self.update_poll_at = Some(Instant::now());
+                match crate::android::app_update_status() {
+                    Ok(status) => self.update_progress = Some(status),
+                    Err(e) => self.update_progress = Some(json!({"state":"error","message":e})),
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
         if let Some(result) = self.checking.as_ref().and_then(|r| r.try_recv().ok()) {
             self.checking = None;
             self.update_status = match result {
@@ -794,32 +950,7 @@ impl Panel {
             }
         } else if home {
             if let Some(version) = self.available.clone() {
-                let modal = egui::Modal::new(egui::Id::unique("new-release")).show(ctx, |ui| {
-                    ui.set_width(width);
-                    ui.heading(format!("ExoMotion v{version} is available"));
-                    ui.label(format!(
-                        "You’re using v{CURRENT}. Open the GitHub release to download the update."
-                    ));
-                    ui.add_space(8.);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("Later").clicked() {
-                            self.available = None;
-                        }
-                        if ui.button("Update Now").clicked() {
-                            let url = format!("{RELEASES}/tag/v{version}");
-                            #[cfg(target_os = "android")]
-                            if let Err(e) = crate::android::open_url(&url) {
-                                self.update_status = e;
-                            }
-                            #[cfg(not(target_os = "android"))]
-                            ctx.open_url(egui::OpenUrl::new_tab(url));
-                            self.available = None;
-                        }
-                    });
-                });
-                if modal.should_close() {
-                    self.available = None;
-                }
+                self.update_modal(ctx, version, width);
             }
         }
     }
@@ -916,6 +1047,14 @@ mod tests {
         }
     }
 
+    #[test]
+    fn installed_abi_not_device_preference() {
+        assert_eq!(android_abi("arm"), Some("armeabi-v7a"));
+        assert_eq!(android_abi("aarch64"), Some("arm64-v8a"));
+        assert_eq!(android_abi("x86"), Some("x86"));
+        assert_eq!(android_abi("x86_64"), Some("x86_64"));
+        assert_eq!(android_abi("riscv64"), None);
+    }
     #[test]
     fn only_newer_stable_releases_prompt() {
         let current = Version::parse(CURRENT).unwrap();

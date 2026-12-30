@@ -1,6 +1,6 @@
 //! Home feed, animated artwork and the compact navigation shared by both clients.
 use super::*;
-use egui::{pos2, vec2, Align2, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Pos2, Rect, Sense, Stroke, Ui};
 use std::f32::consts::TAU;
 
 const NAVY: Color32 = Color32::from_rgb(30, 33, 58);
@@ -28,7 +28,6 @@ fn serif(size: f32) -> egui::FontId {
 #[derive(Default)]
 pub(super) struct Feed {
     pub reduced: bool,
-    pub show_all: bool,
     pub lesson: Option<usize>,
     pub info: Option<&'static str>,
     pub profile: bool,
@@ -408,18 +407,231 @@ fn feature(ui: &mut Ui, app: &mut MotionApp) {
         });
     });
 }
+const OFFICIAL_SITE: &str = "https://exocore-docs.vercel.app/";
+const SOCIAL_LINKS: [(&str, &str); 4] = [
+    (
+        "YouTube",
+        "https://youtube.com/@exocoreai?si=2YpsWw5sGXmc74QG",
+    ),
+    ("Facebook", "https://www.facebook.com/share/1CdhZpRXpw/"),
+    ("TikTok", "https://tiktok.com/@exocoreai"),
+    ("Discord", "https://discord.gg/TWkKNPVVJF"),
+];
+
+fn open_official(ui: &Ui, app: &mut MotionApp, url: &'static str) {
+    #[cfg(target_os = "android")]
+    if let Err(err) = crate::android::open_official_link(url) {
+        app.status = err;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+    }
+    #[cfg(target_os = "android")]
+    let _ = ui;
+}
+
+fn external_arrow(painter: &egui::Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.6, color);
+    painter.line_segment([center + vec2(-4., 4.), center + vec2(4., -4.)], stroke);
+    painter.line_segment([center + vec2(-2., -4.), center + vec2(4., -4.)], stroke);
+    painter.line_segment([center + vec2(4., -4.), center + vec2(4., 2.)], stroke);
+}
+
+fn social_glyph(painter: &egui::Painter, center: Pos2, i: usize) {
+    match i {
+        0 => {
+            painter.rect_filled(
+                Rect::from_center_size(center, vec2(25., 18.)),
+                5,
+                Color32::from_rgb(232, 39, 49),
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    center + vec2(-3., -5.),
+                    center + vec2(6., 0.),
+                    center + vec2(-3., 5.),
+                ],
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
+        }
+        1 => {
+            painter.circle_filled(center, 12., Color32::from_rgb(28, 108, 237));
+            painter.text(
+                center + vec2(1., 2.),
+                Align2::CENTER_CENTER,
+                "f",
+                theme::font_extrabold(23.),
+                Color32::WHITE,
+            );
+        }
+        2 => {
+            painter.rect_filled(
+                Rect::from_center_size(center, Vec2::splat(24.)),
+                6,
+                Color32::from_rgb(14, 18, 22),
+            );
+            for (offset, color) in [
+                (vec2(1., 0.), Color32::from_rgb(255, 75, 117)),
+                (vec2(-1., -1.), Color32::from_rgb(62, 216, 217)),
+                (Vec2::ZERO, Color32::WHITE),
+            ] {
+                let c = center + offset;
+                painter.circle_filled(c + vec2(-4., 5.), 3.6, color);
+                painter.line_segment(
+                    [c + vec2(-0.5, 5.), c + vec2(-0.5, -7.)],
+                    Stroke::new(2.9, color),
+                );
+                painter.line_segment(
+                    [c + vec2(-0.5, -7.), c + vec2(5.5, -3.)],
+                    Stroke::new(2.9, color),
+                );
+            }
+        }
+        _ => {
+            painter.rect_filled(
+                Rect::from_center_size(center, Vec2::splat(24.)),
+                6,
+                Color32::from_rgb(88, 101, 242),
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    center + vec2(-8., 4.),
+                    center + vec2(-7., -4.),
+                    center + vec2(-3., -6.),
+                    center + vec2(-2., -3.),
+                    center + vec2(2., -3.),
+                    center + vec2(3., -6.),
+                    center + vec2(7., -4.),
+                    center + vec2(8., 4.),
+                    center + vec2(4., 6.),
+                    center + vec2(2., 3.),
+                    center + vec2(-2., 3.),
+                    center + vec2(-4., 6.),
+                ],
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
+            for dx in [-3., 3.] {
+                painter.circle_filled(center + vec2(dx, 0.), 1.4, Color32::from_rgb(88, 101, 242));
+            }
+        }
+    }
+}
+
+fn official_links(ui: &mut Ui, app: &mut MotionApp) {
+    let p = theme::palette();
+    card().corner_radius(13).inner_margin(14).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new("EXOCORE  /  OFFICIAL")
+                .font(theme::font_semibold(11.))
+                .color(p.text_muted),
+        );
+        ui.add_space(5.);
+        ui.label(
+            RichText::new("Stay connected")
+                .font(theme::font_extrabold(22.))
+                .color(ink()),
+        );
+        ui.label(
+            RichText::new("Documentation, updates & community")
+                .size(12.)
+                .color(p.text_muted),
+        );
+        ui.add_space(13.);
+        let width = ui.available_width();
+        let (r, response) = ui.allocate_exact_size(vec2(width, 64.), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "Official website")
+        });
+        let pen = ui.painter_at(r);
+        let green = Color32::from_rgb(3, 172, 118);
+        let bg = if p.panel == Color32::WHITE {
+            Color32::from_rgb(229, 248, 239)
+        } else {
+            Color32::from_rgb(21, 50, 44)
+        };
+        pen.rect_filled(r, 10, bg);
+        pen.rect_stroke(
+            r,
+            10,
+            Stroke::new(
+                if response.hovered() || response.has_focus() {
+                    2.
+                } else {
+                    1.
+                },
+                green,
+            ),
+            egui::StrokeKind::Inside,
+        );
+        widgets::paint_icon(
+            &pen,
+            widgets::Icon::Brand,
+            Rect::from_center_size(r.left_center() + vec2(22., 0.), Vec2::splat(29.)),
+            ink(),
+        );
+        let left = r.left() + 45.;
+        pen.text(
+            pos2(left, r.top() + 22.),
+            Align2::LEFT_CENTER,
+            "Official website",
+            theme::font_semibold(if width < 215. { 12. } else { 14. }),
+            ink(),
+        );
+        pen.text(
+            pos2(left, r.top() + 42.),
+            Align2::LEFT_CENTER,
+            "exocore-docs.vercel.app",
+            theme::font_regular(if width < 215. { 8.5 } else { 11. }),
+            p.text_muted,
+        );
+        external_arrow(&pen, r.right_center() - vec2(17., 0.), green);
+        if response.on_hover_text(OFFICIAL_SITE).clicked() {
+            open_official(ui, app, OFFICIAL_SITE);
+        }
+        ui.add_space(10.);
+        let columns = if width < 350. { 2 } else { 4 };
+        let gap = 7.;
+        let w = (width - gap * (columns - 1) as f32) / columns as f32;
+        for (row_index, row) in SOCIAL_LINKS.chunks(columns).enumerate() {
+            if row_index != 0 {
+                ui.add_space(gap);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (j, (label, url)) in row.iter().enumerate() {
+                    let i = row_index * columns + j;
+                    let (r, response) = ui.allocate_exact_size(vec2(w, 58.), Sense::click());
+                    response.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, *label)
+                    });
+                    let pen = ui.painter_at(r);
+                    pen.rect_filled(r, 10, p.surface);
+                    if response.hovered() || response.has_focus() {
+                        pen.rect_stroke(r, 10, Stroke::new(1.5, green), egui::StrokeKind::Inside);
+                    }
+                    social_glyph(&pen, pos2(r.center().x, r.top() + 20.), i);
+                    pen.text(
+                        pos2(r.center().x, r.top() + 43.),
+                        Align2::CENTER_CENTER,
+                        *label,
+                        theme::font_medium(if w < 74. { 10. } else { 12. }),
+                        ink(),
+                    );
+                    if response.on_hover_text(*url).clicked() {
+                        open_official(ui, app, url);
+                    }
+                }
+            });
+        }
+    });
+}
+
 fn recent(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
-    if draw_section_header(ui, "Explore Templates", true) {
-        app.page = ProjectPage::Templates;
-    }
-    if let Some(i) = draw_template_circles(
-        ui,
-        is_home_mobile_layout(ctx.content_rect().width()),
-        &app.search_text,
-    ) {
-        sample(ctx, app, i + 4);
-    }
-    ui.add_space(22.);
     if draw_section_header(ui, "Latest projects", true) {
         app.page = ProjectPage::Projects;
         app.library_section = LibrarySection::Projects;
@@ -446,11 +658,15 @@ pub(super) fn feed(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
             });
             ui.vertical(|ui| {
                 ui.set_width(width - left - 24.);
+                official_links(ui, app);
+                ui.add_space(20.);
                 recent(ui, ctx, app);
             });
         });
     } else {
         ui.add_space(10.);
+        official_links(ui, app);
+        ui.add_space(18.);
         welcome(ui, app);
         ui.add_space(18.);
         feature(ui, app);
@@ -635,46 +851,8 @@ fn starter(index: usize) -> Project {
     p
 }
 fn example(index: usize) -> Result<Project, String> {
-    if index == 4 + PRESETS.len() {
-        let mut project = crate::templates::magnetic()?;
-        project
-            .metadata
-            .insert("exoalign.library.template".into(), true.into());
-        return Ok(project);
-    }
-    let mut project = starter(index);
-    if let Some(i) = index.checked_sub(4) {
-        let key = PRESETS.get(i).ok_or("Unknown preset")?;
-        project.title = TEMPLATES[i].0.into();
-        project
-            .metadata
-            .insert("exoalign.library.template".into(), true.into());
-        let mut state = EditorState::new(project, None);
-        if *key == "exposure" {
-            use base64::{engine::general_purpose::STANDARD, Engine};
-            let bytes = include_bytes!("../../assets/effect-chart.png");
-            let url = format!("data:image/png;base64,{}", STANDARD.encode(bytes));
-            let asset = crate::media::Asset::from_url("Color chart.png", &url)?;
-            state.layers.clear();
-            asset.insert(&egui::Context::default(), &mut state)?;
-        }
-        state.select_layer(Some(state.layers[0].id.clone()));
-        if !inspector::add_catalog_effect(&mut state, key) {
-            return Err(format!("Could not load {key}"));
-        }
-        if *key == "exposure" {
-            let effect = &mut state.layers[0].effects[0];
-            for (frame, val) in [(0, 0.), (54, 1.), (119, -0.5)] {
-                crate::motion_effects::edit_number(effect, "exposure", frame, val, false);
-                if frame == 0 {
-                    crate::motion_effects::edit_number(effect, "exposure", frame, val, true);
-                }
-            }
-        }
-        state.sync_project()?;
-        project = state.project;
-    }
-    Ok(project)
+    // The guided lesson example is separate from the public template catalog.
+    Ok(starter(index))
 }
 fn sample(ctx: &egui::Context, app: &mut MotionApp, index: usize) {
     let project = match example(index) {
@@ -754,116 +932,6 @@ fn info(ctx: &egui::Context, app: &mut MotionApp, page: &str) {
     }
 }
 
-pub(super) const PRESETS: [&str; 6] = [
-    "flip",
-    "turbulentdisplace",
-    "pyramid",
-    "particles",
-    "exposure",
-    "boxblur",
-];
-pub(super) fn project_templates(ui: &mut Ui, app: &mut MotionApp) {
-    if draw_section_header(ui, "Templates", true) {
-        app.page = ProjectPage::Templates;
-    }
-    preset_cards(ui, app, true);
-}
-
-fn preset_cards(ui: &mut Ui, app: &mut MotionApp, compact: bool) {
-    let ctx = ui.ctx().clone();
-    let p = theme::palette();
-    let all = !compact && app.feed.show_all;
-    let q = app.search_text.trim().to_lowercase();
-    let mut items = vec![];
-    if "magnetic • illit music".contains(&q) {
-        items.push((PRESETS.len(), "Magnetic • ILLIT", "MUSIC"));
-    }
-    for (i, (title, label)) in TEMPLATES.iter().enumerate() {
-        if format!("{title} {label}").to_lowercase().contains(&q) {
-            items.push((i, *title, *label));
-        }
-    }
-    let width = ui.available_width();
-    let n = if all {
-        ((width + 10.) / 145.).floor().max(1.) as usize
-    } else {
-        usize::MAX
-    };
-    let w = if compact {
-        let columns = ((width + 10.) / 126.)
-            .floor()
-            .clamp(2., TEMPLATES.len() as f32);
-        ((width + 10.) / columns - 10.).min(196.)
-    } else if all {
-        (width + 10.) / n as f32 - 10.
-    } else {
-        (width * 0.48).clamp(160., 211.)
-    };
-    let image_height = if compact {
-        (w * 0.49).clamp(50., 82.)
-    } else {
-        76.
-    };
-    let height = image_height + if compact { 30. } else { 71. };
-    let draw = |ui: &mut Ui, app: &mut MotionApp| {
-        for row in items.chunks(n) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.;
-                for &(i, title, label) in row {
-                    let (r, response) = ui.allocate_exact_size(vec2(w, height), Sense::click());
-                    let pen = ui.painter_at(r);
-                    pen.rect_filled(r, 11, p.panel);
-                    let image = Rect::from_min_size(r.min, vec2(w, image_height));
-                    crate::gallery::tile(
-                        ui,
-                        image,
-                        PRESETS.get(i).copied().unwrap_or("magnetic-illit"),
-                        "",
-                        false,
-                    );
-                    if !compact {
-                        let tag = Rect::from_min_size(r.min + vec2(12., 86.), vec2(68., 18.));
-                        pen.rect_filled(tag, 4, p.upload_bg);
-                        pen.text(
-                            tag.center(),
-                            Align2::CENTER_CENTER,
-                            label,
-                            theme::font_semibold(10.),
-                            p.upload_fg,
-                        );
-                    }
-                    pen.text(
-                        r.left_bottom() + vec2(10., if compact { -15. } else { -26. }),
-                        Align2::LEFT_CENTER,
-                        title,
-                        theme::font_semibold(13.),
-                        ink(),
-                    );
-                    if response.hovered() {
-                        pen.rect_stroke(
-                            r,
-                            10,
-                            Stroke::new(1.3, p.accent),
-                            egui::StrokeKind::Inside,
-                        );
-                    }
-                    if response.on_hover_text("Open editable example").clicked() {
-                        sample(&ctx, app, i + 4);
-                    }
-                }
-            });
-            ui.add_space(6.);
-        }
-    };
-    if all {
-        draw(ui, app)
-    } else {
-        egui::ScrollArea::horizontal()
-            .id_salt(("template-presets", compact))
-            .show(ui, |ui| draw(ui, app));
-    }
-}
-
 pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
     let ctx = ui.ctx().clone();
     let p = theme::palette();
@@ -897,12 +965,7 @@ pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
     {
         app.open_project(&ctx)
     }
-    ui.add_space(18.);
-    if draw_section_header(ui, "Discover Templates & Presets", true) {
-        app.feed.show_all = !app.feed.show_all;
-    }
-    preset_cards(ui, app, false);
-    ui.add_space(16.);
+    ui.add_space(24.);
     ui.label(
         RichText::new("Your templates")
             .font(theme::font_semibold(18.))
@@ -915,11 +978,21 @@ pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
         .filter(|p| p["template"] == true)
         .collect();
     if templates.is_empty() {
-        ui.label(
-            RichText::new("Open a preset above to add an editable copy here.")
-                .size(13.)
-                .color(p.text_muted),
-        );
+        card().corner_radius(13).inner_margin(20).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(12.);
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(50.), Sense::hover());
+                let pen = ui.painter_at(r);
+                pen.rect_filled(r, 13, p.surface);
+                widgets::paint_icon(&pen, widgets::Icon::Media, r.shrink(12.), p.text_muted);
+                ui.add_space(8.);
+                ui.label(RichText::new("No templates yet").font(theme::font_semibold(17.)).color(ink()));
+                ui.add_space(5.);
+                ui.label(RichText::new("New official templates are coming soon. Your saved templates will appear here.").size(13.).color(p.text_muted));
+                ui.add_space(12.);
+            });
+        });
     }
     for project in templates {
         if let Some(action) = project_card(
@@ -1102,7 +1175,7 @@ mod tests {
         )
     }
     #[test]
-    fn templates_above_projects_across_layouts() {
+    fn projects_have_no_bundled_templates_across_layouts() {
         for size in [
             vec2(258., 574.),
             vec2(360., 716.),
@@ -1130,12 +1203,93 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("missing {label} at {size:?}"))
             };
-            assert!(top("Templates") < top("Card flip"));
-            assert!(top("Card flip") < top("Your projects"));
+            assert!(!out.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Card flip")
+            ));
             assert!(top("Your projects") < top("First motion"));
             assert!(top("First motion") < size.y - 72.);
             out.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn official_links_open_exact_urls_across_layouts() {
+        for size in [vec2(258., 574.), vec2(360., 716.), vec2(1280., 800.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = fixture(ProjectPage::Home);
+            let mut time = 0.;
+            let links = std::iter::once(("Official website", OFFICIAL_SITE)).chain(SOCIAL_LINKS);
+            for (label, url) in links {
+                time += 0.4;
+                for _ in 0..3 {
+                    frame(&ctx, &mut app, size, vec![], time).drop_without_applying_deltas();
+                }
+                let out = frame(&ctx, &mut app, size, vec![], time);
+                let pos = out
+                    .shapes
+                    .iter()
+                    .find_map(|shape| match &shape.shape {
+                        egui::Shape::Text(t) if t.galley.text() == label => {
+                            Some(t.pos + t.galley.size() * 0.5)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing {label} at {size:?}"));
+                assert!(Rect::from_min_size(Pos2::ZERO, size).contains(pos));
+                out.drop_without_applying_deltas();
+                for pressed in [true, false] {
+                    time += 0.05;
+                    let out = frame(
+                        &ctx,
+                        &mut app,
+                        size,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                        time,
+                    );
+                    if !pressed {
+                        assert!(out.platform_output.commands.iter().any(|cmd| matches!(cmd, egui::OutputCommand::OpenUrl(link) if link.url == url)), "wrong or missing link for {label} at {size:?}");
+                    }
+                    out.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clean_templates_keeps_existing_saved_copies() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = vec2(360., 716.);
+        let mut app = fixture(ProjectPage::Templates);
+        for n in 0..3 {
+            frame(&ctx, &mut app, size, vec![], n as f64 * 0.2).drop_without_applying_deltas();
+        }
+        let out = frame(&ctx, &mut app, size, vec![], 0.7);
+        let has = |name: &str| {
+            out.shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==name))
+        };
+        assert!(has("No templates yet"));
+        assert!(!has("Card flip"));
+        assert!(has("Upload"));
+        out.drop_without_applying_deltas();
+        app.projects[0]["template"] = json!(true);
+        let out = frame(&ctx, &mut app, size, vec![], 1.0);
+        assert!(out.shapes.iter().any(
+            |shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="First motion")
+        ));
+        assert!(!out.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="No templates yet")));
+        out.drop_without_applying_deltas();
     }
 
     fn tap_label(
@@ -1296,27 +1450,6 @@ mod tests {
         }
     }
     #[test]
-    fn magnetic_template_includes_editable_layers_audio_and_markers() {
-        let p = example(4 + PRESETS.len()).unwrap();
-        assert!(p
-            .tracks
-            .iter()
-            .any(|t| t.kind == exomotion_shared::project::TrackKind::Audio));
-        let mut s = EditorState::new(p, None);
-        assert!(s.layers.len() > 5 && s.markers.len() > 10);
-        s.sync_project().unwrap();
-    }
-
-    #[test]
-    fn templates_reopen_with_effects() {
-        for i in 0..PRESETS.len() {
-            let project = example(i + 4).unwrap();
-            assert_eq!(project.metadata["exoalign.library.template"], true);
-            let s = EditorState::new(project, None);
-            assert_eq!(s.layers[0].effects.len(), 1);
-        }
-    }
-    #[test]
     fn sample_moves_and_reopens() {
         let mut s = EditorState::new(starter(0), None);
         let x = s.layers[0].position[0];
@@ -1355,15 +1488,36 @@ mod tests {
                 "lesson",
                 "motion",
                 "dark",
+                "update-available",
+                "update-progress",
             ] {
+                if std::env::var_os("EXOMOTION_HOME_REFRESH_CAPTURE").is_some()
+                    && (!matches!(w, 360 | 1280)
+                        || !matches!(
+                            name,
+                            "home" | "templates" | "update-available" | "update-progress"
+                        ))
+                {
+                    continue;
+                }
                 if std::env::var_os("EXOMOTION_SETTINGS_CAPTURE").is_some()
                     && !matches!(name, "drawer" | "updates" | "about")
                 {
                     continue;
                 }
                 if w != 360
-                    && !matches!(name, "home" | "projects" | "selection" | "updates")
-                    && !(w == 768 && matches!(name, "templates" | "tutorials"))
+                    && !matches!(
+                        name,
+                        "home"
+                            | "projects"
+                            | "selection"
+                            | "updates"
+                            | "templates"
+                            | "dark"
+                            | "update-available"
+                            | "update-progress"
+                    )
+                    && !(w == 768 && name == "tutorials")
                 {
                     continue;
                 }
@@ -1375,13 +1529,25 @@ mod tests {
                 };
                 let size = vec2(w as f32, h as f32);
                 let ctx = egui::Context::default();
-                if matches!(name, "dark" | "updates" | "about") || (name == "projects" && w != 360)
+                if matches!(
+                    name,
+                    "home"
+                        | "templates"
+                        | "dark"
+                        | "updates"
+                        | "about"
+                        | "update-available"
+                        | "update-progress"
+                ) || (name == "projects" && w != 360)
                 {
                     theme::apply(&ctx)
                 } else {
                     theme::apply_light(&ctx)
                 }
                 let mut app = fixture(page);
+                if name == "update-available" || name == "update-progress" {
+                    app.connections.capture_update(name == "update-progress");
+                }
                 if name == "selection" {
                     app.library.toggle("item-0".into());
                     app.library.toggle("item-2".into())
@@ -1399,13 +1565,22 @@ mod tests {
                 let mut textures =
                     std::collections::HashMap::<egui::TextureId, egui::ColorImage>::new();
                 for n in 0..5 {
-                    let out = frame(
-                        &ctx,
-                        &mut app,
-                        size,
-                        vec![],
-                        n as f64 * 0.13 + if name == "motion" { 1. } else { 0. },
-                    );
+                    let time = n as f64 * 0.13 + if name == "motion" { 1. } else { 0. };
+                    let out = if name.starts_with("update-") {
+                        ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                                time: Some(time),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                app.home_ui(ui, &ctx);
+                                app.connections.show(&ctx, true);
+                            },
+                        )
+                    } else {
+                        frame(&ctx, &mut app, size, vec![], time)
+                    };
                     for (id, deltas) in &out.textures_delta.set {
                         for delta in deltas {
                             let ImageData::Color(src) = &delta.image;

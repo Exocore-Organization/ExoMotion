@@ -18,15 +18,12 @@ pub(super) fn extra() -> Vec<Value> {
     settings["duration_frames"] = json!({"type":"integer","minimum":1});
     let sort = json!({"type":"string","enum":["date","name","fps"]});
     let strength = json!({"type":"number","minimum":0,"maximum":1});
-    let template = json!({"id":{"type":"string","enum":["magnetic-illit"]}});
     let frame = json!({"type":"integer","minimum":0,"maximum":2147483647});
     vec![
         tool("skill_read","Read an editing guide with real tool calls. Default editing gives the topic directory. Choose media for originals and audio, null for parent controls, effects for pixel checks, or another listed topic.",&[],json!({"topic":{"type":"string","enum":skills::ALL.iter().map(|s|s.topic).collect::<Vec<_>>()}})),
         tool("scene_cut","Finish one shot. Trim 1–32 existing sibling visuals to the same [start_frame,end_frame) inside their current spans. Default focus_in adds real animated boxblur to the first ID or effect_layer_id. Choose focus_out or clean for cuts with your own effects. group_name optionally groups contiguous siblings. Set marker to add a red start marker. Check project_preview at check_frame with compare_layer_id.",&["project_id","layer_ids","start_frame","end_frame"],json!({"project_id":string,"layer_ids":{"type":"array","items":string,"uniqueItems":true,"minItems":1,"maxItems":32},"start_frame":frame,"end_frame":frame,"transition":{"type":"string","enum":["focus_in","focus_out","clean"]},"effect_layer_id":string,"group_name":{"type":"string","minLength":1},"marker":flag})),
         tool("timeline_review","Before delivery inspect visual layer spans, shot boundaries, gaps, markers and enabled preview-supported effects. Resolve unintended full-length stacks and verify FX using project_preview compare_layer_id.",&[],json!({"project_id":string})),
-        tool("template_list","List built-in editable ZIP projects.",&[],json!({})),
-        tool("template_download","Download an editable template as a base64 ZIP. Does not switch projects.",&["id"],template.clone()),
-        tool("template_open","Create a fresh editable project from a built-in template.",&["id"],template),
+        tool("template_list","List official editable ZIP projects. Empty until new templates are published.",&[],json!({})),
         tool("layer_select","Select one or multiple sibling IDs in the connected editor. Returns a view revision.",&["layer_ids"],json!({"layer_ids":ids})),
         tool("layer_locate","Get group path, zero-based row, frame interval, active status and transform. Use editor_view to focus.",&["layer_id"],layer.clone()),
         tool("layer_copy","Copy and paste sibling layers above the stack, optionally placing the earliest start at frame. Returns new IDs.",&["layer_ids"],json!({"layer_ids":ids,"frame":frame})),

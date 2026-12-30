@@ -34,7 +34,7 @@ Build the layout from scratch. Separate every element the user may want to chang
 
 ## Cut the timeline into shots
 
-Read skill_read topic cuts or /mcp/skills/cuts before building a sequence. Inspect editor_get.editing_review. Plan a frame interval for each phrase or shot before adding layers. Use the editable Magnetic template as a structural reference through template_download. Create shots in chronological order. Later shots sit higher in the stack. Keep continuous music, backgrounds and intentional overlays separate. Never leave all shot layers stretched across the whole timeline to simulate cuts with opacity alone.
+Read skill_read topic cuts or /mcp/skills/cuts before building a sequence. Inspect editor_get.editing_review. Plan a frame interval for each phrase or shot before adding layers. Create shots in chronological order. Later shots sit higher in the stack. Keep continuous music, backgrounds and intentional overlays separate. Never leave all shot layers stretched across the whole timeline to simulate cuts with opacity alone.
 
 Give layer_add an explicit start_frame and exclusive end_frame. Use scene_cut on sibling visuals to finish one interval with a real focus transition. For a different look, choose clean and use layer_effect_add with a supported effect. Keep groups optional. Supply group_name only for a shared motion, mask preparation or a useful shot container. Do not group unrelated tracks. If music or a hold should continue through a cut, preserve it.
 
@@ -50,9 +50,9 @@ Before delivery run timeline_review. Resolve unintended gaps and full-length sta
 6. Review the opening, motion peak, settled title, frames immediately before and after cuts, and the last visible frame. Compare margins, spelling, text clipping, contrast, overlapping objects, frame alignment, masks and layer order. For errors, locate the layer, update only its affected properties, then render and inspect the same frames again.
 7. For motion or audio verification use temporary project_export, export_status, export_download and export_discard as explained in /mcp/docs. Watch the downloaded clip and check sound before claiming playback or sync. Leave final export to the user. Report editable elements, effects, frames inspected, fixes and anything unverified. If the client cannot view the PNG or play the clip, say so.
 
-## Learn from Magnetic
+## Learn from editable projects
 
-Inspect template_download for magnetic-illit without switching the active project. Use template_open only when a new editable copy is intended. Study the separate text, shapes, groups, markers, effects and timing. Build an original arrangement for the user's brief. Do not turn a reference frame into a background containing the entire design.
+Inspect an authorized project copy, separate layers, groups, markers, effects and timing. Build an original arrangement for the user's brief. The official built-in template catalog is currently empty. Do not substitute a flattened reference for editable work.
 
 ### Lightweight editing and 3D titles
 

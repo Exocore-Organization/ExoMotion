@@ -2,7 +2,6 @@
 from pathlib import Path
 import mmap
 import sys
-import zipfile
 
 
 # ELF class and e_machine for the little-endian Android and Debian builds.
@@ -19,16 +18,12 @@ with Path(binary).open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.AC
     if (editor[:4] != b"\x7fELF" or editor[5] != 1
             or (editor[4], int.from_bytes(editor[18:20], "little")) != targets[abi]):
         raise SystemExit(f"Wrong editor architecture for {abi}")
-    for name in ("magnetic.zip", "magnetic.jpg"):
-        data = (assets / name).read_bytes()
+    # Official template catalog is intentionally empty; check that essential
+    # native font assets are still bundled and no retired template is exposed.
+    for name in ("Inter-Regular.ttf", "Lora-Variable.ttf"):
+        data = (assets / "fonts" / name).read_bytes()
         if not data or editor.find(data) < 0:
             raise SystemExit(f"{name} missing or stale in {binary}")
-
-with zipfile.ZipFile(assets / "magnetic.zip") as template:
-    files = {f.filename for f in template.infolist() if f.file_size}
-    for prefix in ("project.xml", "audio/", "fonts/"):
-        if not any(name.startswith(prefix) for name in files):
-            raise SystemExit(f"Magnetic is missing {prefix}")
-    if template.testzip() is not None:
-        raise SystemExit("Damaged Magnetic archive")
-print(f"Verified {abi} editor with embedded Magnetic project, audio, font and cover")
+    if editor.find(b"magnetic-illit") >= 0:
+        raise SystemExit("Retired template catalog is still embedded")
+print(f"Verified {abi} editor architecture, embedded fonts and clean template catalog")

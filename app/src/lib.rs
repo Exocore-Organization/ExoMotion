@@ -25,16 +25,6 @@ mod spatial;
 mod state;
 mod text_tool;
 mod theme;
-mod templates {
-    pub(crate) const MAGNETIC: &[u8] = include_bytes!("../assets/magnetic.zip");
-    pub(crate) fn magnetic() -> Result<exomotion_shared::project::Project, String> {
-        let mut project = crate::archive::read(MAGNETIC)?;
-        project
-            .metadata
-            .insert(crate::archive::UNPACK.into(), true.into());
-        Ok(project)
-    }
-}
 mod timeline;
 mod vector;
 mod viewport;

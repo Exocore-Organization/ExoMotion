@@ -100,9 +100,10 @@ and writes `APK-SHA256SUMS`. On a fresh checkout, start with
 `bash scripts/package-apk.sh --setup --debug`.
 
 Use [preview builds](docs/building.md#additional-cpu-architectures) to test
-ARM and x86 devices in 32-bit and 64-bit variants. The preview scripts check
-that the editor contains **Magnetic • ILLIT** and its cover. Open **Templates**
-to start an editable copy with its audio, markers and font, even offline.
+ARM and x86 devices in 32-bit and 64-bit variants. The native package checks
+verify architecture and embedded fonts. The built-in template catalog is empty
+while new examples are prepared; import authorized Project ZIPs from Templates.
+
 
 The APKs require Android 9 or newer with OpenGL ES 3.0 or compatible Vulkan 1.1 graphics.
 [Startup checks](docs/building.md#graphics-startup) choose the renderer before loading the workspace.

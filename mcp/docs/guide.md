@@ -27,12 +27,10 @@ POST to the copied URL. Append /docs or /templates to that exact URL for GET req
 
 ### Editable templates
 
-For Magnetic • ILLIT, inspect the ZIP with template_download, decode the returned base64 as binary, or fetch GET /mcp/templates/magnetic-illit.zip. Both methods leave the user's project open. To study the timeline in the editor, template_open creates a new editable copy and switches projects. Read editor_get, then inspect the nested layer IDs, markers and effect tracks using layer_get. Check motion with a short temporary render.
+The official template catalog is empty while new templates are prepared. Use template_list to see what is available. Import an authorized project ZIP locally with project_archive_import or the Home/Templates upload button. Existing saved projects are not affected.
 
 ```json
 {"name":"template_list","arguments":{}}
-{"name":"template_download","arguments":{"id":"magnetic-illit"}}
-{"name":"template_open","arguments":{"id":"magnetic-illit"}}
 ```
 
 ## Connect
@@ -63,7 +61,7 @@ Only move projects the user selected. Use project_list to check IDs first. The t
 ```json
 {"name":"home_get","arguments":{"query":"Demo","sort":"name"}}
 {"name":"home_navigate","arguments":{"page":"projects","search":"Demo","section":"projects","sort":"date","theme":"dark"}}
-{"name":"home_navigate","arguments":{"page":"templates","search":"Ripple"}}
+{"name":"home_navigate","arguments":{"page":"templates","search":""}}
 {"name":"home_navigate","arguments":{"page":"tutorials","search":"","lesson":1,"reduce_motion":true}}
 {"name":"home_navigate","arguments":{"page":"home","search":"","settings_open":true}}
 {"name":"project_list","arguments":{}}

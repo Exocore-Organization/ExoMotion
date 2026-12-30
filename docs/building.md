@@ -283,9 +283,9 @@ to identify its preferred ABI. Setup needs network access for missing Rust targe
 and SDK components. If a build fails, the script tries the other architectures
 and reports all failures at the end. Retry a single ABI with its flag above.
 
-Each preview checks the native binary's architecture, embedded cover and
-Magnetic ZIP against `app/assets`. To test on device, open **Templates → Magnetic • ILLIT**
-offline, play the timeline, then edit and reopen the copy. The original stays in Templates.
+Each preview checks the native binary's architecture and embedded fonts.
+The official template catalog starts empty. Verify Project ZIP upload with an
+authorized test project, and check Home's official website and social links.
 
 The default APK is ARM64. The short flags `--arch=32bit` and `--arch=64bit` select ARMv7 and ARM64 respectively. Select one architecture with `--arch=armv7`,
 `--arch=arm64`, `--arch=x86` or `--arch=x86_64`. The editor and its private
@@ -346,3 +346,24 @@ Android checks the device's graphics features and memory pressure before startin
 If startup fails before the first graphics frame, the next launch tries OpenGL where available. A successful recovery keeps that choice. On desktop you can test a specific backend for a single launch with `WGPU_BACKEND=gl cargo run` or `WGPU_BACKEND=vulkan cargo run`. An explicit selection disables automatic retry for that launch. To restore automatic detection, close the app and remove the empty `.graphics-startup` directory from the project library if present.
 
 For a headless device initialization check, run `WGPU_BACKEND=gl cargo test -p exomotion-app --lib renderer_initializes_on_selected_driver -- --ignored --nocapture`. Use `WGPU_BACKEND=vulkan` for the Vulkan check. A headless check cannot verify presentation to a physical screen.
+
+### Android in-app updates
+
+For the sideloaded Android app, **Update now** downloads the matching GitHub
+release APK into private cache, with real byte progress. Selection is based on
+the installed Rust binary's ABI and package name, not the device's preferred
+ABI. All four official variants are supported; a debug installation updates
+only from a matching debug asset with its existing certificate. Releases without
+a matching asset or published SHA-256 digest are refused. The updater checks
+size, SHA-256, package, version code, version name, signing certificate and the
+native APK library before staging in Android PackageInstaller.
+
+Android may ask the user to allow installations from this app, then to confirm
+the update. No projects are deleted, no silent install or forced app relaunch
+is attempted, and the private temporary download is deleted when the installer
+owns its copy or the operation fails/cancels. On successful replacement, the
+notification offers reopening ExoMotion. Notification access is requested for
+MCP keep-alive on first use; if declined, users may enable it explicitly later.
+Project import/export uses the system document picker rather than blanket
+storage access. No microphone permission is requested until a recording feature
+actually needs it.

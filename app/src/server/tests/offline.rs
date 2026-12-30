@@ -503,17 +503,7 @@ fn mcp_all_tools_over_http() {
     let after = tool("editor_get", json!({}));
     assert_eq!(after["fonts"], json!(["Sample"]));
     assert_eq!(after["audio_tracks"].as_array().unwrap().len(), 4);
-    let template = tool("template_list", json!({}))["templates"][0]["id"].clone();
-    let file = tool("template_download", json!({"id":template}));
-    assert_eq!(
-        STANDARD.decode(file["base64"].as_str().unwrap()).unwrap(),
-        crate::templates::MAGNETIC
-    );
-    tool("template_open", json!({"id":template}));
-    assert!(!tool("layer_list", json!({}))["layers"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert_eq!(tool("template_list", json!({}))["templates"], json!([]));
     studio_workflow(&mut tool);
     let expected: BTreeSet<_> = catalog
         .as_array()

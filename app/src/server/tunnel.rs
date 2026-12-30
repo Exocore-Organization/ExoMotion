@@ -225,8 +225,6 @@ fn allowed(tool: &str) -> bool {
                 | "font_add"
                 | "media_action"
                 | "template_list"
-                | "template_download"
-                | "template_open"
                 | "editor_view"
                 | "project_preview"
                 | "frame_preview"
@@ -388,7 +386,6 @@ mod tests {
             "media_list",
             "media_upload",
             "marker_add",
-            "template_download",
         ] {
             assert!(names.iter().any(|t| t["name"] == name), "{name}");
         }

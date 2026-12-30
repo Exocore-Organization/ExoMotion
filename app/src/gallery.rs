@@ -44,14 +44,7 @@ fn index(mut bytes: &'static [u8]) -> Art {
 
 fn artwork() -> &'static Art {
     static ART: std::sync::OnceLock<Art> = std::sync::OnceLock::new();
-    ART.get_or_init(|| {
-        let mut map = index(include_bytes!("../assets/effect-art.bin"));
-        map.insert(
-            "magnetic-illit",
-            include_bytes!("../assets/magnetic.jpg").as_slice(),
-        );
-        map
-    })
+    ART.get_or_init(|| index(include_bytes!("../assets/effect-art.bin")))
 }
 
 pub(crate) fn has_art(key: &str) -> bool {

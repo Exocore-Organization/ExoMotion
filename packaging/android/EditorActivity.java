@@ -39,6 +39,12 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Native editor with a scoped Storage Access Framework document picker. */
 public final class EditorActivity extends NativeActivity {
+    private final ApkUpdater updater = new ApkUpdater(this);
+    boolean updateUiResumed() { return resumed && !isFinishing() && !isDestroyed(); }
+    public void startAppUpdate(String version, String abi) { updater.start(version, abi); }
+    public String appUpdateStatus() { return updater.status(); }
+    public void cancelAppUpdate() { updater.cancel(); }
+    public void installAppUpdate() { updater.requestInstall(); }
     private final ExportFiles exports = new ExportFiles(this);
     public String publishExport(String path,String name) { return exports.publish(path,name); }
     static { System.loadLibrary("exomotion_app"); }
@@ -132,7 +138,7 @@ public final class EditorActivity extends NativeActivity {
     private static final int STATUS = CONTROL + 1;
     private static final String DESCRIPTOR = "com.exomotion.McpService";
     private volatile IBinder mcp;
-    private boolean bound, requested = true, foreground, starting;
+    private boolean bound, requested = true, foreground, starting, explicitNotificationRequest;
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             mcp = binder;
@@ -199,6 +205,7 @@ public final class EditorActivity extends NativeActivity {
         bound = bindService(new Intent(this, McpService.class), connection, BIND_AUTO_CREATE);
         bind(true);
         super.onCreate(saved);
+        updater.cleanupStaleDownload();
         configureSafeArea();
     }
 
@@ -225,6 +232,7 @@ public final class EditorActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        updater.resumed();
         if (mcp != null) refreshService();
         if (requested) startKeepAlive();
     }
@@ -243,6 +251,7 @@ public final class EditorActivity extends NativeActivity {
                 return;
             }
             requested = true;
+            explicitNotificationRequest = true;
             startKeepAlive();
         });
     }
@@ -261,6 +270,12 @@ public final class EditorActivity extends NativeActivity {
         try {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                     != PackageManager.PERMISSION_GRANTED) {
+                if (!explicitNotificationRequest && getPreferences(MODE_PRIVATE).getBoolean("notificationPrompted", false)) {
+                    stopKeepAlive();
+                    return;
+                }
+                explicitNotificationRequest = false;
+                getPreferences(MODE_PRIVATE).edit().putBoolean("notificationPrompted", true).apply();
                 askingPermission = true;
                 requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, NOTIFICATIONS);
                 return;
@@ -416,6 +431,17 @@ public final class EditorActivity extends NativeActivity {
         startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
     }
 
+    public void openOfficialLink(String url) {
+        if (!url.equals("https://exocore-docs.vercel.app/")
+                && !url.equals("https://youtube.com/@exocoreai?si=2YpsWw5sGXmc74QG")
+                && !url.equals("https://www.facebook.com/share/1CdhZpRXpw/")
+                && !url.equals("https://tiktok.com/@exocoreai")
+                && !url.equals("https://discord.gg/TWkKNPVVJF")) {
+            throw new IllegalArgumentException("Invalid official link");
+        }
+        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+    }
+
     // Called from a Rust worker. Never trust a redirect or allocate based on a remote length.
     public String latestRelease() throws IOException {
         URL url = new URL("https://api.github.com/repos/Exocore-Organization/ExoMotion/releases/latest");
@@ -473,6 +499,7 @@ public final class EditorActivity extends NativeActivity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == ApkUpdater.UNKNOWN_SOURCES) updater.resumed();
         exports.result(request, result, data);
         Choice choice = pending.get();
         if (request == REQUEST && choice != null) {

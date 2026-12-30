@@ -232,7 +232,7 @@ fn home(a: &Value) -> Result<Value, String> {
         Some("fps") => rows.sort_by_key(|r| std::cmp::Reverse(crate::app::project_fps(r))),
         _ => (),
     }
-    result["templates"] = json!(crate::app::TEMPLATES);
+    result["templates"] = json!([]);
     result["lessons"] = json!(crate::app::LESSONS);
     result["tutorials"] = json!(crate::app::TUTORIALS);
     result["pages"] = json!(["home", "projects", "templates", "tutorials", "editor"]);
@@ -243,21 +243,7 @@ fn home(a: &Value) -> Result<Value, String> {
 pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     let p = match name {
         "project_list" => return list_projects(),
-        "template_list" => {
-            return Ok(
-                json!({"templates":[{"id":"magnetic-illit","title":"Magnetic • ILLIT","bytes":crate::templates::MAGNETIC.len()}]}),
-            )
-        }
-        "template_download" => {
-            return Ok(
-                json!({"id":"magnetic-illit","filename":"magnetic-illit.zip","mime_type":"application/zip","base64":STANDARD.encode(crate::templates::MAGNETIC)}),
-            )
-        }
-        "template_open" => {
-            let project = crate::templates::magnetic()?;
-            embedded_only(&project)?;
-            import_project(editor(project)?.project)?
-        }
+        "template_list" => return Ok(json!({"templates":[]})),
         "project_archive_import" => {
             let url = a["data_url"].as_str().unwrap();
             let raw = url

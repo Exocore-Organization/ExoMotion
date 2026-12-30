@@ -11,4 +11,4 @@ Style presets live in the project. First inspect editor_get presets. This exerci
 {"name":"layer_get","arguments":{"layer_id":"$B"}}
 ```
 
-Read the current index before applying in a populated project. Marking a favorite only changes discovery. To apply it use layer_effect_add with the effect_type and preset code. Use template_download for a whole editable example. template_open creates and activates a separate project.
+Read the current index before applying in a populated project. Marking a favorite only changes discovery. To apply it use layer_effect_add with the effect_type and preset code. For an authorized editable example use the local project_archive_import tool to create a separate project.

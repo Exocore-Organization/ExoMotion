@@ -1051,8 +1051,8 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         "skill_read" | "timeline_review" | "assets_list" | "effect_inspect" | "effect_list"
         | "effect_get" | "home_navigate" | "project_get" | "editor_get" | "editor_view"
         | "layer_list" | "layer_get" | "frame_preview" | "project_preview" | "layer_locate"
-        | "layer_select" | "template_list" | "template_download" | "media_upload"
-        | "media_import" | "export_download" | "export_status" | "export_discard" => None,
+        | "layer_select" | "template_list" | "media_upload" | "media_import"
+        | "export_download" | "export_status" | "export_discard" => None,
         _ => Some(session_lock()?),
     };
     match name {
@@ -1418,11 +1418,7 @@ fn serve_request<S: Read + Write>(
             ("POST", "/mcp" | "/mcp/")
                 | (
                     "GET",
-                    "/mcp/docs"
-                        | "/mcp/docs/"
-                        | "/mcp/templates"
-                        | "/mcp/templates/"
-                        | "/mcp/templates/magnetic-illit.zip"
+                    "/mcp/docs" | "/mcp/docs/" | "/mcp/templates" | "/mcp/templates/"
                 )
         ) && !(method == "GET" && skills::at(route).is_some())
         {
@@ -1633,11 +1629,7 @@ fn serve_request<S: Read + Write>(
             br#"{"name":"ExoMotion local MCP","endpoint":"POST /mcp/","transport":"JSON-RPC 2.0","tools":"/mcp/tools","docs":"/mcp/docs","skills":"/mcp/skills/"}"#,
         ),
         ("GET", "/mcp/templates" | "/mcp/templates/") => respond(
-            &mut stream, "200 OK", "application/json",
-            json!({"templates":[{"id":"magnetic-illit","title":"Magnetic • ILLIT","url":if gateway.is_some() { "templates/magnetic-illit.zip" } else { "/mcp/templates/magnetic-illit.zip" },"bytes":crate::templates::MAGNETIC.len()}]}).to_string().as_bytes(),
-        ),
-        ("GET", "/mcp/templates/magnetic-illit.zip") => respond(
-            &mut stream, "200 OK", "application/zip", crate::templates::MAGNETIC,
+            &mut stream, "200 OK", "application/json", br#"{ "templates": [] }"#,
         ),
         ("GET", path) if skills::at(path).is_some() => respond(
             &mut stream, "200 OK", "text/markdown; charset=utf-8", skills::at(path).unwrap().body.as_bytes(),

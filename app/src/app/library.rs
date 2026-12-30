@@ -319,15 +319,6 @@ pub(super) fn projects(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
         return;
     }
     let elements = app.library_section == LibrarySection::Elements;
-    if !trash
-        && !elements
-        && !app.library.selecting
-        && !app.library.search
-        && app.search_text.is_empty()
-    {
-        ui.add_space(14.);
-        home::project_templates(ui, app);
-    }
     ui.add_space(14.);
     ui.horizontal_wrapped(|ui| {
         ui.label(

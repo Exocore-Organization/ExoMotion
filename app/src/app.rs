@@ -38,14 +38,6 @@ const SIDEBAR_EXPANDED_WIDTH: f32 = 244.0;
 const SIDEBAR_COLLAPSED_WIDTH: f32 = 76.0;
 const CONTENT_MAX_WIDTH: f32 = 1180.0;
 const CONTENT_SIDE_PADDING: [f32; 3] = [26.0, 22.0, 10.0];
-const TEMPLATE_CIRCLE_ITEM_WIDTH: f32 = 82.0;
-const TEMPLATE_CIRCLE_ITEM_HEIGHT: f32 = 120.0;
-const TEMPLATE_CIRCLE_RING_LEFT: f32 = 5.0;
-const TEMPLATE_CIRCLE_RING_RIGHT: f32 = 77.0;
-const MOBILE_TEMPLATE_RAIL_PADDING: f32 = 12.0;
-const MOBILE_TEMPLATE_RIGHT_PADDING: f32 = 4.0;
-const MOBILE_TEMPLATE_EDGE_SAFETY: f32 = 1.0;
-
 pub(crate) fn is_mobile_layout(width: f32) -> bool {
     width <= MOBILE_LAYOUT_BREAKPOINT
 }
@@ -110,37 +102,6 @@ fn sidebar_collapsed_by_default(width: f32) -> bool {
 
 fn sidebar_collapsed_for_width(width: f32, manual_override: Option<bool>) -> bool {
     manual_override.unwrap_or_else(|| sidebar_collapsed_by_default(width))
-}
-
-fn mobile_template_layout(available_width: f32) -> (usize, f32) {
-    let max_visible_items =
-        ((available_width - MOBILE_TEMPLATE_RAIL_PADDING - TEMPLATE_CIRCLE_RING_RIGHT)
-            / TEMPLATE_CIRCLE_ITEM_WIDTH)
-            .floor()
-            .max(0.0) as usize
-            + 1;
-    for visible_items in (1..=max_visible_items).rev() {
-        let count = visible_items as f32;
-        let gap = ((available_width - MOBILE_TEMPLATE_RAIL_PADDING - TEMPLATE_CIRCLE_RING_LEFT)
-            / count
-            - TEMPLATE_CIRCLE_ITEM_WIDTH)
-            .max(0.0)
-            + MOBILE_TEMPLATE_EDGE_SAFETY;
-        let max_gap = if visible_items == 1 {
-            f32::INFINITY
-        } else {
-            (available_width
-                - MOBILE_TEMPLATE_RAIL_PADDING
-                - TEMPLATE_CIRCLE_RING_RIGHT
-                - MOBILE_TEMPLATE_RIGHT_PADDING)
-                / (count - 1.0)
-                - TEMPLATE_CIRCLE_ITEM_WIDTH
-        };
-        if gap <= max_gap {
-            return (visible_items, gap);
-        }
-    }
-    (1, 0.0)
 }
 
 fn project_grid_layout(available_width: f32, mobile: bool) -> (usize, f32, f32) {
@@ -1231,157 +1192,6 @@ fn draw_section_header(ui: &mut egui::Ui, title: &str, show_view_all: bool) -> b
     view_all
 }
 
-fn draw_template_gradient_circle(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    radius: f32,
-    start: Color32,
-    end: Color32,
-) {
-    let mut mesh = egui::Mesh::default();
-    let segments = 32;
-    let gradient_color = |pos: egui::Pos2| {
-        let t = ((pos.x - center.x + radius + pos.y - center.y + radius) / (radius * 4.0))
-            .clamp(0.0, 1.0);
-        Color32::from_rgb(
-            (start.r() as f32 + (end.r() as f32 - start.r() as f32) * t).round() as u8,
-            (start.g() as f32 + (end.g() as f32 - start.g() as f32) * t).round() as u8,
-            (start.b() as f32 + (end.b() as f32 - start.b() as f32) * t).round() as u8,
-        )
-    };
-    mesh.colored_vertex(center, gradient_color(center));
-    for index in 0..=segments {
-        let angle = std::f32::consts::TAU * index as f32 / segments as f32;
-        let pos = center + Vec2::new(angle.cos() * radius, angle.sin() * radius);
-        mesh.colored_vertex(pos, gradient_color(pos));
-    }
-    for index in 0..segments {
-        mesh.add_triangle(0, index + 1, index + 2);
-    }
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-fn template_circle(
-    ui: &mut egui::Ui,
-    label: &str,
-    symbol: &str,
-    start: Color32,
-    end: Color32,
-    mobile: bool,
-) -> egui::Response {
-    let palette = theme::palette();
-    let ring_diameter = if mobile { 72.0 } else { 92.0 };
-    let item_width = if mobile {
-        TEMPLATE_CIRCLE_ITEM_WIDTH
-    } else {
-        112.0
-    };
-    let item_height = if mobile {
-        TEMPLATE_CIRCLE_ITEM_HEIGHT
-    } else {
-        140.0
-    };
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(item_width, item_height), egui::Sense::click());
-    let painter = ui.painter_at(rect);
-    let outer_radius = ring_diameter * 0.5;
-    let circle_center = egui::Pos2::new(rect.center().x, rect.top() + outer_radius + 4.0);
-    let circle_bounds = egui::Rect::from_center_size(circle_center, Vec2::splat(ring_diameter));
-    let clip_rect = ui.clip_rect();
-    if circle_bounds.left() < clip_rect.left() || circle_bounds.right() > clip_rect.right() {
-        return response;
-    }
-    painter.circle_filled(circle_center, outer_radius - 1.25, palette.canvas);
-    painter.circle_stroke(
-        circle_center,
-        outer_radius,
-        egui::Stroke::new(2.5, palette.accent),
-    );
-    draw_template_gradient_circle(&painter, circle_center, outer_radius - 6.0, start, end);
-    let icon_size = outer_radius * 0.82;
-    let ink = if start.r() as u16 + start.g() as u16 + start.b() as u16 > 630 {
-        Color32::from_rgb(177, 89, 16)
-    } else {
-        Color32::WHITE
-    };
-    let mut points = viewport::shape_local_points(Vec2::splat(icon_size), symbol);
-    for point in &mut points {
-        *point += circle_center.to_vec2();
-    }
-    crate::shapes::paint(&painter, &points, ink);
-    if symbol == "Sparkle" {
-        for (dx, dy) in [(-0.45, -0.32), (0.42, 0.31)] {
-            painter.circle_filled(
-                circle_center + Vec2::new(dx, dy) * icon_size,
-                icon_size * 0.074,
-                ink,
-            );
-        }
-    }
-    let label_pos = egui::Pos2::new(rect.center().x, rect.top() + ring_diameter + 13.0);
-    let label_color = palette.text;
-    painter.text(
-        label_pos,
-        egui::Align2::CENTER_TOP,
-        label,
-        theme::font_medium(12.5),
-        label_color,
-    );
-    response
-}
-
-fn draw_template_circles(ui: &mut egui::Ui, mobile: bool, search_text: &str) -> Option<usize> {
-    let gradients = theme::palette().template_circle_gradients;
-    let icons = ["Quad", "Multifoil", "Triangle", "Sparkle", "Sun", "Circle"];
-    let templates = std::array::from_fn::<_, 6, _>(|i| {
-        (TEMPLATES[i].0, icons[i], gradients[i][0], gradients[i][1])
-    });
-    let query = search_text.trim().to_ascii_lowercase();
-    let mut clicked = None;
-    let visible_count = templates
-        .iter()
-        .filter(|(label, _, _, _)| query.is_empty() || label.to_ascii_lowercase().contains(&query))
-        .count();
-    let item_gap = if mobile {
-        let viewport_width = ui.available_rect_before_wrap().width();
-        mobile_template_layout(viewport_width).1
-    } else {
-        16.0
-    };
-    let mut draw = |ui: &mut egui::Ui| {
-        let mut drawn = 0;
-        for (i, (label, symbol, start, end)) in templates.into_iter().enumerate() {
-            if query.is_empty() || label.to_ascii_lowercase().contains(&query) {
-                if template_circle(ui, label, symbol, start, end, mobile).clicked() {
-                    clicked = Some(i);
-                }
-                drawn += 1;
-                if drawn < visible_count {
-                    ui.add_space(item_gap);
-                }
-            }
-        }
-    };
-    if mobile {
-        ui.add_space(4.0);
-        egui::ScrollArea::horizontal()
-            .id_salt("home-template-carousel")
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(MOBILE_TEMPLATE_RAIL_PADDING);
-                    draw(ui);
-                    ui.add_space(20.0);
-                });
-            });
-        ui.add_space(8.0);
-    } else {
-        ui.horizontal_wrapped(|ui| draw(ui));
-    }
-    clicked
-}
-
 pub(crate) fn project_fps(project: &serde_json::Value) -> u64 {
     let numerator = project["frame_rate"]["numerator"].as_u64().unwrap_or(0);
     let denominator = project["frame_rate"]["denominator"]
@@ -2034,14 +1844,6 @@ fn draw_project_grid(
     }
 }
 
-pub(crate) const TEMPLATES: [(&str, &str); 6] = [
-    ("Card flip", "3D"),
-    ("Ripple", "DISTORT"),
-    ("Pyramid", "3D"),
-    ("Particles", "MOTION"),
-    ("Exposure", "COLOR"),
-    ("Soft focus", "BLUR"),
-];
 pub(crate) const TUTORIALS: [(&str, &str); 3] = [
     (
         "Getting Started - Part One",
@@ -4199,11 +4001,9 @@ pub(crate) use startup::run as run_native;
 mod responsive_layout_tests {
     use super::{
         content_layout_widths, content_side_padding, desktop_header_control_rects,
-        draw_settings_drawer, is_mobile_layout, mobile_template_layout, project_grid_layout,
-        responsive_editor_widths, sidebar_collapsed_for_width, started_grid_layout,
-        update_inspector_selection, MotionApp, CONTENT_SIDE_PADDING, MOBILE_TEMPLATE_RAIL_PADDING,
-        MOBILE_TEMPLATE_RIGHT_PADDING, TEMPLATE_CIRCLE_ITEM_WIDTH, TEMPLATE_CIRCLE_RING_LEFT,
-        TEMPLATE_CIRCLE_RING_RIGHT,
+        draw_settings_drawer, is_mobile_layout, project_grid_layout, responsive_editor_widths,
+        sidebar_collapsed_for_width, started_grid_layout, update_inspector_selection, MotionApp,
+        CONTENT_SIDE_PADDING,
     };
     use crate::state::InspectorTab;
     use crate::theme::ThemeMode;
@@ -4335,22 +4135,6 @@ mod responsive_layout_tests {
                 started_width * started_columns as f32 + started_gap * (started_columns - 1) as f32
                     <= width + 0.01
             );
-        }
-    }
-
-    #[test]
-    fn mobile_template_rail_keeps_visible_circles_inside_its_edges() {
-        for width in [314.0, 326.0, 342.0, 362.0, 390.0] {
-            let (visible_items, gap) = mobile_template_layout(width);
-            let last_circle_right = MOBILE_TEMPLATE_RAIL_PADDING
-                + (visible_items - 1) as f32 * (TEMPLATE_CIRCLE_ITEM_WIDTH + gap)
-                + TEMPLATE_CIRCLE_RING_RIGHT;
-            let next_circle_left = MOBILE_TEMPLATE_RAIL_PADDING
-                + visible_items as f32 * (TEMPLATE_CIRCLE_ITEM_WIDTH + gap)
-                + TEMPLATE_CIRCLE_RING_LEFT;
-
-            assert!(last_circle_right <= width - MOBILE_TEMPLATE_RIGHT_PADDING);
-            assert!(next_circle_left >= width);
         }
     }
 

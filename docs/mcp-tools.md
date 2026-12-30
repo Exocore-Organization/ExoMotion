@@ -41,9 +41,7 @@ Required inputs come from the local schema. A dash means there is no uncondition
 | `project_set_title` | `title` | Set the active project title. |
 | `project_settings` | — | Patch the active composition. Changing fps preserves duration in seconds unless duration_frames is given. |
 | `skill_read` | — | Open the editing index or choose a topic such as `media`, `null`, `edit_group`, `vector`, `effects` or `preview`. |
-| `template_download` | `id` | Download an editable template as a base64 ZIP. Does not switch projects. |
-| `template_list` | — | List built-in editable ZIP projects. |
-| `template_open` | `id` | Create a fresh editable project from a built-in template. |
+| `template_list` | — | List official editable ZIP projects (currently empty). |
 
 ## Timeline and view
 

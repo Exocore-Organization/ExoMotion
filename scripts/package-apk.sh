@@ -165,6 +165,9 @@ done
 "$tools/aapt2" compile --dir "$src/res" -o resources.zip
 "$tools/aapt2" link -I "$platform" --manifest "$manifest" "${link[@]}" -o base.apk resources.zip
 javac --release 11 -classpath "$platform" -d classes "$src"/*.java
+# Run pure updater checks outside the APK/dex payload.
+javac --release 11 -classpath "$platform:classes" -d updater-tests "$src/tests/ApkUpdaterTest.java"
+java -cp "$platform:classes:updater-tests" com.exomotion.ApkUpdaterTest
 "$tools/d8" "--$variant" --lib "$platform" --min-api 28 --output . classes/com/exomotion/*.class
 payload=(classes.dex "lib/$abi/$so")
 if [[ ${EXOMOTION_LOCAL_ONLY:-0} != 1 ]]; then

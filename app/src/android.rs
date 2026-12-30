@@ -163,6 +163,60 @@ pub(crate) fn open_url(url: &str) -> Result<(), String> {
     })
 }
 
+pub(crate) fn open_official_link(url: &str) -> Result<(), String> {
+    with_activity("Could not open official link", |env, activity| {
+        let url = env.new_string(url)?;
+        env.call_method(
+            activity,
+            "openOfficialLink",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&url)],
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn start_app_update(version: &str, abi: &str) -> Result<(), String> {
+    with_activity("Could not start the update", |env, activity| {
+        let version = env.new_string(version)?;
+        let abi = env.new_string(abi)?;
+        env.call_method(
+            activity,
+            "startAppUpdate",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&version), JValue::Object(&abi)],
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn app_update_status() -> Result<serde_json::Value, String> {
+    let body = with_activity("Could not read update status", |env, activity| {
+        let body = env
+            .call_method(activity, "appUpdateStatus", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let text: String = env.get_string(&JString::from(body))?.into();
+        Ok(text)
+    })?;
+    serde_json::from_str(&body).map_err(|_| "Invalid updater status".into())
+}
+
+pub(crate) fn app_update_action(install: bool) -> Result<(), String> {
+    with_activity("Could not continue the update", |env, activity| {
+        env.call_method(
+            activity,
+            if install {
+                "installAppUpdate"
+            } else {
+                "cancelAppUpdate"
+            },
+            "()V",
+            &[],
+        )?;
+        Ok(())
+    })
+}
+
 pub(crate) fn latest_release() -> Result<String, String> {
     with_activity("Could not check for updates", |env, activity| {
         let body = env

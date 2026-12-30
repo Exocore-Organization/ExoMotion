@@ -14,7 +14,7 @@ Use this guide while editing on Android, Linux or Windows. **Tap** also means cl
 
 ## Projects
 
-- **Home** has a guided lesson and sample project. Open **Tutorials** for help. In **Templates**, open a preset to get an editable copy. Try **Magnetic • ILLIT** and open one of its groups to inspect the individual layers.
+- **Home** has a guided lesson and sample project. Open **Tutorials** for help. **Templates** has a clean empty catalog, preserves saved copies, and supports Project ZIP upload. **Home** links to the official Exocore website and social channels.
 - For a custom composition, choose the pencil in the size row. For a clip-sized canvas use **Auto from photo or video**. Turn off **Add as the first layer** to copy only its dimensions. In the editor the gear changes project settings, including background and frame rate.
 - In **Projects**, search by title. Open the card menu to rename or duplicate. Duplicate before trying a different cut. The library thumbnail is simplified. Open the project to judge the finished frame.
 - To clean up, hold a project, check the names and choose **Delete → Move to Trash**. In **Projects → Trash**, select the project and choose **Restore**. **Delete forever** permanently removes the selected project and its bundled assets.

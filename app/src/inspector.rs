@@ -4951,10 +4951,6 @@ fn effect_strength_slider(ui: &mut egui::Ui, strength: &mut f32) -> bool {
 }
 
 fn browser(ui: &mut egui::Ui, state: &mut EditorState) {
-    if state.effect_catalog.is_none() {
-        ui.label("The bundled effect catalog is unavailable.");
-        return;
-    }
     if state.effect_browser_category.is_none() {
         ui.horizontal(|ui| {
             ui.add_sized(
@@ -4969,7 +4965,13 @@ fn browser(ui: &mut egui::Ui, state: &mut EditorState) {
         });
         ui.add_space(10.);
     }
-    crate::custom_effects::ui::browser(ui, state);
+    if !crate::custom_effects::ui::browser(ui, state) {
+        return;
+    }
+    if state.effect_catalog.is_none() {
+        ui.label("The bundled effect catalog is unavailable.");
+        return;
+    }
     let query = state.effect_search.trim().to_ascii_lowercase();
     if state.effect_browser_category.is_some() || !query.is_empty() || state.effect_favorites_only {
         let catalog = state.effect_catalog.as_ref().unwrap();
@@ -5151,9 +5153,9 @@ fn draw_effect_grid(
     }
     let p = theme::palette();
     let width = ui.available_width();
-    let cols = ((width / 126.).floor() as usize).clamp(3, 6);
+    let cols = ((width / 108.).floor() as usize).clamp(2, 6);
     let stride = (width - 10.) / cols as f32;
-    let size = (stride * 0.726).min(106.);
+    let size = (stride * 0.78).min(112.);
     // Keep verification status readable without covering the preview itself.
     let has_experimental = entries
         .iter()
@@ -5173,7 +5175,7 @@ fn draw_effect_grid(
     }
     ui.add_space(10.);
     for items in entries.chunks(cols) {
-        let (row, _) = ui.allocate_exact_size(Vec2::new(width, size + 28.), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(Vec2::new(width, size + 50.), Sense::hover());
         if !ui.is_rect_visible(row.expand(6.)) {
             continue;
         }
@@ -5183,13 +5185,36 @@ fn draw_effect_grid(
                 Vec2::new(stride, row.height()),
             );
             let art = Rect::from_center_size(
-                cell.center_top() + Vec2::Y * (size * 0.5 + 3.),
+                cell.center_top() + Vec2::Y * (size * 0.5 + 7.),
                 Vec2::splat(size),
             );
             let res = ui.interact(
                 cell,
                 ui.make_persistent_id(("fx-tile", key)),
                 Sense::click(),
+            );
+            let card = cell.shrink2(Vec2::new(3., 2.));
+            ui.painter().rect_filled(
+                card,
+                8.,
+                if res.hovered() {
+                    p.card_hover
+                } else {
+                    p.effect_card
+                },
+            );
+            ui.painter().rect_stroke(
+                card,
+                8.,
+                Stroke::new(
+                    1.,
+                    if res.hovered() {
+                        p.accent
+                    } else {
+                        p.effect_border
+                    },
+                ),
+                egui::StrokeKind::Inside,
             );
             crate::gallery::tile(ui, art, key, category, false);
             let issue = crate::motion_effects::project_problem(state, key);
@@ -5212,7 +5237,7 @@ fn draw_effect_grid(
                 );
                 res.clone().on_hover_text(reason);
             } else if has_experimental && exomotion_shared::effect_runtime::experimental(key) {
-                let center = art.left_top() + Vec2::new(-5., 5.);
+                let center = art.left_top() + Vec2::new(8., 8.);
                 ui.painter()
                     .circle_stroke(center, 3., Stroke::new(1.5, p.text_muted));
                 res.clone()
@@ -5228,28 +5253,22 @@ fn draw_effect_grid(
             }
             let text = ui.painter().layout(
                 name.clone(),
-                theme::font_regular(if stride < 84. { 9. } else { 10.5 }),
+                theme::font_regular(if stride < 84. { 9. } else { 11. }),
                 p.text,
                 stride - 12.,
             );
-            ui.painter().galley(
-                art.center_bottom() + Vec2::new(-text.size().x * 0.5, 1.),
+            ui.painter().with_clip_rect(card.shrink(3.)).galley(
+                art.center_bottom() + Vec2::new(-text.size().x * 0.5, 5.),
                 text,
                 p.text,
             );
-            if effect_browser::favorite(state, key, None)
-                || matches!(key.as_str(), "bumpmap" | "colorwheels" | "box" | "cube")
-            {
+            if effect_browser::favorite(state, key, None) {
                 let center = art.right_top() + Vec2::new(-3., 5.);
                 ui.painter()
                     .circle(center, 9., p.panel, Stroke::new(1., p.accent));
                 widgets::paint_icon(
                     ui.painter(),
-                    if effect_browser::favorite(state, key, None) {
-                        Icon::Star
-                    } else {
-                        Icon::Spiral
-                    },
+                    Icon::Star,
                     Rect::from_center_size(center, Vec2::splat(13.)),
                     p.accent,
                 );

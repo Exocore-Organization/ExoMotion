@@ -6913,6 +6913,36 @@ mod editor_checks {
     }
 
     #[test]
+    fn effects_library_tabs_filter_actual_native_browser() {
+        for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            render_size(&ctx, &mut app, size, vec![]);
+            app.editor.as_mut().unwrap().tab = InspectorTab::Browser;
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            for (tab, create, featured) in [("My effects", true, false), ("Built-in", false, true)]
+            {
+                let p = phone_label(&ctx, &mut app, size, tab);
+                phone_gesture(&ctx, &mut app, size, p, p);
+                let labels = render_size(&ctx, &mut app, size, vec![]);
+                assert_eq!(
+                    labels.iter().any(|(label, _)| label == "+ Create"),
+                    create,
+                    "{size:?} {tab}: {labels:?}"
+                );
+                assert_eq!(
+                    labels.iter().any(|(label, _)| label == "FEATURED"),
+                    featured,
+                    "{size:?} {tab}: {labels:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn phone_effect_search_and_back_keep_the_selected_layer() {
         let ctx = egui::Context::default();
         theme::apply(&ctx);
@@ -8924,7 +8954,8 @@ mod editor_checks {
         let package = crate::custom_effects::package(&installed).unwrap();
         std::fs::write(dir.join("ExoMotion-15-Sample-Effects.exoplugins"), package).unwrap();
         for (w, h) in [(360, 780), (1280, 800)] {
-            for studio in [false, true] {
+            for mode in ["browser", "library", "studio"] {
+                let studio = mode == "studio";
                 let ctx = egui::Context::default();
                 theme::apply(&ctx);
                 let mut app = editor();
@@ -8934,6 +8965,7 @@ mod editor_checks {
                 st.effect_search = String::new();
                 st.effect_browser_category = None;
                 app.inspector_selection = st.selected_layer.clone();
+                crate::custom_effects::ui::captured_library(&ctx, mode == "library");
                 if studio {
                     crate::custom_effects::ui::captured_studio(
                         &ctx,
@@ -8991,12 +9023,7 @@ mod editor_checks {
                                 }
                             }
                         }
-                        image
-                            .save(dir.join(format!(
-                                "SDK-{}-{w}.png",
-                                if studio { "studio" } else { "browser" }
-                            )))
-                            .unwrap();
+                        image.save(dir.join(format!("SDK-{mode}-{w}.png"))).unwrap();
                     }
                     out.drop_without_applying_deltas();
                 }

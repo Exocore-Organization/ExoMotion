@@ -191,6 +191,17 @@ done
 
 # A generic fallback-only build must never replace an installer with WebPs.
 python3 "$root/scripts/release-art.py" "${files[@]}" || die "Verify the installer artwork before publishing."
+# Delta assets are opt-in and generated from exact signed source/target APKs.
+# Keep them out of ordinary releases and the APK/DEB artwork verifier.
+if [[ "${EXOMOTION_INCLUDE_DELTAS:-0}" == 1 ]]; then
+    delta_assets=$(python3 "$root/scripts/check-apk-deltas.py" "$tag" "$PWD") ||
+        die "Verify the optional APK deltas before publishing."
+    while IFS= read -r file; do
+        [[ "$file" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ && -f "$file" && ! -L "$file" && -s "$file" ]] ||
+            die "Unsafe delta asset: $file"
+        files+=("$file")
+    done <<<"$delta_assets"
+fi
 tmp=$(mktemp -d ../release.XXXXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 # Standalone Linux downloads must match the editor inside the verified DEBs.

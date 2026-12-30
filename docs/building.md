@@ -350,13 +350,23 @@ For a headless device initialization check, run `WGPU_BACKEND=gl cargo test -p e
 ### Android in-app updates
 
 For the sideloaded Android app, **Update now** downloads the matching GitHub
-release APK into private cache, with real byte progress. Selection is based on
+release APK into private cache, with real byte progress. A compatible delta
+update transfers only changed/raw non-matching APK bytes, then reconstructs the
+complete original signed APK offline using the installed base APK. Selection is based on
 the installed Rust binary's ABI and package name, not the device's preferred
 ABI. All four official variants are supported; a debug installation updates
 only from a matching debug asset with its existing certificate. Releases without
 a matching asset or published SHA-256 digest are refused. The updater checks
 size, SHA-256, package, version code, version name, signing certificate and the
 native APK library before staging in Android PackageInstaller.
+
+If no compatible delta is published, the installed version/hash or ABI/variant
+differs, the installed app uses split APKs, or the delta fails verification, the
+updater downloads the verified full matching APK. The updater must itself
+already support EXODLT01; upgrading older builds to the first delta-aware build
+requires a full APK. New users always install a full APK.
+
+See [APK delta generation and release verification](apk-delta-updates.md).
 
 Android may ask the user to allow installations from this app, then to confirm
 the update. No projects are deleted, no silent install or forced app relaunch

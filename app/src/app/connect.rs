@@ -800,7 +800,7 @@ impl Panel {
                     });
                 });
                 if phase == "available" {
-                    hint(ui,if android {"Download the matching APK right here. Android will ask you to confirm installation. Your projects and settings stay intact."} else {"Get the official installer for your device. Your projects and settings stay intact."});
+                    hint(ui,if android {"Download only changed APK bytes when an exact compatible delta is available; otherwise download the full APK here. Android will ask you to confirm installation. Your projects and settings stay intact."} else {"Get the official installer for your device. Your projects and settings stay intact."});
                     if primary(ui,"Update now",false) { self.start_update(ctx,&version); }
                     if ui.add_sized([ui.available_width(),36.],egui::Button::new("Later").corner_radius(9)).clicked() { self.available=None; }
                 } else {
@@ -813,6 +813,12 @@ impl Panel {
                         ui.add(egui::ProgressBar::new(fraction).desired_width(ui.available_width()).show_percentage().animate(total==0));
                         if total>0 {
                             ui.label(RichText::new(format!("{:.1} / {:.1} MB", downloaded as f64/1_000_000.,total as f64/1_000_000.)).size(12.).color(p.text_muted));
+                        }
+                        if progress["transfer"].as_str() == Some("delta") {
+                            let full = progress["fullSize"].as_u64().unwrap_or(0);
+                            if full > total && total > 0 {
+                                ui.label(RichText::new(format!("Delta update · {:.1} MB less to download", (full-total) as f64/1_000_000.)).size(12.).color(p.accent));
+                            }
                         }
                     }
                     if matches!(phase,"ready"|"permission"|"confirmation") {
@@ -1042,6 +1048,74 @@ mod tests {
                 assert!(
                     r.left() >= 0. && r.right() <= size.x && r.top() >= 0. && r.bottom() <= size.y,
                     "{size:?}: {label} at {r:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delta_update_modal_reports_actual_transfer_and_full_fallback() {
+        for w in [360., 1280.] {
+            for mode in ["delta", "fallback"] {
+                let size = Vec2::new(w, 780.);
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let current = Version::parse(CURRENT).unwrap();
+                let next = Version::new(current.major, current.minor, current.patch + 1);
+                let total = if mode == "delta" { 11546673 } else { 46843817 };
+                let message = if mode == "delta" {
+                    "Downloading only changed APK bytes…"
+                } else {
+                    "Smaller update unavailable. Downloading the full APK…"
+                };
+                let mut panel = Panel {
+                    update_progress: Some(
+                        json!({"state":"downloading","transfer":mode,"downloaded":4_000_000,"total":total,"fullSize":46_843_817,"message":message}),
+                    ),
+                    capture_android_update: true,
+                    ..Default::default()
+                };
+                let mut labels = Vec::new();
+                for n in 0..5 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            time: Some(n as f64 * 0.15),
+                            ..Default::default()
+                        },
+                        |_ui| panel.update_modal(&ctx, next.clone(), (w - 40.).min(382.)),
+                    );
+                    if n == 4 {
+                        for s in &out.shapes {
+                            if let egui::Shape::Text(t) = &s.shape {
+                                labels.push(t.galley.text().to_string());
+                            }
+                        }
+                    }
+                    out.drop_without_applying_deltas();
+                }
+                assert!(
+                    labels.iter().any(|s| s.contains(if mode == "delta" {
+                        "changed APK bytes"
+                    } else {
+                        "full APK"
+                    })),
+                    "{labels:?}"
+                );
+                assert_eq!(
+                    labels
+                        .iter()
+                        .any(|s| s.contains("Delta update · 35.3 MB less")),
+                    mode == "delta",
+                    "{labels:?}"
+                );
+                assert!(
+                    labels.iter().any(|s| s.contains(if mode == "delta" {
+                        "4.0 / 11.5 MB"
+                    } else {
+                        "4.0 / 46.8 MB"
+                    })),
+                    "{labels:?}"
                 );
             }
         }

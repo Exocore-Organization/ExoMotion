@@ -30,12 +30,13 @@ final class ApkUpdater {
     static final String RESULT = "com.exomotion.UPDATE_RESULT";
     static final String PREFS = "exomotion_update";
     private static final String REPO = "Exocore-Organization/ExoMotion";
-    private static final long MAX_APK = 256L * 1024 * 1024;
+    private static final long MAX_APK = ApkDelta.MAX_APK;
     private static final int NOTICE = 9471;
     private static volatile ApkUpdater active;
     private final EditorActivity activity;
     private volatile String state = "idle", message = "";
-    private volatile long downloaded, total;
+    private volatile long downloaded, total, fullSize;
+    private volatile String transfer = "full";
     private volatile boolean cancelled;
     private volatile File candidate;
     private volatile Intent pendingConfirmation;
@@ -43,15 +44,21 @@ final class ApkUpdater {
 
     ApkUpdater(EditorActivity activity) { this.activity = activity; }
     void cleanupStaleDownload() {
-        if (activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("session", -1) < 0)
-            cache(activity).delete();
+        if (activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("session", -1) < 0) {
+            cache(activity).delete(); deltaCache(activity).delete();
+        }
     }
     private static File cache(Context c) { return new File(c.getCacheDir(), "exomotion-update.apk"); }
+    private static File deltaCache(Context c) { return new File(c.getCacheDir(), "exomotion-update.exodelta"); }
+    private static void clearFile(File file) throws IOException {
+        if (file.exists() && !file.delete()) throw new IOException("Could not clear the prior update.");
+    }
     private void set(String phase, String text) { message = text; state = phase; }
     String status() {
         try {
             return new JSONObject().put("state", state).put("message", message)
-                    .put("downloaded", downloaded).put("total", total).toString();
+                    .put("downloaded", downloaded).put("total", total)
+                    .put("transfer", transfer).put("fullSize", fullSize).toString();
         } catch (Exception e) { return "{\"state\":\"error\",\"message\":\"Update status unavailable\"}"; }
     }
     synchronized void start(String tag, String abi) {
@@ -66,7 +73,7 @@ final class ApkUpdater {
             set("error", "Unsupported update version or architecture."); return;
         }
         active = this;
-        cancelled = false; downloaded = total = 0; candidate = null;
+        cancelled = false; downloaded = total = fullSize = 0; transfer = "full"; candidate = null;
         expectedTag = tag; expectedAbi = abi;
         set("downloading", "Finding your official APK…");
         new Thread(() -> {
@@ -76,7 +83,7 @@ final class ApkUpdater {
                 set("ready", "Verified. Ready for Android installation.");
                 activity.runOnUiThread(() -> { if (activity.updateUiResumed()) requestInstall(); });
             } catch (Exception e) {
-                cache(activity).delete(); candidate = null;
+                cache(activity).delete(); deltaCache(activity).delete(); candidate = null;
                 set(cancelled ? "cancelled" : "error", cancelled ? "Update cancelled." :
                         (e instanceof IOException ? e.getMessage() : "APK could not be verified or downloaded."));
             }
@@ -87,7 +94,7 @@ final class ApkUpdater {
         cancelled = true;
         // The download thread owns its file until it stops.
         if (!"downloading".equals(state) && !"verifying".equals(state)) {
-            cache(activity).delete(); candidate = null; set("cancelled", "Update cancelled.");
+            cache(activity).delete(); deltaCache(activity).delete(); candidate = null; set("cancelled", "Update cancelled.");
         }
     }
     void resumed() {
@@ -150,46 +157,121 @@ final class ApkUpdater {
         else throw new IOException("Unsupported installed package.");
         return "ExoMotion-" + label + "-" + variant + ".apk";
     }
-    private void download(String tag, String abi) throws Exception {
-        String pkg = activity.getPackageName(), name = assetName(abi, pkg);
-        JSONObject release = metadata(tag);
-        if (release.optBoolean("draft") || release.optBoolean("prerelease") || !tag.equals(release.optString("tag_name")))
-            throw new IOException("Update is not an official stable release.");
-        JSONArray assets = release.getJSONArray("assets");
-        JSONObject apk = null;
-        for (int i = 0; i < assets.length(); ++i) {
-            JSONObject a = assets.getJSONObject(i);
-            if (name.equals(a.optString("name"))) { if (apk != null) throw new IOException("Duplicate APK asset."); apk = a; }
+    private static final class Asset {
+        final String name, url, sha;
+        final long size;
+        Asset(JSONObject a, String tag, String name) throws IOException {
+            this.name = name;
+            url = "https://github.com/" + REPO + "/releases/download/" + tag + "/" + name;
+            String digest = a.optString("digest");
+            size = a.optLong("size");
+            if (!url.equals(a.optString("browser_download_url")) || !"uploaded".equals(a.optString("state"))
+                    || !digest.matches("sha256:[0-9a-f]{64}") || size <= 0 || size > MAX_APK)
+                throw new IOException("Release file has no valid published checksum.");
+            sha = digest.substring(7);
         }
-        if (apk == null) throw new IOException("No matching " + name + " in this release.");
-        String url = "https://github.com/" + REPO + "/releases/download/" + tag + "/" + name;
-        String digest = apk.optString("digest");
-        long size = apk.optLong("size");
-        if (!url.equals(apk.optString("browser_download_url")) || !"uploaded".equals(apk.optString("state"))
-                || !digest.matches("sha256:[0-9a-f]{64}") || size <= 0 || size > MAX_APK)
-            throw new IOException("Release APK has no valid published checksum.");
-        total = size;
-        File file = cache(activity);
-        if (file.exists() && !file.delete()) throw new IOException("Could not clear the prior update.");
-        if (activity.getCacheDir().getUsableSpace() < 2 * size + 32L * 1024 * 1024)
-            throw new IOException("Not enough space to download and stage the update.");
+    }
+    private static Asset asset(JSONArray assets, String tag, String name) throws Exception {
+        Asset match = null;
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject a = assets.getJSONObject(i);
+            if (name.equals(a.optString("name"))) {
+                if (match != null) throw new IOException("Duplicate release asset.");
+                match = new Asset(a, tag, name);
+            }
+        }
+        return match;
+    }
+    private void downloadAsset(Asset a, File file, String message) throws Exception {
+        if (cancelled) throw new InterruptedIOException("Cancelled");
+        downloaded = 0; total = a.size;
+        clearFile(file);
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
-        HttpsURLConnection c = open(new URL(url), true);
-        set("downloading", "Downloading " + name);
+        set("downloading", message);
+        HttpsURLConnection c = open(new URL(a.url), true);
         try (InputStream in = c.getInputStream(); FileOutputStream out = new FileOutputStream(file)) {
             byte[] buf = new byte[64 * 1024];
             long count = 0;
             for (int n; (n = in.read(buf)) != -1;) {
                 if (cancelled) throw new InterruptedIOException("Cancelled");
                 count += n;
-                if (count > size) throw new IOException("APK exceeded the published size.");
+                if (count > a.size) throw new IOException("Update exceeded the published size.");
                 hash.update(buf, 0, n); out.write(buf, 0, n); downloaded = count;
             }
             out.getFD().sync();
         } finally { c.disconnect(); }
+        if (file.length() != a.size || !a.sha.equals(hex(hash.digest())))
+            throw new IOException("Update checksum mismatch. Download discarded.");
+    }
+    private boolean tryDelta(JSONArray assets, String tag, Asset full, File file, String abi) throws Exception {
+        PackageInfo installed = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0);
+        if (installed == null || installed.versionName == null || installed.applicationInfo == null
+                || installed.applicationInfo.sourceDir == null
+                || (installed.applicationInfo.splitSourceDirs != null && installed.applicationInfo.splitSourceDirs.length != 0))
+            return false; // Only full, single-APK installs match this format.
+        String installedVersion = installed.versionName;
+        if (activity.getPackageName().endsWith(".debug") && installedVersion.endsWith("-debug"))
+            installedVersion = installedVersion.substring(0, installedVersion.length() - 6);
+        String from = "v" + installedVersion;
+        if (!from.matches("v[0-9]+[.][0-9]+[.][0-9]+") || from.equals(tag)) return false;
+        String prefix = ApkDelta.prefix(full.name, from, tag);
+        boolean offered = false;
+        for (int i = 0; i < assets.length(); i++) {
+            JSONObject a = assets.getJSONObject(i);
+            String n = a.optString("name");
+            if (n.startsWith(prefix) && n.endsWith(".exodelta") && ApkDelta.worthwhile(a.optLong("size"), full.size)) {
+                offered = true; break;
+            }
+        }
+        if (!offered) return false;
+        set("verifying", "Checking the installed APK for a smaller update…");
+        File base = new File(installed.applicationInfo.sourceDir);
+        String baseSha = ApkDelta.sha256(base, () -> cancelled);
+        Asset delta = asset(assets, tag, ApkDelta.name(full.name, from, tag, baseSha));
+        if (delta == null || !ApkDelta.worthwhile(delta.size, full.size)) {
+            transfer = "fallback"; return false;
+        }
+        File patch = deltaCache(activity);
+        transfer = "delta";
+        try {
+            downloadAsset(delta, patch, "Downloading only changed APK bytes…");
+            set("verifying", "Rebuilding and checking the complete signed APK…");
+            ApkDelta.apply(base, patch, file, full.size, full.sha, baseSha, () -> cancelled);
+            verify(file, tag, abi);
+            return true;
+        } finally {
+            // No delta remains when handing the APK to PackageInstaller.
+            clearFile(patch);
+        }
+    }
+    private void download(String tag, String abi) throws Exception {
+        String pkg = activity.getPackageName(), name = assetName(abi, pkg);
+        JSONObject release = metadata(tag);
+        if (release.optBoolean("draft") || release.optBoolean("prerelease") || !tag.equals(release.optString("tag_name")))
+            throw new IOException("Update is not an official stable release.");
+        JSONArray assets = release.getJSONArray("assets");
+        Asset full = asset(assets, tag, name);
+        if (full == null) throw new IOException("No matching " + name + " in this release.");
+        fullSize = full.size;
+        File file = cache(activity);
+        clearFile(file); clearFile(deltaCache(activity));
+        // The old APK stays installed. At most a candidate full APK plus a
+        // smaller delta OR a full PackageInstaller staging copy is present.
+        if (activity.getCacheDir().getUsableSpace() < 2 * full.size + 32L * 1024 * 1024)
+            throw new IOException("Not enough space to reconstruct and stage the update.");
+        try {
+            if (tryDelta(assets, tag, full, file, abi)) { candidate = file; return; }
+        } catch (Exception failure) {
+            clearFile(file); clearFile(deltaCache(activity));
+            if (cancelled) throw new InterruptedIOException("Cancelled");
+            // A bad, unavailable or mismatched delta never reaches the installer.
+            transfer = "fallback";
+        }
+        if (cancelled) throw new InterruptedIOException("Cancelled");
+        downloadAsset(full, file, "fallback".equals(transfer)
+                ? "Smaller update unavailable. Downloading the full APK…"
+                : "Downloading the full APK…");
         set("verifying", "Checking APK integrity and signing identity…");
-        if (file.length() != size || !digest.substring(7).equals(hex(hash.digest())))
-            throw new IOException("APK checksum mismatch. Update discarded.");
         verify(file, tag, abi);
         candidate = file;
     }
@@ -278,7 +360,7 @@ final class ApkUpdater {
     }
     static void clearPending(Context c) {
         c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove("session").remove("version").apply();
-        cache(c).delete();
+        cache(c).delete(); deltaCache(c).delete();
     }
     static void result(Context c, Intent event) {
         int id = event.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1);

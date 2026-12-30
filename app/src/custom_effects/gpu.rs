@@ -172,22 +172,7 @@ fn values(e: &Effect, p: &Parameter, frame: f32) -> [f32; 4] {
     if let Some(a) = p.default.as_array() {
         for (i, v) in a.iter().enumerate().take(4) {
             let d = v.as_f64().unwrap_or(0.) as f32;
-            // Use the existing scalar interpolation for every vector component.
-            let mut part = e.clone();
-            part.parameters.insert(
-                p.id.clone(),
-                e.parameters
-                    .get(&p.id)
-                    .and_then(|v| v.get(i))
-                    .cloned()
-                    .unwrap_or_else(|| v.clone()),
-            );
-            if let Some(keys) = part.keyframes.get_mut(&p.id) {
-                for k in keys {
-                    k.value = k.value.get(i).cloned().unwrap_or_else(|| v.clone());
-                }
-            }
-            out[i] = f(&part, &p.id, frame, d).clamp(p.min, p.max);
+            out[i] = crate::motion_effects::component(e, &p.id, frame, i, d).clamp(p.min, p.max);
         }
     } else {
         let d = p

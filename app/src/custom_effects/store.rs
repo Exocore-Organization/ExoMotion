@@ -492,7 +492,7 @@ pub fn invalidate() {
         *c = None;
     }
 }
-pub fn lookup_cached(id: &str) -> Result<Source, String> {
+fn cached_projection<T>(id: &str, project: impl FnOnce(&Source) -> T) -> Result<T, String> {
     if !safe_name(id) {
         return Err("Unsafe effect ID".into());
     }
@@ -514,8 +514,16 @@ pub fn lookup_cached(id: &str) -> Result<Source, String> {
         .map_err(Clone::clone)?
         .iter()
         .find(|s| s.manifest.id == id)
-        .cloned()
+        .map(project)
         .ok_or_else(|| format!("Missing Effect: {id}"))
+}
+pub fn lookup_cached(id: &str) -> Result<Source, String> {
+    cached_projection(id, Source::clone)
+}
+
+/// Inspect controls without cloning shader binaries or thumbnails every UI frame.
+pub fn manifest_cached(id: &str) -> Result<Manifest, String> {
+    cached_projection(id, |s| s.manifest.clone())
 }
 pub fn catalog_cached() -> Result<Vec<Source>, String> {
     let root = root()?;

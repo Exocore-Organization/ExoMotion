@@ -9016,11 +9016,25 @@ mod editor_checks {
             15
         );
         let installed = crate::custom_effects::scan().unwrap().0;
+        let mut custom = installed
+            .iter()
+            .find(|s| s.manifest.folder_name == "rgb_split")
+            .unwrap()
+            .clone();
+        custom.manifest.id = "local.exomotion.qa_rgb".into();
+        custom.manifest.folder_name = "qa_rgb".into();
+        custom.manifest.name = "My RGB Split".into();
+        custom.manifest.created_by = "user".into();
+        custom.files.insert(
+            "effect.json".into(),
+            serde_json::to_vec(&custom.manifest).unwrap(),
+        );
+        crate::custom_effects::install(&[custom.clone()], false).unwrap();
         assert_eq!(installed.len(), 15);
         let package = crate::custom_effects::package(&installed).unwrap();
         std::fs::write(dir.join("ExoMotion-15-Sample-Effects.exoplugins"), package).unwrap();
         for (w, h) in [(360, 780), (1280, 800)] {
-            for mode in ["home", "browser", "library", "studio"] {
+            for mode in ["home", "browser", "library", "studio", "custom"] {
                 let studio = mode == "studio";
                 let ctx = egui::Context::default();
                 theme::apply(&ctx);
@@ -9030,6 +9044,11 @@ mod editor_checks {
                 st.inspector_open = true;
                 st.effect_search = String::new();
                 st.effect_browser_category = None;
+                if mode == "custom" {
+                    st.tab = InspectorTab::Effects;
+                    crate::custom_effects::apply_to_layer(st, &custom.manifest.id).unwrap();
+                    st.selected_mut().unwrap().effects[0].strength = 0.75;
+                }
                 app.inspector_selection = st.selected_layer.clone();
                 crate::custom_effects::ui::captured_library(&ctx, mode == "library");
                 if studio {
@@ -9099,6 +9118,105 @@ mod editor_checks {
                         image.save(dir.join(format!("SDK-{mode}-{w}.png"))).unwrap();
                     }
                     out.drop_without_applying_deltas();
+                }
+                if mode == "custom" {
+                    let labels = render_size(&ctx, &mut app, size, vec![]);
+                    let find = |t: &str| {
+                        labels
+                            .iter()
+                            .find(|(s, _)| s == t)
+                            .unwrap_or_else(|| panic!("missing {t}: {labels:?}"))
+                            .1
+                    };
+                    let name = find("Strength");
+                    let val = find("0.60");
+                    let ruler = name.center().lerp(val.center(), 0.5);
+                    let initial = app.editor.as_ref().unwrap().selected().unwrap().effects[0]
+                        .parameters["strength"]
+                        .as_f64()
+                        .unwrap();
+                    phone_gesture(&ctx, &mut app, size, ruler, ruler + Vec2::X * 20.);
+                    let edited = app.editor.as_ref().unwrap().selected().unwrap().effects[0]
+                        .parameters["strength"]
+                        .as_f64()
+                        .unwrap();
+                    assert!(edited < initial, "{size:?} changed {initial} -> {edited}");
+                    // The ruler must not edit a value on a vertical scroll.
+                    phone_gesture(&ctx, &mut app, size, ruler, ruler - Vec2::Y * 35.);
+                    assert_eq!(
+                        app.editor.as_ref().unwrap().selected().unwrap().effects[0].parameters
+                            ["strength"]
+                            .as_f64()
+                            .unwrap(),
+                        edited
+                    );
+                    assert!(app.editor.as_ref().unwrap().selected().unwrap().effects[0]
+                        .keyframes
+                        .is_empty());
+                    // The actual shared inspector stores the selected parameter, and
+                    // its rail uses the same fixed coordinate layout as native effects.
+                    assert_eq!(app.editor.as_ref().unwrap().effect_ui.param, "strength");
+                    let st = app.editor.as_mut().unwrap();
+                    let effect = &mut st.selected_mut().unwrap().effects[0];
+                    assert_eq!(effect.strength, 0.75);
+                    assert_eq!(effect.effect_type, format!("custom:{}", custom.manifest.id));
+                    // Toggle a real key using the same diamond rail as Brightness /
+                    // Contrast, then scrub to another frame and use the ruler again.
+                    let title = find("My RGB Split");
+                    let key = egui::pos2(title.left() - 65., title.center().y + 12.);
+                    phone_gesture(&ctx, &mut app, size, key, key);
+                    assert_eq!(
+                        app.editor.as_ref().unwrap().selected().unwrap().effects[0].keyframes
+                            ["strength"]
+                            .len(),
+                        1
+                    );
+                    let st = app.editor.as_mut().unwrap();
+                    st.seek(st.selected().unwrap().start_sec + 0.5);
+                    for _ in 0..3 {
+                        render_size(&ctx, &mut app, size, vec![]);
+                    }
+                    phone_gesture(&ctx, &mut app, size, ruler, ruler - Vec2::X * 20.);
+                    let effect = &app.editor.as_ref().unwrap().selected().unwrap().effects[0];
+                    let keys = &effect.keyframes["strength"];
+                    assert_eq!(keys.len(), 2, "{size:?} {keys:?}");
+                    assert_eq!(keys[0].frame, 0);
+                    assert_eq!(keys[1].frame, 30);
+                    assert!(keys[1].value.as_f64().unwrap() > keys[0].value.as_f64().unwrap());
+                    let first = crate::custom_effects::render(
+                        &custom,
+                        &crate::custom_effects::sample(),
+                        effect,
+                        0.,
+                        60.,
+                        1.,
+                    )
+                    .unwrap();
+                    let last = crate::custom_effects::render(
+                        &custom,
+                        &crate::custom_effects::sample(),
+                        effect,
+                        30.,
+                        60.,
+                        1.,
+                    )
+                    .unwrap();
+                    assert_ne!(
+                        first.as_raw(),
+                        last.as_raw(),
+                        "SDK keyframe values must change real GPU output"
+                    );
+                    // The easing rail opens the native animation graph.
+                    let curve = key + Vec2::Y * 72.;
+                    phone_gesture(&ctx, &mut app, size, curve, curve);
+                    let labels = render_size(&ctx, &mut app, size, vec![]);
+                    assert!(
+                        labels.iter().any(|(s, _)| s.contains("Curve")
+                            || s.contains("Easing")
+                            || s.contains("Linear")
+                            || s.contains("Bézier")),
+                        "{size:?} {labels:?}"
+                    );
                 }
             }
         }

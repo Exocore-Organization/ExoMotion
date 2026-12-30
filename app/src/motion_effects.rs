@@ -81,6 +81,13 @@ fn sample(
     from + (to - from) * t
 }
 
+/// Sample an SDK numeric array using the same outgoing easing as scalar tracks.
+pub(crate) fn component(e: &Effect, id: &str, frame: f32, i: usize, default: f32) -> f32 {
+    sample(e, id, frame, default, |v| {
+        v.get(i)?.as_f64().map(|n| n as f32)
+    })
+}
+
 pub fn pair(e: &Effect, id: &str, frame: f32, default: [f32; 2]) -> [f32; 2] {
     [0, 1].map(|i| {
         sample(e, id, frame, default[i], |v| {

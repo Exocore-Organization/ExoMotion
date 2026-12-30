@@ -1,6 +1,6 @@
 //! Fixed effect header with independently scrolling controls, in both workspace layouts.
 use super::*;
-use crate::motion_effects as fx;
+use crate::{custom_effects as sdk, motion_effects as fx};
 use exomotion_shared::{effects::EffectParam, project::Interpolation};
 
 #[cfg(test)]
@@ -69,6 +69,109 @@ fn parameters(params: &[EffectParam], e: &Effect, frame: f32) -> Vec<EffectParam
     list
 }
 
+// SDK manifests are data-only: keep their IDs, declared ranges and storage
+// types intact, while sharing the existing native inspector widgets.
+fn custom_parameters(m: &sdk::Manifest) -> Vec<EffectParam> {
+    m.parameters
+        .iter()
+        .map(|p| EffectParam {
+            id: p.id.clone(),
+            label: p.name.clone(),
+            kind: match p.kind.as_str() {
+                "boolean" => "switch",
+                "enum" => "choice",
+                "percentage" => "float",
+                "vector2" | "vector3" | "vector4" | "canvas_point" | "color" => "sdk_array",
+                other => other,
+            }
+            .into(),
+            default: p.default.clone(),
+            min: if p.kind == "integer" {
+                p.min.ceil()
+            } else {
+                p.min
+            },
+            max: if p.kind == "integer" {
+                p.max.floor()
+            } else {
+                p.max
+            },
+            step: if p.kind == "integer" {
+                p.step.round().max(1.)
+            } else {
+                p.step
+            },
+            percent: false,
+            hidden: false,
+            options: p.options.clone(),
+            pixels: false,
+            unit: p.unit.clone(),
+            layer_time: false,
+            after: None,
+            legacy_default: None,
+            palette: false,
+            slow: 0,
+            section: None,
+            header: false,
+            slider: None,
+            drag: p.step.max(0.0001),
+            show_when: None,
+        })
+        .collect()
+}
+fn sdk_param<'a>(m: Option<&'a sdk::Manifest>, id: &str) -> Option<&'a sdk::Parameter> {
+    m.and_then(|m| m.parameters.iter().find(|p| p.id == id))
+}
+fn animatable(m: Option<&sdk::Manifest>, id: &str) -> bool {
+    m.is_none() || sdk_param(m, id).is_some_and(|p| p.animatable)
+}
+fn sampled_custom(e: &Effect, p: &sdk::Parameter, f: f32) -> serde_json::Value {
+    if let Some(defaults) = p.default.as_array() {
+        return serde_json::json!(defaults
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                fx::component(e, &p.id, f, i, d.as_f64().unwrap_or(0.) as f32).clamp(p.min, p.max)
+            })
+            .collect::<Vec<_>>());
+    }
+    let d = p
+        .default
+        .as_f64()
+        .map(|v| v as f32)
+        .or_else(|| p.default.as_bool().map(|b| u8::from(b) as f32))
+        .unwrap_or(0.);
+    let v = fx::value(e, &p.id, f, d);
+    match p.kind.as_str() {
+        "boolean" => (v >= 0.5).into(),
+        "enum" => (v
+            .round()
+            .clamp(0., p.options.len().saturating_sub(1) as f32) as u64)
+            .into(),
+        "integer" => (v.round().clamp(p.min.ceil(), p.max.floor()) as i64).into(),
+        _ => v.clamp(p.min, p.max).into(),
+    }
+}
+fn edit_custom(
+    e: &mut Effect,
+    p: &sdk::Parameter,
+    frame: u64,
+    value: serde_json::Value,
+    key: bool,
+) -> bool {
+    if p.check(&value).is_err() || (key && !p.animatable) {
+        return false;
+    }
+    if p.animatable {
+        fx::edit_value(e, &p.id, frame, value, key);
+    } else {
+        // A fixed SDK parameter never creates a key. Preserve preexisting
+        // incompatible project tracks rather than silently deleting them.
+        e.parameters.insert(p.id.clone(), value);
+    }
+    true
+}
+
 fn arrow(ui: &egui::Ui, r: Rect, open: bool) {
     let v = |x, y| r.center() + Vec2::new(x, y);
     let points = if open {
@@ -114,10 +217,11 @@ fn numeric(
     param: &EffectParam,
     sel: &mut Selection,
     time: &mut fx::ParameterTime,
+    custom: Option<&sdk::Parameter>,
 ) -> bool {
     let p = theme::palette();
     let axes = match param.id.as_str() {
-        "orientX" => Some((ORIENTATION, ["α", "β", "γ"])),
+        "orientX" if custom.is_none() => Some((ORIENTATION, ["α", "β", "γ"])),
         "rotX" if fx::key(e) == "pyramid" => Some((ROTATION, ["X", "Y", "Z"])),
         _ => None,
     };
@@ -192,16 +296,30 @@ fn numeric(
         }
     }
     let factor = if param.percent { 100. } else { 1. };
-    let old = fx::value(
-        e,
-        &value_id,
-        frame as f32,
-        param.default.as_f64().unwrap_or_default() as f32,
-    );
+    let old = if let Some(p) = custom {
+        sampled_custom(e, p, frame as f32)
+            .as_f64()
+            .unwrap_or_default() as f32
+    } else {
+        fx::value(
+            e,
+            &value_id,
+            frame as f32,
+            param.default.as_f64().unwrap_or_default() as f32,
+        )
+    };
     let mut v = old * factor;
     let step = (param.step * factor).max(0.0001);
-    let min = (param.min * factor).max(-1e8);
-    let max = (param.max * factor).min(1e8);
+    let min = if custom.is_some() {
+        param.min
+    } else {
+        (param.min * factor).max(-1e8)
+    };
+    let max = if custom.is_some() {
+        param.max
+    } else {
+        (param.max * factor).min(1e8)
+    };
     let resp = ui.interact(track, id.with("track"), Sense::click_and_drag());
     let paint = ui.painter_at(track.expand(2.));
     // Preserve vertical swipes that begin on the ruler. Lock the gesture
@@ -265,7 +383,11 @@ fn numeric(
     if axes.is_none() {
         ui.painter().rect_filled(field, 4., p.card);
         let suffix = if param.percent { "%" } else { &param.unit };
-        let decimals = (-step.log10()).round().clamp(0., 4.) as usize;
+        let decimals = if custom.is_some() {
+            (-step.log10()).ceil().clamp(0., 4.)
+        } else {
+            (-step.log10()).round().clamp(0., 4.)
+        } as usize;
         let edit = ui.put(
             field,
             egui::DragValue::new(&mut v)
@@ -280,9 +402,27 @@ fn numeric(
         changed |= edit.changed();
     }
     if changed {
-        let new = ((v / step).round() * step).clamp(min, max) / factor;
+        let new = if custom.is_some() {
+            ((v as f64 / step as f64).round() * step as f64).clamp(min as f64, max as f64) as f32
+        } else {
+            ((v / step).round() * step).clamp(min, max) / factor
+        };
         if (new - old).abs() > 1e-7 {
-            fx::edit_number(e, &value_id, frame, new, false);
+            if let Some(p) = custom {
+                changed = edit_custom(
+                    e,
+                    p,
+                    frame,
+                    if p.kind == "integer" {
+                        (new.round() as i64).into()
+                    } else {
+                        new.into()
+                    },
+                    false,
+                );
+            } else {
+                fx::edit_number(e, &value_id, frame, new, false);
+            }
         } else {
             changed = false;
         }
@@ -318,6 +458,7 @@ fn parameter(
     param: &EffectParam,
     sel: &mut Selection,
     time: &mut fx::ParameterTime,
+    custom: Option<&sdk::Parameter>,
 ) -> bool {
     if fx::key(e) == "facetrack" && param.id == "target" {
         let mut target = fx::pair(e, "target", 0., [0.5; 2]);
@@ -339,7 +480,50 @@ fn parameter(
         return changed;
     }
     match param.kind.as_str() {
-        "float" | "angle" => numeric(ui, e, param, sel, time),
+        "float" | "angle" | "integer" => numeric(ui, e, param, sel, time, custom),
+        "sdk_array" => {
+            let Some(p) = custom else {
+                return false;
+            };
+            let f = time.frame.max(0) as u64;
+            let mut value = sampled_custom(e, p, f as f32);
+            let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .selectable_label(sel.param == param.id, &param.label)
+                    .clicked()
+                {
+                    sel.param = param.id.clone();
+                }
+                if let Some(parts) = value.as_array_mut() {
+                    let axes = if p.kind == "color" {
+                        ["R ", "G ", "B ", "A "]
+                    } else {
+                        ["X ", "Y ", "Z ", "W "]
+                    };
+                    for (axis, part) in axes.into_iter().zip(parts) {
+                        let mut v = part.as_f64().unwrap_or(0.) as f32;
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut v)
+                                    .prefix(axis)
+                                    .range(p.min..=p.max)
+                                    .speed(p.step),
+                            )
+                            .changed()
+                        {
+                            *part = v.into();
+                            changed = true;
+                        }
+                    }
+                }
+            });
+            if changed {
+                sel.param = param.id.clone();
+                return edit_custom(e, p, f, value, false);
+            }
+            false
+        }
         "switch" | "choice" => {
             let f = time.frame.max(0) as u64;
             let on = e
@@ -356,7 +540,10 @@ fn parameter(
             let mut toggle = false;
             ui.horizontal_wrapped(|ui| {
                 toggle = ui
-                    .selectable_label(on, "◇")
+                    .add_enabled(
+                        custom.is_none_or(|p| p.animatable),
+                        egui::Button::selectable(on, "◇"),
+                    )
                     .on_hover_text("Toggle hold key")
                     .clicked();
                 if ui
@@ -381,17 +568,18 @@ fn parameter(
             });
             if toggle || value != old {
                 sel.param = param.id.clone();
-                fx::edit_value(
-                    e,
-                    &param.id,
-                    f,
-                    if switch {
-                        (value != 0).into()
-                    } else {
-                        value.into()
-                    },
-                    toggle,
-                );
+                let v = if switch {
+                    (value != 0).into()
+                } else {
+                    value.into()
+                };
+                if let Some(p) = custom {
+                    if !edit_custom(e, p, f, v, toggle) {
+                        return false;
+                    }
+                } else {
+                    fx::edit_value(e, &param.id, f, v, toggle);
+                }
                 if let Some(keys) = e.keyframes.get_mut(&param.id) {
                     for k in keys {
                         k.interpolation = Interpolation::Hold;
@@ -511,6 +699,7 @@ fn controls(
     params: &[EffectParam],
     sel: &mut Selection,
     time: &mut fx::ParameterTime,
+    custom: Option<&sdk::Manifest>,
 ) -> bool {
     let p = theme::palette();
     let mut changed = false;
@@ -560,11 +749,14 @@ fn controls(
         }
         for param in params.iter().filter(|v| v.section.as_deref() == group) {
             changed |= ui
-                .push_id(&param.id, |ui| parameter(ui, e, param, sel, time))
+                .push_id(&param.id, |ui| {
+                    parameter(ui, e, param, sel, time, sdk_param(custom, &param.id))
+                })
                 .inner;
         }
     }
     match fx::key(e) {
+        _ if custom.is_some() => {}
         "boxblur" => note(ui, "For a smoother blur, try Gaussian Blur."),
         name if exomotion_shared::effect_runtime::stage(name).is_some() => {}
         _ => note(
@@ -656,20 +848,35 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
         return false;
     };
     let e = &l.effects[index];
-    let Some(d) = s.effect_catalog.as_ref().and_then(|c| c.get(fx::key(e))) else {
-        return false;
+    let custom = fx::key(e)
+        .strip_prefix(sdk::PREFIX)
+        .and_then(|id| sdk::manifest_cached(id).ok());
+    let (name, params, defaults, temporal) = if let Some(m) = &custom {
+        let params = custom_parameters(m);
+        (m.name.clone(), params.clone(), params, false)
+    } else {
+        let Some(d) = s.effect_catalog.as_ref().and_then(|c| c.get(fx::key(e))) else {
+            // Keep missing custom effects visible in the existing recovery card.
+            return false;
+        };
+        let name = crate::effect_menu::ENTRIES
+            .iter()
+            .find(|entry| entry.0 == d.key)
+            .map_or_else(|| d.name.clone(), |entry| entry.1.to_owned());
+        (
+            name,
+            parameters(&d.params, e, fx::frame(s, l)),
+            d.params.clone(),
+            d.key == "timequant",
+        )
     };
-    if s.effect_ui.graph && s.effect_ui.effect == e.id {
+    if s.effect_ui.graph
+        && s.effect_ui.effect == e.id
+        && animatable(custom.as_ref(), &s.effect_ui.param)
+    {
         graph(ui, s, index);
         return true;
     }
-    let name = crate::effect_menu::ENTRIES
-        .iter()
-        .find(|entry| entry.0 == d.key)
-        .map_or_else(|| d.name.clone(), |entry| entry.1.to_owned());
-    let params = parameters(&d.params, e, fx::frame(s, l));
-    let temporal = d.key == "timequant";
-    let defaults = d.params.clone();
     let effect_id = e.id.clone();
     let start = l.start_sec;
     let count = l.effects.len();
@@ -736,7 +943,8 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
         sel.effect = effect_id.clone();
         sel.param = params
             .iter()
-            .find(|p| matches!(p.kind.as_str(), "float" | "angle"))
+            .find(|p| matches!(p.kind.as_str(), "float" | "angle" | "integer"))
+            .or_else(|| custom.as_ref().and_then(|_| params.first()))
             .map(|p| p.id.clone())
             .unwrap_or_default();
         sel.hint_until = ui.input(|i| i.time) + 2.5;
@@ -822,7 +1030,7 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(ui, |ui| {
                     ui.set_width(body.width());
-                    changed |= controls(ui, e, &params, &mut sel, &mut time);
+                    changed |= controls(ui, e, &params, &mut sel, &mut time, custom.as_ref());
                 });
         },
     );
@@ -839,7 +1047,17 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
     let numeric = discrete
         || matches!(
             kind,
-            Some("color" | "wheel" | "xyz" | "quaternion" | "point" | "float" | "angle")
+            Some(
+                "color"
+                    | "wheel"
+                    | "xyz"
+                    | "quaternion"
+                    | "point"
+                    | "float"
+                    | "angle"
+                    | "integer"
+                    | "sdk_array"
+            )
         );
     let sampled = || match params
         .iter()
@@ -860,26 +1078,40 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) -> bool {
         }
         _ => serde_json::Value::from(fx::value(e, param, frame as f32, 0.)),
     };
-    let sampled = sampled();
-    if widgets::transport_button(ui, row(0), Icon::Keyframe, 22., has, "Parameter key").clicked()
-        && numeric
-    {
-        fx::edit_value(e, param, frame, sampled.clone(), true);
-        if discrete {
+    let custom_p = sdk_param(custom.as_ref(), param);
+    let sampled = custom_p.map_or_else(sampled, |p| sampled_custom(e, p, frame as f32));
+    let can_key = numeric && animatable(custom.as_ref(), param);
+    let key = ui
+        .add_enabled_ui(can_key, |ui| {
+            widgets::transport_button(ui, row(0), Icon::Keyframe, 22., has, "Parameter key")
+        })
+        .inner;
+    if key.clicked() && can_key {
+        let edited = if let Some(p) = custom_p {
+            edit_custom(e, p, frame, sampled.clone(), true)
+        } else {
+            fx::edit_value(e, param, frame, sampled.clone(), true);
+            true
+        };
+        if edited && discrete {
             if let Some(keys) = e.keyframes.get_mut(param) {
                 for k in keys {
                     k.interpolation = Interpolation::Hold;
                 }
             }
         }
-        changed = true;
+        changed |= edited;
     }
     let curve = widgets::transport_button(ui, row(1), Icon::Curve, 21., false, "Keyframe easing");
-    if discrete {
+    if numeric && !can_key {
+        egui::Popup::menu(&curve).show(|ui| {
+            ui.label("This parameter is not animatable.");
+        });
+    } else if discrete {
         egui::Popup::menu(&curve).show(|ui| {
             ui.label("Switches and choices hold their value until the next key.");
         });
-    } else if curve.clicked() {
+    } else if can_key && curve.clicked() {
         sel.graph = true;
     }
     let actions =

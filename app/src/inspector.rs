@@ -4619,8 +4619,8 @@ fn effects(ui: &mut egui::Ui, state: &mut EditorState) {
                         });
                         let name = if let Some(id) = key.strip_prefix(crate::custom_effects::PREFIX)
                         {
-                            crate::custom_effects::lookup_cached(id)
-                                .map(|s| s.manifest.name)
+                            crate::custom_effects::manifest_cached(id)
+                                .map(|m| m.name)
                                 .unwrap_or_else(|_| format!("Missing Effect: {id}"))
                         } else {
                             definition

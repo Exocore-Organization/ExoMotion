@@ -194,7 +194,8 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
             .data(|d| d.get_temp::<String>(cat_id))
             .unwrap_or_default();
         if state.effect_browser_category.is_none() && !sources.is_empty() {
-            egui::ComboBox::from_label("Custom category")
+            egui::ComboBox::from_id_salt("custom_category")
+                .width(ui.available_width().min(170.))
                 .selected_text(
                     CATEGORIES
                         .iter()
@@ -247,10 +248,15 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
             egui::Frame::group(ui.style())
                 .corner_radius(8.)
                 .show(ui, |ui| {
+                    ui.set_min_width((ui.available_width() - 2.).max(1.));
                     ui.horizontal(|ui| {
+                        let card_width = ui.available_width();
+                        let thumb_width = if card_width < 260. { 52. } else { 68. };
                         if let Some(t) = m.thumbnail.as_ref().and_then(|t| source.files.get(t)) {
-                            let (rect, _) =
-                                ui.allocate_exact_size(egui::vec2(72., 45.), egui::Sense::hover());
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(thumb_width, thumb_width * 0.625),
+                                egui::Sense::hover(),
+                            );
                             if ui.is_rect_visible(rect) {
                                 let key =
                                     egui::Id::unique(("sdk-thumbnail", &m.id, m.version_code));
@@ -260,7 +266,8 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                                     .or_else(|| {
                                         image::load_from_memory_with_format(
                                             t,
-                                            image::ImageFormat::Png,
+                                            thumbnail_format(m.thumbnail.as_deref().unwrap_or(""))
+                                                .unwrap_or(image::ImageFormat::WebP),
                                         )
                                         .ok()
                                         .map(|im| {
@@ -292,10 +299,29 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                                 }
                             }
                         }
-                        ui.vertical(|ui| {
-                            ui.strong(&m.name);
-                            ui.small(format!("{} · v{} · {}", m.author, m.version, m.category));
-                        });
+                        let meta_width = (card_width - thumb_width - 48.).max(65.);
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(meta_width, 48.),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                ui.set_max_width(meta_width);
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(&m.name).strong()).wrap(),
+                                );
+                                let category = CATEGORIES
+                                    .iter()
+                                    .find(|(id, _)| *id == m.category)
+                                    .map(|(_, v)| *v)
+                                    .unwrap_or("Other");
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(format!("{category} · v{}", m.version))
+                                            .small(),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
                         if ui
                             .button(
                                 if crate::inspector::effect_browser::favorite(state, &key, None) {
@@ -309,8 +335,17 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                             crate::inspector::effect_browser::star(state, &key, "");
                         }
                     });
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!("{}  ·  Custom", m.author)).small(),
+                        )
+                        .wrap(),
+                    );
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Apply").clicked() {
+                        if ui
+                            .add_sized([62., 28.], egui::Button::new("Apply"))
+                            .clicked()
+                        {
                             state.status = Some(match apply_to_layer(state, &m.id) {
                                 Ok(_) => {
                                     state.tab = crate::state::InspectorTab::Effects;
@@ -319,7 +354,10 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                                 Err(e) => e,
                             });
                         }
-                        if ui.button("Source").clicked() {
+                        if ui
+                            .add_sized([62., 28.], egui::Button::new("Source"))
+                            .clicked()
+                        {
                             studio = Some(Studio::from_source(source.clone(), true));
                         }
                         #[cfg(target_os = "android")]
@@ -337,7 +375,10 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                             );
                         }
                         #[cfg(not(target_os = "android"))]
-                        if ui.button("Export").clicked() {
+                        if ui
+                            .add_sized([62., 28.], egui::Button::new("Export"))
+                            .clicked()
+                        {
                             if let Some(path) = rfd::FileDialog::new()
                                 .set_file_name(format!("{}.exoplugins", m.folder_name))
                                 .save_file()
@@ -360,7 +401,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
     }
     if let Some(mut draft) = studio.take() {
         let mut opened = true;
-        egui::Window::new("Effect Studio / WGSL").open(&mut opened).resizable(true).default_width(640.).show(ui.ctx(),|ui|{
+        egui::Window::new("Effect Studio / WGSL").open(&mut opened).resizable(true).default_pos(ui.ctx().content_rect().min+egui::vec2(((ui.ctx().content_rect().width()-640.)*0.5).max(8.),16.)).default_width((ui.ctx().content_rect().width()-24.).clamp(250.,640.)).max_width((ui.ctx().content_rect().width()-24.).max(250.)).show(ui.ctx(),|ui|{
             ui.small("Edit metadata and fragment source. Test renders real pixels; Save installs validated source.");
             ui.horizontal_wrapped(|ui|{
                 if ui.button("Compile & preview").clicked(){
@@ -377,8 +418,25 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
             if draft.original_id.is_some(){ui.small("For updates, increment versionCode and preserve parameter IDs.");}
             ui.label(&draft.feedback);
             if let(Some(before),Some(after))=(&draft.before,&draft.preview){ui.horizontal(|ui|{let w=(ui.available_width()/2.-8.).max(60.);for (name,tex) in [("BEFORE",before),("AFTER",after)]{ui.vertical(|ui|{ui.small(name);ui.image((tex.id(),egui::vec2(w,w*0.625)));});}});}
-            egui::ScrollArea::vertical().max_height(450.).show(ui,|ui|{
-                ui.strong("effect.json");ui.add(egui::TextEdit::multiline(&mut draft.manifest).code_editor().desired_rows(12).desired_width(f32::INFINITY));
+            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height()-300.).clamp(140.,450.)).show(ui,|ui|{
+                ui.collapsing("Effect details & controls",|ui|{if let Ok(mut m)=serde_json::from_str::<Manifest>(&draft.manifest){
+                    let mut edited=false;
+                    ui.strong("EFFECT DETAILS");
+                    ui.label("Name");edited|=ui.text_edit_singleline(&mut m.name).changed();
+                    ui.label("Author");edited|=ui.text_edit_singleline(&mut m.author).changed();
+                    let old=m.category.clone();egui::ComboBox::from_label("Category").selected_text(CATEGORIES.iter().find(|(id,_)|*id==m.category).map(|(_,n)|*n).unwrap_or("Invalid category")).show_ui(ui,|ui|{for(id,n) in CATEGORIES{ui.selectable_value(&mut m.category,id.to_string(),*n);}});
+                    edited|=old!=m.category;
+                    ui.label("New instance values");
+                    for p in &m.parameters{
+                        if matches!(p.kind.as_str(),"float"|"angle"|"percentage"){
+                            let mut n=m.new_instance_values.get(&p.id).unwrap_or(&p.default).as_f64().unwrap_or(0.)as f32;
+                            if ui.add(egui::Slider::new(&mut n,p.min..=p.max).step_by(p.step as f64).text(&p.name)).changed(){m.new_instance_values.insert(p.id.clone(),json!(n));edited=true;}
+                        }
+                    }
+                    if edited{draft.manifest=serde_json::to_string_pretty(&m).unwrap_or_else(|_|draft.manifest.clone());}
+                }});
+                ui.collapsing("effect.json / raw metadata",|ui|{ui.add(egui::TextEdit::multiline(&mut draft.manifest).code_editor().desired_rows(10).desired_width(f32::INFINITY));});
+                ui.strong("SHADER SOURCE");
                 ui.horizontal_wrapped(|ui|{for n in draft.shaders.keys(){ui.selectable_value(&mut draft.selected,n.clone(),n);}});
                 if let Some(src)=draft.shaders.get_mut(&draft.selected){ui.add(egui::TextEdit::multiline(src).code_editor().desired_width(f32::INFINITY).desired_rows(10));}
             });
@@ -395,4 +453,30 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
         }
     });
     ui.separator();
+}
+#[cfg(test)]
+pub(crate) fn captured_studio(ctx: &egui::Context, source: Source) {
+    let start = std::time::Instant::now();
+    let src = sample();
+    let out = render(&source, &src, &source.manifest.instance(), 13., 30., 1.).unwrap();
+    let mut draft = Studio::from_source(source, true);
+    let texture = |label, img: &RgbaImage| {
+        ctx.load_texture(
+            label,
+            egui::ColorImage::from_rgba_premultiplied(
+                [img.width() as usize, img.height() as usize],
+                img.as_raw(),
+            ),
+            egui::TextureOptions::LINEAR,
+        )
+    };
+    draft.preview = Some(texture("SDK compiled", &out));
+    draft.before = Some(texture("SDK before", &src));
+    draft.feedback = format!(
+        "Compiled · rendered in {:.1} ms",
+        start.elapsed().as_secs_f64() * 1000.
+    );
+    ctx.data_mut(|d| {
+        d.insert_temp(egui::Id::unique("custom-fx-studio"), draft);
+    });
 }

@@ -124,6 +124,10 @@ On Android, find saved MP4, GIF and ZIP files in `DCIM/ExoMotion`. When the
 folder picker opens for your first ZIP or on Android 9, grant access to
 `DCIM/ExoMotion` or `DCIM`.
 
+## Open Effects SDK (development)
+
+The [Effects SDK](docs/effects-sdk.md) supports editable WGSL source effects and portable `.exoplugins` packages. See the [verified status and limits](docs/effects-sdk-status.md) before testing.
+
 ## Edit with an AI client
 
 Press **MCP** on Home or in the editor. Under **This device**, copy the

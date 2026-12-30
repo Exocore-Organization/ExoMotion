@@ -8873,4 +8873,134 @@ mod editor_checks {
             }
         }
     }
+    #[test]
+    #[ignore = "native desktop/mobile SDK UI capture, requires wgpu"]
+    fn capture_open_effects_sdk() {
+        use eframe::egui::epaint::{ImageData, Primitive};
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/sdk-qa");
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let prior = std::env::var_os("EXOMOTION_EFFECTS_DIR");
+        struct Restore(Option<std::ffi::OsString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(v) = self.0.take() {
+                    std::env::set_var("EXOMOTION_EFFECTS_DIR", v)
+                } else {
+                    std::env::remove_var("EXOMOTION_EFFECTS_DIR");
+                }
+                crate::custom_effects::invalidate();
+            }
+        }
+        let _restore = Restore(prior);
+        std::env::set_var("EXOMOTION_EFFECTS_DIR", folder.path().join("effects"));
+        crate::custom_effects::invalidate();
+        let src_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ExoMotion/effects");
+        let sources = std::fs::read_dir(src_path)
+            .unwrap()
+            .map(|entry| {
+                let files = std::fs::read_dir(entry.unwrap().path())
+                    .unwrap()
+                    .map(|entry| {
+                        let entry = entry.unwrap();
+                        (
+                            entry.file_name().to_string_lossy().into_owned(),
+                            std::fs::read(entry.path()).unwrap(),
+                        )
+                    })
+                    .collect();
+                crate::custom_effects::decode(files).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            crate::custom_effects::install(&sources, false)
+                .unwrap()
+                .len(),
+            15
+        );
+        let installed = crate::custom_effects::scan().unwrap().0;
+        assert_eq!(installed.len(), 15);
+        let package = crate::custom_effects::package(&installed).unwrap();
+        std::fs::write(dir.join("ExoMotion-15-Sample-Effects.exoplugins"), package).unwrap();
+        for (w, h) in [(360, 780), (1280, 800)] {
+            for studio in [false, true] {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let mut app = editor();
+                let st = app.editor.as_mut().unwrap();
+                st.tab = InspectorTab::Browser;
+                st.inspector_open = true;
+                st.effect_search = String::new();
+                st.effect_browser_category = None;
+                app.inspector_selection = st.selected_layer.clone();
+                if studio {
+                    crate::custom_effects::ui::captured_studio(
+                        &ctx,
+                        installed
+                            .iter()
+                            .find(|s| s.manifest.folder_name == "rgb_split")
+                            .unwrap()
+                            .clone(),
+                    );
+                }
+                let size = egui::vec2(w as f32, h as f32);
+                let mut textures =
+                    std::collections::HashMap::<egui::TextureId, egui::ColorImage>::new();
+                for n in 0..6 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            time: Some(n as f64 * 0.14),
+                            ..Default::default()
+                        },
+                        |ui| app.editor_ui(ui, &ctx, 0.016),
+                    );
+                    for (id, deltas) in &out.textures_delta.set {
+                        for delta in deltas {
+                            let ImageData::Color(src) = &delta.image;
+                            if let Some([x, y]) = delta.pos {
+                                let dst = textures.get_mut(id).unwrap();
+                                for row in 0..src.height() {
+                                    for col in 0..src.width() {
+                                        dst[(x + col, y + row)] = src[(col, row)];
+                                    }
+                                }
+                            } else {
+                                textures.insert(*id, src.as_ref().clone());
+                            }
+                        }
+                    }
+                    if n == 5 {
+                        let mut image = image::RgbaImage::new(w, h);
+                        for prim in ctx.tessellate(out.shapes.clone(), out.pixels_per_point) {
+                            if let Primitive::Mesh(m) = prim.primitive {
+                                if let Some(tex) = textures.get(&m.texture_id) {
+                                    for tri in m.indices.chunks_exact(3) {
+                                        let v = [0, 1, 2].map(|i| m.vertices[tri[i] as usize]);
+                                        crate::export::raster(
+                                            &mut image,
+                                            tex,
+                                            prim.clip_rect.intersect(egui::Rect::from_min_size(
+                                                egui::Pos2::ZERO,
+                                                size,
+                                            )),
+                                            v,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        image
+                            .save(dir.join(format!(
+                                "SDK-{}-{w}.png",
+                                if studio { "studio" } else { "browser" }
+                            )))
+                            .unwrap();
+                    }
+                    out.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
 }

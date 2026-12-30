@@ -184,7 +184,7 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
             let s = sdk::lookup(a["id"].as_str().unwrap())?;
             let file = a["file"].as_str().unwrap();
             let b = s.files.get(file).ok_or("File not declared")?;
-            Ok(if file.ends_with(".png") {
+            Ok(if sdk::thumbnail_format(file).is_some() {
                 json!({"file":file,"base64":STANDARD.encode(b)})
             } else {
                 json!({"file":file,"text":std::str::from_utf8(b).map_err(|_|"Invalid UTF-8")?})

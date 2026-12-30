@@ -336,8 +336,8 @@ pub fn install(sources: &[Source], update: bool) -> Result<Vec<String>, String> 
         if s.manifest.thumbnail.is_none() {
             let thumb =
                 image::imageops::resize(&rendered, 160, 100, image::imageops::FilterType::Triangle);
-            s.manifest.thumbnail = Some("thumbnail.png".into());
-            s.files.insert("thumbnail.png".into(), png(&thumb)?);
+            s.manifest.thumbnail = Some("thumbnail.webp".into());
+            s.files.insert("thumbnail.webp".into(), webp(&thumb)?);
             s.files.insert(
                 "effect.json".into(),
                 serde_json::to_vec_pretty(&s.manifest).map_err(|e| e.to_string())?,

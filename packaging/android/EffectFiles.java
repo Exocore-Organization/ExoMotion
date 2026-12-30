@@ -187,7 +187,7 @@ final class EffectFiles {
                     Swap s=new Swap(folder);swaps.add(s);
                     s.staged=create(root,Document.MIME_TYPE_DIR,".install-"+UUID.randomUUID());
                     for(Map.Entry<String,byte[]> file:group.getValue().entrySet()){
-                        Uri dest=create(s.staged,file.getKey().endsWith(".png")?"image/png":"application/octet-stream",file.getKey());
+                        Uri dest=create(s.staged,file.getKey().endsWith(".webp")?"image/webp":(file.getKey().endsWith(".jpg")||file.getKey().endsWith(".jpeg"))?"image/jpeg":file.getKey().endsWith(".png")?"image/png":"application/octet-stream",file.getKey());
                         try(OutputStream out=resolver().openOutputStream(dest,"wt")){if(out==null)throw new IOException("Write stream unavailable");out.write(file.getValue());}
                         if(!Arrays.equals(file.getValue(),read(dest)))throw new IOException("Source readback mismatch");
                     }

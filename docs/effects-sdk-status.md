@@ -1,0 +1,21 @@
+# Open Effects SDK development checkpoint
+
+This is an incremental development branch, not a published release or production-complete SDK.
+
+## Verified on Linux x86_64
+* Rust formatting and compilation checks; Clippy completed with warnings (existing code and SDK style suggestions).
+* Real wgpu OpenGL llvmpipe (LLVM 19.1.7 software adapter) shader validation, pipeline creation and pixel readback: 15/15 samples produced visible changes and repeated renders matched exactly.
+* Final 320×200 warm single-frame timings (software renderer, debug test build): 9.63–54.18 ms; first compile/render 65.83–273.04 ms. Full four-test child process peak RSS 130.90 MiB. These are not measured claims for a mobile device or discrete GPU, and are not release-size or FPS guarantees.
+* Four shader/package tests, including root/single/multiple effects, effects/ and ExoMotion/effects/ wrappers, official manifest, malformed WGSL and traversal rejection.
+* 29 custom SDK MCP tools exercised over native JSON-RPC/HTTP (creation, validation, real preview, benchmark, source inspection, duplication/fork, update, export/import, registration, dynamic layer controls and keyframes).
+* Existing 87-tool MCP HTTP regression, docs example/schema test and remote permission test passed.
+* Native RGB Split project comparison: 853 changed pixels; Text Glow clean recipient import/reopen preview matched byte-for-byte. Actual exported MP4 frame 12 had mean RGB absolute error 0.067 / 255 versus matched PNG preview (894 affected pixels).
+* Installed all 15 real sample effects and captured native Browser/Studio screenshots at mobile-width 360×780 and desktop 1280×800. Generated 15 WebP thumbnails, one portable 141,560-byte .exoplugins collection. PNG/JPEG imports remain accepted.
+* Android Java sources compiled against API 35 (source/target 11); isolated Rust JNI method signatures typechecked with JNI 0.21.1. This is not an Android APK build or a device test.
+
+## Pending before production release
+* Physical Android verification of persistent SAF permissions, exact folder selection, MIME providers, scoped storage, service/Activity concurrent writes, process restart, permission revocation, and ARMv7/aarch64 GPU/render behavior. All Android ABI builds and signed update validation remain pending.
+* Native Drive picker is manual sharing/import/export. Direct OAuth, Drive folder upload, verified sharing links, link permission management, and external share-to-app intents are not implemented.
+* Full feature coverage: optional project archive bundling of custom effect packages, automatic crash recovery, safe mode, per-file draft editing/removal, dependency resolution, conditional visibility/grouping, full visual preset/multipass management, per-parameter animated vector/color UI, timeline live cache coordination after external source edits, optional animated thumbnails, richer browser sorting and recently used effects.
+* Runtime is a conservative fragment-only WGSL subset with fixed bindings, bounded pass/texture limits. Arbitrary CPU shaders, audio/texture inputs, native code, PBR/compute, and unrestricted loops are not exposed. Synchronous readback preserves shared preview/export semantics; actual low-end device profiling, async compilation and texture pooling need more work.
+* Do not publish as official until all intended platform and security checks pass.

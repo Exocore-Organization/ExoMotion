@@ -9,3 +9,5 @@ Apply effect_apply using project/layer IDs; effect_parameter_set and effect_keyf
 effect_export returns an editable .exoplugins package. effect_import accepts complete base64 ZIP data.
 Updates are local-only, require the same permanent ID/folder and higher versionCode, and reject incompatible parameter changes. Source may be edited outside the editor; no arbitrary path is accepted over MCP.
 Direct Google Drive OAuth is not implemented. Android uses the system Open Document and Create Document pickers (which may include Google Drive); export under My Drive/ExoMotion/effects and share manually. No verified Drive API URL is returned.
+
+Thumbnails: automatically rendered 160×100 lossless WebP; user-provided WebP/JPEG and legacy PNG accepted. Actual MCP preview images remain lossless PNG for pixel verification.

@@ -229,8 +229,8 @@ impl Manifest {
             }
         }
         if let Some(t) = &self.thumbnail {
-            if !safe_name(t) || !t.ends_with(".png") {
-                return Err("Thumbnail must be a relative PNG filename".into());
+            if !safe_name(t) || thumbnail_format(t).is_none() {
+                return Err("Thumbnail must be a relative WebP, JPEG or PNG filename".into());
             }
         }
         Ok(())
@@ -349,7 +349,7 @@ impl Source {
             let data = self.files.get(t).ok_or("Missing thumbnail")?;
             let reader = image::ImageReader::with_format(
                 std::io::Cursor::new(data),
-                image::ImageFormat::Png,
+                thumbnail_format(t).ok_or("Unsupported thumbnail format")?,
             );
             let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
             if w == 0 || h == 0 || w > 1024 || h > 1024 {
@@ -385,8 +385,19 @@ pub fn sample() -> RgbaImage {
         }
     })
 }
-pub fn png(image: &RgbaImage) -> Result<Vec<u8>, String> {
-    let straight = RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+pub fn thumbnail_format(name: &str) -> Option<image::ImageFormat> {
+    if name.ends_with(".webp") {
+        Some(image::ImageFormat::WebP)
+    } else if name.ends_with(".jpg") || name.ends_with(".jpeg") {
+        Some(image::ImageFormat::Jpeg)
+    } else if name.ends_with(".png") {
+        Some(image::ImageFormat::Png)
+    } else {
+        None
+    }
+}
+fn straight_rgba(image: &RgbaImage) -> RgbaImage {
+    RgbaImage::from_fn(image.width(), image.height(), |x, y| {
         let mut p = image[(x, y)];
         let a = u32::from(p[3]);
         if a > 0 {
@@ -395,14 +406,29 @@ pub fn png(image: &RgbaImage) -> Result<Vec<u8>, String> {
             }
         }
         p
-    });
+    })
+}
+pub fn png(image: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut b = std::io::Cursor::new(Vec::new());
-    straight
+    straight_rgba(image)
         .write_to(&mut b, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
     Ok(b.into_inner())
 }
-
+pub fn webp(image: &RgbaImage) -> Result<Vec<u8>, String> {
+    use image::ImageEncoder;
+    let straight = straight_rgba(image);
+    let mut bytes = Vec::new();
+    image::codecs::webp::WebPEncoder::new_lossless(&mut bytes)
+        .write_image(
+            straight.as_raw(),
+            straight.width(),
+            straight.height(),
+            image::ExtendedColorType::Rgba8,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
 pub fn apply_to_layer(s: &mut crate::state::EditorState, id: &str) -> Result<String, String> {
     let source = lookup(id)?;
     // Reject application until the GPU pipeline has rendered a real test frame.

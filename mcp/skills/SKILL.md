@@ -10,7 +10,7 @@ Call `skill_read` with a topic from this table. Each guide is also available at 
 
 | Task | Topics |
 | --- | --- |
-| Start safely | `projects`, `templates`, `media` |
+| Start safely | `projects`, `templates`, `media`, `story_assets` |
 | Build artwork | `edit_shape`, `vector`, `drawing`, `text` |
 | Style it | `color_fill`, `color_animation`, `border_shadow`, `blending_opacity`, `presets` |
 | Arrange the scene | `layers`, `edit_group`, `masks`, `null` |

@@ -10,32 +10,7 @@ const MAX_ARCHIVE: u64 = 16 * 1024 * 1024;
 const MAX_EFFECTS: usize = 64;
 static IO: Mutex<()> = Mutex::new(());
 pub fn root() -> Result<PathBuf, String> {
-    #[cfg(target_os = "android")]
-    {
-        Ok(PathBuf::from(
-            "/storage/emulated/0/exocore/ExoMotion/effects",
-        ))
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let p = std::env::var_os("EXOMOTION_EFFECTS_DIR")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .or_else(|| std::env::var_os("USERPROFILE"))
-                    .map(|h| PathBuf::from(h).join("ExoMotion/effects"))
-            })
-            .ok_or("Choose an ExoMotion effects directory")?;
-        fs::create_dir_all(&p).map_err(|e| format!("Effects directory unavailable: {e}"))?;
-        if fs::symlink_metadata(&p)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_symlink()
-        {
-            return Err("Effects root may not be a symlink".into());
-        }
-        Ok(p)
-    }
+    crate::storage::effects_root()
 }
 
 #[cfg(not(target_os = "android"))]
@@ -146,7 +121,7 @@ fn scan_at(_p: &Path) -> Result<(Vec<Source>, Vec<String>), String> {
     let snapshot = crate::android::effects_scan()?;
     let folders = snapshot["folders"]
         .as_array()
-        .ok_or("Invalid SAF library response")?;
+        .ok_or("Invalid private effect library response")?;
     if folders.len() > MAX_EFFECTS {
         return Err("Installed source count limit".into());
     }
@@ -157,6 +132,9 @@ fn scan_at(_p: &Path) -> Result<(Vec<Source>, Vec<String>), String> {
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    if let Some(warning) = snapshot["migrationWarning"].as_str() {
+        errors.push(format!("Legacy copy: {warning}"));
+    }
     let mut sources = vec![];
     let mut bytes = 0usize;
     for folder in folders {
@@ -349,7 +327,7 @@ pub fn install(sources: &[Source], update: bool) -> Result<Vec<String>, String> 
     let _guard = IO.lock().map_err(|_| "Effect store unavailable")?;
     let p = root()?;
     let (existing, errors) = scan_at(&p)?;
-    if !errors.is_empty() && update {
+    if errors.iter().any(|e| !e.starts_with("Legacy copy: ")) && update {
         return Err("Resolve invalid folders before updating".into());
     }
     let mut ids = BTreeSet::new();

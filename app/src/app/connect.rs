@@ -112,7 +112,37 @@ fn ping_local(port: u16) -> Response<String> {
     };
     attempt().map_err(|e| format!("Local MCP unavailable. {e}"))
 }
-fn test(port: u16, remote: Option<String>) -> Response<String> {
+fn transport_url(http: &str, websocket: bool) -> String {
+    if !websocket {
+        return http.to_owned();
+    }
+    let base = if let Some(rest) = http.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = http.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        return http.to_owned();
+    };
+    format!("{}/ws", base.trim_end_matches('/'))
+}
+fn test(port: u16, remote: Option<String>, websocket: bool) -> Response<String> {
+    if websocket {
+        let local = format!("http://127.0.0.1:{port}/mcp");
+        let body = crate::server::websocket::ping(&transport_url(
+            remote.as_deref().unwrap_or(&local),
+            true,
+        ))?;
+        let v: Value = serde_json::from_str(&body).map_err(|_| "Invalid MCP response")?;
+        if v["jsonrpc"] == "2.0" && v["id"] == 1 && v["result"].is_object() {
+            return Ok(if remote.is_some() {
+                "Remote WSS connected"
+            } else {
+                "Local WebSocket connected"
+            }
+            .into());
+        }
+        return Err("WebSocket MCP test failed".into());
+    }
     let (label, body) = if let Some(url) = remote {
         #[cfg(target_os = "android")]
         let body = crate::android::check_tunnel(&url)?;
@@ -146,6 +176,9 @@ fn worker<T: Send + 'static>(
 
 fn auto_path() -> PathBuf {
     crate::server::projects_dir().join(".mcp-tunnel-on-launch")
+}
+fn websocket_path() -> PathBuf {
+    crate::server::projects_dir().join(".mcp-prefer-websocket")
 }
 
 fn section(ui: &mut egui::Ui, title: &str, status: &str, live: bool) {
@@ -206,6 +239,7 @@ pub(super) struct Panel {
     port: Option<u16>,
     owner: bool,
     auto: bool,
+    prefer_websocket: bool,
     tunnel: Option<Tunnel>,
     checking: Option<Receiver<Response<Option<Version>>>>,
     testing: Option<(bool, Receiver<Response<String>>)>,
@@ -232,6 +266,7 @@ impl Panel {
         #[cfg(target_os = "android")]
         let _ = port;
         self.owner = owner;
+        self.prefer_websocket = websocket_path().is_file();
         self.check(ctx);
         if owner {
             self.auto = auto_path().is_file();
@@ -346,6 +381,7 @@ impl Panel {
     pub(super) fn open_panel(&mut self) {
         self.has_helper = helper::binary().is_some();
         self.allow_permanent = helper::permanent_permission().is_file();
+        self.prefer_websocket = websocket_path().is_file();
         self.open = true;
     }
 
@@ -405,7 +441,8 @@ impl Panel {
             );
         }
     }
-    fn endpoint(&mut self, ui: &mut egui::Ui, port: u16, remote: bool, url: String) {
+    fn endpoint(&mut self, ui: &mut egui::Ui, port: u16, remote: bool, http_url: String) {
+        let url = transport_url(&http_url, self.prefer_websocket);
         let ctx = ui.ctx().clone();
         let p = theme::palette();
         egui::Frame::new()
@@ -416,10 +453,15 @@ impl Panel {
                 ui.set_width(ui.available_width());
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            url.split_once("/s/")
-                                .map_or_else(|| url.clone(), |(host, _)| format!("{host}/…/mcp")),
-                        )
+                        RichText::new(url.split_once("/s/").map_or_else(
+                            || url.clone(),
+                            |(host, _)| {
+                                format!(
+                                    "{host}/…/mcp{}",
+                                    if self.prefer_websocket { "/ws" } else { "" }
+                                )
+                            },
+                        ))
                         .font(theme::font_mono(if ui.available_width() < 200. {
                             10.
                         } else {
@@ -460,7 +502,7 @@ impl Panel {
                 self.copy(&ctx, url.clone(), remote, "URL")
             }
             if action(ui, if compact { "Docs" } else { "Copy docs" }, false) {
-                self.copy(&ctx, format!("{url}/docs"), remote, "Docs link")
+                self.copy(&ctx, format!("{http_url}/docs"), remote, "Docs link")
             }
             let label = if pending {
                 "Testing…"
@@ -476,8 +518,9 @@ impl Panel {
                 .inner
             {
                 self.notes[remote as usize] = None;
-                let link = remote.then_some(url);
-                self.testing = Some((remote, worker(&ctx, move || test(port, link))));
+                let link = remote.then_some(http_url);
+                let websocket = self.prefer_websocket;
+                self.testing = Some((remote, worker(&ctx, move || test(port, link, websocket))));
             }
         });
     }
@@ -491,16 +534,38 @@ impl Panel {
         let width = ui.available_width();
         card.show(ui, |ui| {
             ui.set_width(width - 26.);
-            section(
-                ui,
-                "This device",
-                if self.port.is_some() {
-                    "Local"
+            section(ui, "This device", if self.port.is_some() { "Local" } else { "Offline" }, self.port.is_some());
+            let previous = self.prefer_websocket;
+            ui.add_enabled_ui(self.testing.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Transport").font(theme::font_medium(12.)).color(p.text_muted));
+                    egui::ComboBox::from_id_salt("mcp-transport")
+                        .width(ui.available_width().max(56.))
+                        .selected_text(if self.prefer_websocket { "WS / WSS" } else { "HTTP" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.prefer_websocket, false, "HTTP (standard MCP)");
+                            ui.selectable_value(&mut self.prefer_websocket, true, "WS / WSS (ExoMotion)");
+                        }).response.on_hover_text("HTTP works with standard MCP clients. WS / WSS uses a persistent JSON-RPC connection. Both save each edit immediately.");
+                });
+            });
+            if previous != self.prefer_websocket {
+                let path = websocket_path();
+                let saved = if self.prefer_websocket {
+                    std::fs::create_dir_all(path.parent().unwrap())
+                        .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop))
                 } else {
-                    "Offline"
-                },
-                self.port.is_some(),
-            );
+                    std::fs::remove_file(&path)
+                };
+                if saved.is_err() && path.is_file() != self.prefer_websocket {
+                    self.prefer_websocket=previous;
+                    self.feedback(false,Err("Could not save MCP transport preference".into()));
+                } else {
+                    self.notes=[None,None];
+                }
+            }
+            if self.prefer_websocket {
+                hint(ui, "Requires a WS-aware client. HTTP remains available.");
+            }
             if let Some(port) = self.port {
                 self.endpoint(ui, port, false, format!("http://127.0.0.1:{port}/mcp"));
                 #[cfg(target_os = "android")]
@@ -771,7 +836,10 @@ impl Panel {
         let android = self.android_update_ui();
         #[cfg(not(target_os = "android"))]
         if !android {
-            if self.desktop_update.show(ctx,&version,width) {self.available=None;self.update_progress=None;}
+            if self.desktop_update.show(ctx, &version, width) {
+                self.available = None;
+                self.update_progress = None;
+            }
             return;
         }
         let progress = self.update_progress.clone().unwrap_or(Value::Null);
@@ -1017,6 +1085,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn websocket_selection_preserves_http_docs_and_private_path() {
+        assert_eq!(
+            transport_url("http://127.0.0.1:20343/mcp", true),
+            "ws://127.0.0.1:20343/mcp/ws"
+        );
+        assert_eq!(
+            transport_url("https://test.trycloudflare.com/s/example/mcp", true),
+            "wss://test.trycloudflare.com/s/example/mcp/ws"
+        );
+        assert_eq!(
+            transport_url("https://test.trycloudflare.com/s/example/mcp", false),
+            "https://test.trycloudflare.com/s/example/mcp"
+        );
+    }
     #[test]
     fn panel_preserves_actions_in_narrow_layouts() {
         for (w, h, helper) in [

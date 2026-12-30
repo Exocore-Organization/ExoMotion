@@ -21,6 +21,9 @@ exomotion-shared = { path = "../shared" }
 exomotion-raster = { path = "../raster" }
 exomotion-health = { path = "../health" }
 sha2 = "0.10.9"
+# RFC 6455 framing and verified TLS for testing private WSS tunnel URLs.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 base64 = "0.23.1"
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp", "gif"] }
 serde.workspace = true

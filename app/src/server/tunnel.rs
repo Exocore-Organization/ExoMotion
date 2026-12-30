@@ -109,6 +109,7 @@ impl Tunnel {
                         .map_err(|e| e.to_string())?;
                     let start = Instant::now();
                     let mut ready = false;
+                    let mut sockets = websocket::Pool::with_shutdown(Arc::clone(&shutdown));
                     while !shutdown.load(Ordering::Acquire) {
                         if child.0.try_wait().map_err(|e| e.to_string())?.is_some() {
                             return Err(
@@ -138,6 +139,7 @@ impl Tunnel {
                                     port,
                                     Some((&key, &shutdown)),
                                     |_, _| unreachable!(),
+                                    |s, request| sockets.start(s, request, port, true),
                                 );
                             }
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -198,6 +200,7 @@ fn allowed(tool: &str) -> bool {
     super::custom_fx::remote_allowed(tool)
         || super::transfer::handles(tool)
         || super::scene::handles(tool)
+        || (super::templates::handles(tool) && tool != "template_delete")
         || matches!(
             tool,
             "editor_get"

@@ -31,6 +31,7 @@ pub(super) struct Feed {
     pub lesson: Option<usize>,
     pub info: Option<&'static str>,
     pub profile: bool,
+    pub(super) template_browser: super::template_browser::Browser,
     page: Option<ProjectPage>,
     since: f64,
 }
@@ -919,6 +920,10 @@ pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
     {
         app.open_project(&ctx)
     }
+    if let Some(project_id) = app.feed.template_browser.render(ui, &app.search_text) {
+        app.open_library_project(&ctx, &project_id);
+        return;
+    }
     ui.add_space(24.);
     ui.label(
         RichText::new("Your templates")
@@ -941,9 +946,17 @@ pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
                 pen.rect_filled(r, 13, p.surface);
                 widgets::paint_icon(&pen, widgets::Icon::Media, r.shrink(12.), p.text_muted);
                 ui.add_space(8.);
-                ui.label(RichText::new("No templates yet").font(theme::font_semibold(17.)).color(ink()));
+                ui.label(
+                    RichText::new("No templates yet")
+                        .font(theme::font_semibold(17.))
+                        .color(ink()),
+                );
                 ui.add_space(5.);
-                ui.label(RichText::new("New official templates are coming soon. Your saved templates will appear here.").size(13.).color(p.text_muted));
+                ui.label(
+                    RichText::new("Projects you save as templates will appear here.")
+                        .size(13.)
+                        .color(p.text_muted),
+                );
                 ui.add_space(12.);
             });
         });
@@ -1499,6 +1512,13 @@ mod tests {
                     theme::apply_light(&ctx)
                 }
                 let mut app = fixture(page);
+                if name == "templates" {
+                    if let Some(path) = std::env::var_os("EXOMOTION_TEMPLATE_CAPTURE_MANIFEST") {
+                        app.feed
+                            .template_browser
+                            .capture_manifest(&ctx, std::path::Path::new(&path));
+                    }
+                }
                 if name == "update-available" || name == "update-progress" {
                     app.connections.capture_update(name == "update-progress");
                 }

@@ -14,6 +14,7 @@ mod remote;
 mod session;
 mod shortcuts;
 mod startup;
+mod template_browser;
 use crate::state::{EditorState, InspectorTab, ProjectPage};
 use crate::{inspector, state, theme, timeline, viewport, widgets};
 use eframe::egui::{self, Color32, RichText, Vec2};

@@ -345,22 +345,8 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                 }
                 #[cfg(target_os = "android")]
                 if action_button(ui, "Import", false, width).clicked() {
-                    match catalog_cached() {
-                        Ok(_) => {
-                            if let Err(e) = start_import() {
-                                state.status = Some(e);
-                            }
-                        }
-                        Err(e) if e.contains("EFFECTS_ACCESS_REQUIRED") => {
-                            ui.ctx().data_mut(|d| {
-                                d.insert_temp(
-                                    egui::Id::unique("effects-pending-import"),
-                                    std::time::Instant::now(),
-                                )
-                            });
-                            request_storage(ui, state);
-                        }
-                        Err(e) => state.status = Some(e),
+                    if let Err(e) = start_import() {
+                        state.status = Some(e);
                     }
                 }
                 #[cfg(not(target_os = "android"))]
@@ -395,23 +381,14 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                 }
             });
         }
-        let catalog = catalog_cached();
         #[cfg(target_os = "android")]
-        if catalog.is_ok()
-            && ui
-                .ctx()
-                .data(|d| {
-                    d.get_temp::<std::time::Instant>(egui::Id::unique("effects-pending-import"))
-                })
-                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(120))
-        {
-            ui.ctx().data_mut(|d| {
-                d.remove::<std::time::Instant>(egui::Id::unique("effects-pending-import"))
-            });
-            if let Err(e) = start_import() {
-                state.status = Some(e);
+        if view == LibraryView::Mine {
+            ui.small("Effects are stored privately, outside the gallery. App updates preserve them. Export important effects before uninstalling or clearing app data.");
+            if ui.link("Copy legacy effects from shared storage").on_hover_text("Only needed if upgrading from an older ExoMotion version. Original files are retained.").clicked() {
+                request_storage(ui, state);
             }
         }
+        let catalog = catalog_cached();
         if let Ok(sources) = catalog {
             let cat_id = egui::Id::unique("custom-category-filter");
             let mut category = ui
@@ -578,28 +555,6 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                 ui.ctx().data_mut(|d| d.insert_temp(view_id, view));
             }
         } else if let Err(error) = catalog {
-            #[cfg(target_os = "android")]
-            if error.contains("EFFECTS_ACCESS_REQUIRED") {
-                let requested = egui::Id::unique("effects-storage-requested");
-                let already = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<bool>(requested))
-                    .unwrap_or(false);
-                if show_actions && !already {
-                    ui.ctx().data_mut(|d| d.insert_temp(requested, true));
-                    request_storage(ui, state);
-                }
-                card_frame().show(ui,|ui|{
-                    ui.label(egui::RichText::new("Enable custom effects").strong());
-                    ui.small("One-time storage access. Missing ExoMotion/effects folders are created automatically.");
-                    if action_button(ui,"Allow storage",true,ui.available_width()).clicked(){request_storage(ui,state);}
-                });
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs(2));
-            } else {
-                ui.small(error);
-            }
-            #[cfg(not(target_os = "android"))]
             ui.small(error);
         }
     }
@@ -740,9 +695,7 @@ pub(crate) fn studio_workspace(root: &mut egui::Ui, state: &mut crate::state::Ed
                             match draft.draft().and_then(|s|install(&[s],draft.original_id.is_some())){
                                 Ok(v)=>{draft.original_id=v.first().cloned();draft.feedback=format!("Installed {}",v.join(", "));draft.error=false;draft.dirty=false;draft.confirm_back=false;},
                                 Err(e)=>{
-                                    #[cfg(target_os="android")]
-                                    if e.contains("EFFECTS_ACCESS_REQUIRED"){request_storage(ui,state);}
-                                    draft.feedback=if e.contains("EFFECTS_ACCESS_REQUIRED"){"Allow storage once, then Save effect again. Your draft is preserved.".into()}else{e};draft.error=true;
+                                    draft.feedback=e;draft.error=true;
                                 }
                             }
                         }

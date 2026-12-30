@@ -1,5 +1,3 @@
-#[cfg(not(target_os = "android"))]
-pub mod desktop_delta;
 #[cfg(target_os = "android")]
 mod android;
 mod animation;
@@ -7,6 +5,8 @@ mod app;
 mod archive;
 mod audio;
 mod custom_effects;
+#[cfg(not(target_os = "android"))]
+pub mod desktop_delta;
 mod effect_menu;
 mod export;
 mod fonts;
@@ -26,6 +26,7 @@ mod rig;
 mod shapes;
 mod spatial;
 mod state;
+mod storage;
 mod text_tool;
 mod theme;
 mod timeline;

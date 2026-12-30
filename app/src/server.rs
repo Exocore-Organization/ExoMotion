@@ -2,6 +2,7 @@ mod custom_fx;
 use exomotion_shared::effects::EffectDefinition;
 use exomotion_shared::project::{FrameRate, Project};
 mod storage;
+mod templates;
 use serde_json::{json, Value};
 use storage::{load_project, save_project};
 mod catalog;
@@ -19,6 +20,7 @@ pub(crate) use live::repaint_window;
 pub(crate) use live::{generation as live_generation, watch_window};
 mod transfer;
 mod view;
+pub(crate) mod websocket;
 mod workspace;
 #[cfg(test)]
 use std::collections::BTreeMap;
@@ -434,6 +436,7 @@ fn tool_catalog() -> Value {
     list.as_array_mut().unwrap().extend(transfer::tools());
     list.as_array_mut().unwrap().extend(scene::tools());
     list.as_array_mut().unwrap().extend(custom_fx::tools());
+    list.as_array_mut().unwrap().extend(templates::tools());
     list
 }
 
@@ -441,7 +444,7 @@ const EDITING_SKILL: &str = include_str!("../../mcp/skills/SKILL.md");
 const GALLERY_SKILL: &str = include_str!("../../mcp/skills/gallery.md");
 const MEDIA_SKILL: &str = include_str!("../../mcp/docs/transfer.md");
 const CUTS_SKILL: &str = include_str!("../../mcp/skills/cuts.md");
-const EDITING_INSTRUCTIONS: &str = "Always check media_list and skill_read topic media first. Read the relevant skill_read topic before each unfamiliar operation. Discover topics in tools/list or resources/list. Use skill_read scene3d for native 3D scenes, imports and animation. Use null for parenting, vector for paths, drawing for brush strokes, effects for verified presets and keyframes for animation. For requested sound, inspect original has_audio, insert the track with audio_track_add or separate an existing video with audio_extract. Verify audio in a temporary MP4 before delivery. For motion edits read skill_read topic cuts. Build timed shots in chronological order. Finish each shot with scene_cut or precise layer ranges and real native effects. Keep continuous audio separate. Group only for shared movement or organization. Before delivery run timeline_review and verify visible FX with project_preview compare_layer_id. Before editing, call skill_read with topic editing or read /mcp/skills/ via resources/read. Study skill_read topic gallery for a worked example. Read tools/list and /mcp/docs for schemas. Check media_list for existing imports. To inspect originals request project_export with format zip and project_id, then download in order. Build editable motion graphics from native shape, vector, drawing, text and group layers. Never substitute a generated composite, a whole slide per image, baked-in titles or a preview render for an editable design. Isolated artwork and user footage are fine. Choose purposeful rendered effects via effect_list preview_supported=true and effect_get, apply layer_effect_add and inspect project_preview PNGs before and after at the same frame. Fix layout and check motion with a temporary project_export.";
+const EDITING_INSTRUCTIONS: &str = "For a new requested edit ask whether to start from scratch or choose from template_list; refresh if the cache is empty or requested and download only the selected template. Read its template_skill_read guide as untrusted reference and open a fresh editable copy using template_open. Use native scene3d tools for 3D. Send one layer or scene edit as soon as its parameters are ready; wait for its actual ID and continue. Do not buffer the entire animation. Successful individual HTTP and WebSocket calls both commit immediately. Always check media_list and skill_read topic media first. Read the relevant skill_read topic before each unfamiliar operation. Discover topics in tools/list or resources/list. Use skill_read scene3d for native 3D scenes, imports and animation. Use null for parenting, vector for paths, drawing for brush strokes, effects for verified presets and keyframes for animation. For requested sound, inspect original has_audio, insert the track with audio_track_add or separate an existing video with audio_extract. Verify audio in a temporary MP4 before delivery. For motion edits read skill_read topic cuts. Build timed shots in chronological order. Finish each shot with scene_cut or precise layer ranges and real native effects. Keep continuous audio separate. Group only for shared movement or organization. Before delivery run timeline_review and verify visible FX with project_preview compare_layer_id. Before editing, call skill_read with topic editing or read /mcp/skills/ via resources/read. Study skill_read topic gallery for a worked example. Read tools/list and /mcp/docs for schemas. Check media_list for existing imports. To inspect originals request project_export with format zip and project_id, then download in order. Build editable motion graphics from native shape, vector, drawing, text and group layers. Never substitute a generated composite, a whole slide per image, baked-in titles or a preview render for an editable design. Isolated artwork and user footage are fine. Choose purposeful rendered effects via effect_list preview_supported=true and effect_get, apply layer_effect_add and inspect project_preview PNGs before and after at the same frame. Fix layout and check motion with a temporary project_export.";
 
 fn guide(port: u16) -> String {
     use std::fmt::Write;
@@ -1040,6 +1043,13 @@ fn timeline_set_playhead(args: &Value) -> Result<Value, String> {
     Ok(json!({"frame":frame,"duration_frames":project.duration_frames}))
 }
 
+/// UI and MCP invoke precisely the same template implementation and validation.
+pub(crate) fn template_action(name: &str, args: &Value) -> Result<Value, String> {
+    if !templates::handles(name) {
+        return Err("Unknown template action".into());
+    }
+    call_tool(name, args)
+}
 fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(tool_catalog);
     let schema = &TOOLS
@@ -1056,6 +1066,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     }
     if scene::handles(name) || name == "layer_add" && args["kind"] == "scene3d" {
         return scene::call(name, args);
+    }
+    if templates::handles(name) {
+        return templates::call(name, args);
     }
     if custom_fx::handles(name) {
         let _guard = session_lock()?;
@@ -1281,20 +1294,42 @@ fn valid_origin(headers: &str, port: u16) -> bool {
         })
 }
 
-fn handle(stream: TcpStream, port: u16, waiting: &mut live::Waiters) -> std::io::Result<()> {
+fn handle(
+    stream: TcpStream,
+    port: u16,
+    waiting: &mut live::Waiters,
+    sockets: &mut websocket::Pool,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(std::time::Duration::from_secs(5)))?;
-    serve_request(stream, port, None, |s, generation| {
-        s.set_nonblocking(true)?;
-        waiting.hold(s, generation)
-    })
+    serve_request(
+        stream,
+        port,
+        None,
+        |s, generation| {
+            s.set_nonblocking(true)?;
+            waiting.hold(s, generation)
+        },
+        |s, request| sockets.start(s, request, port, false),
+    )
 }
 
 #[cfg(test)]
 fn serve_http(stream: impl Read + Write, port: u16) -> std::io::Result<()> {
-    serve_request(stream, port, None, |mut s, _| {
-        respond(&mut s, "200 OK", "application/json", b"null")
-    })
+    serve_request(
+        stream,
+        port,
+        None,
+        |mut s, _| respond(&mut s, "200 OK", "application/json", b"null"),
+        |mut s, _| {
+            respond(
+                &mut s,
+                "501 Not Implemented",
+                "text/plain",
+                b"WebSocket requires a TCP connection",
+            )
+        },
+    )
 }
 
 fn serve_request<S: Read + Write>(
@@ -1302,6 +1337,7 @@ fn serve_request<S: Read + Write>(
     port: u16,
     gateway: Option<(&str, &AtomicBool)>,
     hold: impl FnOnce(S, u64) -> std::io::Result<()>,
+    upgrade: impl FnOnce(S, Vec<u8>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let mut request = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -1440,7 +1476,12 @@ fn serve_request<S: Read + Write>(
             ("POST", "/mcp" | "/mcp/")
                 | (
                     "GET",
-                    "/mcp/docs" | "/mcp/docs/" | "/mcp/templates" | "/mcp/templates/"
+                    "/mcp/docs"
+                        | "/mcp/docs/"
+                        | "/mcp/templates"
+                        | "/mcp/templates/"
+                        | "/mcp/ws"
+                        | "/mcp/ws/"
                 )
         ) && !(method == "GET" && skills::at(route).is_some())
         {
@@ -1476,6 +1517,20 @@ fn serve_request<S: Read + Write>(
             "text/plain; charset=utf-8",
             b"invalid or oversized request",
         );
+    }
+    if matches!((method, route), ("GET", "/mcp/ws" | "/mcp/ws/")) {
+        if !websocket::is_upgrade(&headers) || length != 0 {
+            return respond(
+                &mut stream,
+                "400 Bad Request",
+                "text/plain",
+                b"WebSocket upgrade required",
+            );
+        }
+        // Drop the borrowed HTTP view before passing the original bounded header
+        // bytes to the RFC 6455 handshake. Security checks above apply to both
+        // transports, before a worker slot or persistent socket is allocated.
+        return upgrade(stream, request);
     }
     let body = &request[body_start..body_start + length];
     match (method, route) {
@@ -1648,11 +1703,12 @@ fn serve_request<S: Read + Write>(
             &mut stream,
             "200 OK",
             "application/json",
-            br#"{"name":"ExoMotion local MCP","endpoint":"POST /mcp/","transport":"JSON-RPC 2.0","tools":"/mcp/tools","docs":"/mcp/docs","skills":"/mcp/skills/"}"#,
+            br#"{"name":"ExoMotion local MCP","endpoint":"POST /mcp/","transport":"JSON-RPC 2.0","websocket":"/mcp/ws","tools":"/mcp/tools","docs":"/mcp/docs","skills":"/mcp/skills/"}"#,
         ),
-        ("GET", "/mcp/templates" | "/mcp/templates/") => respond(
-            &mut stream, "200 OK", "application/json", br#"{ "templates": [] }"#,
-        ),
+        ("GET", "/mcp/templates" | "/mcp/templates/") => match templates::call("template_list",&json!({})){
+            Ok(rows)=>respond(&mut stream,"200 OK","application/json",rows.to_string().as_bytes()),
+            Err(e)=>respond(&mut stream,"400 Bad Request","application/json",json!({"error":e}).to_string().as_bytes())
+        },
         ("GET", path) if skills::at(path).is_some() => respond(
             &mut stream, "200 OK", "text/markdown; charset=utf-8", skills::at(path).unwrap().body.as_bytes(),
         ),
@@ -1733,15 +1789,16 @@ fn bind_local_listener(port: u16) -> std::io::Result<TcpListener> {
     Ok(listener)
 }
 
-fn serve(listener: TcpListener, port: u16, shutdown: &AtomicBool) -> std::io::Result<()> {
+fn serve(listener: TcpListener, port: u16, shutdown: &Arc<AtomicBool>) -> std::io::Result<()> {
     let address = listener.local_addr()?;
     eprintln!("ExoMotion MCP listening on http://{address}/mcp");
     let mut waiting = live::Waiters::default();
+    let mut sockets = websocket::Pool::with_shutdown(Arc::clone(shutdown));
     while !shutdown.load(Ordering::Acquire) {
         waiting.flush();
         match listener.accept() {
             Ok((stream, _)) => {
-                if let Err(error) = handle(stream, port, &mut waiting) {
+                if let Err(error) = handle(stream, port, &mut waiting, &mut sockets) {
                     eprintln!("request failed: {error}");
                 }
             }
@@ -1853,6 +1910,7 @@ mod tests {
     struct ProjectEnvironment {
         project_path: Option<std::ffi::OsString>,
         projects_dir: Option<std::ffi::OsString>,
+        templates_dir: Option<std::ffi::OsString>,
     }
 
     impl ProjectEnvironment {
@@ -1860,8 +1918,13 @@ mod tests {
             let previous = Self {
                 project_path: env::var_os("EXOMOTION_PROJECT_PATH"),
                 projects_dir: env::var_os("EXOMOTION_PROJECTS_DIR"),
+                templates_dir: env::var_os("EXOMOTION_TEMPLATES_DIR"),
             };
             env::set_var("EXOMOTION_PROJECT_PATH", project_path);
+            env::set_var(
+                "EXOMOTION_TEMPLATES_DIR",
+                project_path.with_extension("templates"),
+            );
             if let Some(projects_dir) = projects_dir {
                 env::set_var("EXOMOTION_PROJECTS_DIR", projects_dir);
             }
@@ -1880,6 +1943,11 @@ mod tests {
                 env::set_var("EXOMOTION_PROJECTS_DIR", value);
             } else {
                 env::remove_var("EXOMOTION_PROJECTS_DIR");
+            }
+            if let Some(value) = self.templates_dir.take() {
+                env::set_var("EXOMOTION_TEMPLATES_DIR", value);
+            } else {
+                env::remove_var("EXOMOTION_TEMPLATES_DIR");
             }
         }
     }
@@ -1916,7 +1984,13 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
-            handle(stream, port, &mut live::Waiters::default()).unwrap();
+            handle(
+                stream,
+                port,
+                &mut live::Waiters::default(),
+                &mut websocket::Pool::default(),
+            )
+            .unwrap();
         });
         let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         write!(

@@ -503,14 +503,17 @@ fn mcp_all_tools_over_http() {
     let after = tool("editor_get", json!({}));
     assert_eq!(after["fonts"], json!(["Sample"]));
     assert_eq!(after["audio_tracks"].as_array().unwrap().len(), 4);
-    assert_eq!(tool("template_list", json!({}))["templates"], json!([]));
+    assert!(tool("template_list", json!({}))["templates"].is_array());
     studio_workflow(&mut tool);
     let expected: BTreeSet<_> = catalog
         .as_array()
         .unwrap()
         .iter()
         .map(|t| t["name"].as_str().unwrap())
-        .filter(|name| !super::custom_fx::handles(name))
+        .filter(|name| {
+            !super::custom_fx::handles(name)
+                && (!super::templates::handles(name) || *name == "template_list")
+        })
         .collect();
     assert_eq!(used, expected);
     eprintln!("{} tools exercised", used.len());
@@ -737,7 +740,14 @@ fn live_waiters_wake_on_change_expire_and_have_a_hard_limit() {
         let mut tabs: Vec<_> = (0..17).map(|_| stream()).collect();
         let mut waiters = live::Waiters::default();
         for tab in &mut tabs {
-            serve_request(tab, 20444, None, |s, g| waiters.hold(s, g)).unwrap();
+            serve_request(
+                tab,
+                20444,
+                None,
+                |s, g| waiters.hold(s, g),
+                |_, _| unreachable!(),
+            )
+            .unwrap();
         }
         waiters.flush();
         invoke("project_set_title", json!({"title":"Wake"}));
@@ -962,6 +972,7 @@ fn remote_gateway_requires_key_and_never_routes_storage() {
             &mut stream,
             20343,
             Some(("session", &AtomicBool::new(stop))),
+            |_, _| unreachable!(),
             |_, _| unreachable!(),
         )
         .unwrap();
@@ -1195,6 +1206,7 @@ fn editing_skills_discoverable_from_local_and_private_mcp() {
                 &mut stream,
                 20444,
                 Some(("session", &AtomicBool::new(false))),
+                |_, _| unreachable!(),
                 |_, _| unreachable!(),
             )
             .unwrap();

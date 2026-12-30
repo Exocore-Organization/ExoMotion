@@ -232,7 +232,9 @@ fn home(a: &Value) -> Result<Value, String> {
         Some("fps") => rows.sort_by_key(|r| std::cmp::Reverse(crate::app::project_fps(r))),
         _ => (),
     }
-    result["templates"] = json!([]);
+    result["templates"] = super::templates::call("template_list", &json!({}))
+        .map(|v| v["templates"].clone())
+        .unwrap_or_else(|_| json!([]));
     result["lessons"] = json!(crate::app::LESSONS);
     result["tutorials"] = json!(crate::app::TUTORIALS);
     result["pages"] = json!(["home", "projects", "templates", "tutorials", "editor"]);
@@ -243,7 +245,6 @@ fn home(a: &Value) -> Result<Value, String> {
 pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     let p = match name {
         "project_list" => return list_projects(),
-        "template_list" => return Ok(json!({"templates":[]})),
         "project_archive_import" => {
             let url = a["data_url"].as_str().unwrap();
             let raw = url

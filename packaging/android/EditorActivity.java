@@ -325,6 +325,9 @@ public final class EditorActivity extends NativeActivity {
         public String effectsScan() { return effectFiles.scan(); }
         public String effectsInstall(byte[] archive,String expected) { return effectFiles.install(archive,expected); }
 
+        public void downloadTemplateFile(String endpoint, String path, long limit) throws IOException {
+            TemplateFetch.download(this,endpoint,path,limit);
+        }
         public String publishExport(String path, String name) { return exports.publish(path, name); }
         public Object openVideoReader(String path, int w, int h, double fps) throws IOException {
             return new VideoReader(path, w, h, fps);
@@ -454,6 +457,10 @@ public final class EditorActivity extends NativeActivity {
     }
 
     // Called from a Rust worker. Never trust a redirect or allocate based on a remote length.
+    public void downloadTemplateFile(String endpoint, String path, long limit) throws IOException {
+        TemplateFetch.download(this,endpoint,path,limit);
+    }
+
     public String latestRelease() throws IOException {
         URL url = new URL("https://api.github.com/repos/Exocore-Organization/ExoMotion/releases/latest");
         return fetch(url, false, 256 * 1024);

@@ -373,6 +373,85 @@ pub(crate) fn publish_export(path: &std::path::Path, name: &str) -> Result<PathB
     }
 }
 
+/// Context.getFilesDir() resolves the actual package and Android user. Both
+/// the Activity and :mcp Service are bound as the JNI Context.
+pub(crate) fn app_files_dir() -> Result<PathBuf, String> {
+    with_activity("App files directory unavailable", |env, a| {
+        let file = env
+            .call_method(a, "getFilesDir", "()Ljava/io/File;", &[])?
+            .l()?;
+        let path = env
+            .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+            .l()?;
+        let text: String = env.get_string(&JString::from(path))?.into();
+        Ok(PathBuf::from(text))
+    })
+    .and_then(|path| {
+        if path.is_absolute() {
+            Ok(path)
+        } else {
+            Err("Invalid app files directory".into())
+        }
+    })
+}
+/// Full Rust manifest/shader validation for legacy SAF sources before the
+/// Java bridge commits a private copy. Does not access the GPU or store locks.
+#[no_mangle]
+pub extern "system" fn Java_com_exomotion_EffectFiles_validateLegacy(
+    mut env: JNIEnv,
+    _class: jni::objects::JClass,
+    folder: JString,
+    names: jni::objects::JObjectArray,
+    payloads: jni::objects::JObjectArray,
+) -> jni::sys::jstring {
+    let result = (|| -> Result<(), String> {
+        let folder: String = env.get_string(&folder).map_err(|e| e.to_string())?.into();
+        let count = env.get_array_length(&names).map_err(|e| e.to_string())?;
+        if count <= 0
+            || count as usize > crate::custom_effects::MAX_PASSES + 2
+            || count != env.get_array_length(&payloads).map_err(|e| e.to_string())?
+        {
+            return Err("Invalid legacy source entries".into());
+        }
+        let mut files = std::collections::BTreeMap::new();
+        let mut total = 0usize;
+        for i in 0..count {
+            let name = env
+                .get_object_array_element(&names, i)
+                .map_err(|e| e.to_string())?;
+            let name: String = env
+                .get_string(&JString::from(name))
+                .map_err(|e| e.to_string())?
+                .into();
+            let data = jni::objects::JByteArray::from(
+                env.get_object_array_element(&payloads, i)
+                    .map_err(|e| e.to_string())?,
+            );
+            let len = env.get_array_length(&data).map_err(|e| e.to_string())?;
+            total = total.saturating_add(len as usize);
+            if len > 2 * 1024 * 1024 || total > 16 * 1024 * 1024 {
+                return Err("Legacy source size exceeds budget".into());
+            }
+            let data = env.convert_byte_array(data).map_err(|e| e.to_string())?;
+            if files.insert(name, data).is_some() {
+                return Err("Duplicate legacy source file".into());
+            }
+        }
+        let source = crate::custom_effects::decode(files)?;
+        if source.manifest.folder_name != folder {
+            return Err("Legacy folderName mismatch".into());
+        }
+        Ok(())
+    })();
+    let message = match result {
+        Ok(()) => String::new(),
+        Err(e) => e,
+    };
+    let _ = env.exception_clear();
+    env.new_string(message)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
 pub(crate) fn effects_ensure_access() -> Result<(), String> {
     with_activity("Open Effect Browser on the device first", |env, a| {
         env.call_method(a, "effectsEnsureAccess", "()V", &[])?;
@@ -380,7 +459,7 @@ pub(crate) fn effects_ensure_access() -> Result<(), String> {
     })
 }
 pub(crate) fn effects_scan() -> Result<serde_json::Value, String> {
-    let result: String = with_activity("Effects SAF service unavailable", |env, a| {
+    let result: String = with_activity("Private effects service unavailable", |env, a| {
         let v = env
             .call_method(a, "effectsScan", "()Ljava/lang/String;", &[])?
             .l()?;
@@ -392,7 +471,7 @@ pub(crate) fn effects_scan() -> Result<serde_json::Value, String> {
     serde_json::from_str(&result).map_err(|e| e.to_string())
 }
 pub(crate) fn effects_install(bytes: &[u8], expected: &serde_json::Value) -> Result<(), String> {
-    let result: String = with_activity("Effects SAF installation unavailable", |env, a| {
+    let result: String = with_activity("Private effects installation unavailable", |env, a| {
         let archive = env.byte_array_from_slice(bytes)?;
         let expected = env.new_string(expected.to_string())?;
         let v = env

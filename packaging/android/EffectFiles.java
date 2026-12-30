@@ -18,17 +18,21 @@ import java.nio.channels.FileLock;
 import java.util.*;
 import java.util.zip.*;
 
-/** SAF-backed shared source library. The Activity and :mcp service use the
- * same persisted tree grant, not a private copy of effect source. */
+/** App-private source library. Both processes share files/effects. SAF is
+ * used only for legacy copy, explicit package import and export. */
 final class EffectFiles {
     static final String AUTH = "com.android.externalstorage.documents";
     static final String TREE = "primary:exocore/ExoMotion/effects";
     static final int PICK = 4861, EXPORT = 4862;
-    static final int ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    static final int ACCESS = Intent.FLAG_GRANT_READ_URI_PERMISSION;
     static final int MAX_FILE=2*1024*1024, MAX_TOTAL=16*1024*1024, MAX_EFFECTS=64;
     final Context context;
     private byte[] pendingExport;
     private boolean storagePromptOpen;
+    // Native schema/thumbnail/WGSL validator, independent of GPU and store locks.
+    private static native String validateLegacy(String folder,String[] names,byte[][] payloads);
+    private boolean legacyAttempted;
+    private String migrationWarning;
     EffectFiles(Context context) { this.context=context; }
     static boolean allowed(Uri u) {
         return u!=null && AUTH.equals(u.getAuthority()) && DocumentsContract.isTreeUri(u)
@@ -43,10 +47,10 @@ final class EffectFiles {
     private Uri grant() throws IOException {
         Uri best=null;int length=Integer.MAX_VALUE;
         for(UriPermission p:resolver().getPersistedUriPermissions()){
-            if(p.isReadPermission()&&p.isWritePermission()&&allowed(p.getUri())){
+            if(p.isReadPermission()&&allowed(p.getUri())){
                 String id=DocumentsContract.getTreeDocumentId(p.getUri());
                 Uri doc=DocumentsContract.buildDocumentUriUsingTree(p.getUri(),id);
-                // Prefer a dedicated parent if granted, so a deleted nested folder can be recreated.
+                // Prefer a dedicated parent if granted so nested files can be located.
                 // Stale grants may persist after a folder is deleted; do not mistake them for access.
                 try(Cursor c=resolver().query(doc,new String[]{Document.COLUMN_MIME_TYPE},null,null,null)){
                     if(c!=null&&c.moveToFirst()&&Document.MIME_TYPE_DIR.equals(c.getString(0))&&id.length()<length){
@@ -55,11 +59,10 @@ final class EffectFiles {
                 }catch(RuntimeException inaccessible){/* revoked or missing document */}
             }
         }
-        if(best!=null)return best;
-        throw new IOException("EFFECTS_ACCESS_REQUIRED: Allow access once to the exocore folder.");
+        return best; // no shared-storage permission is required for new effects.
     }
-    /** A parent tree grant lets us create missing ExoMotion/effects folders automatically. */
-    private Uri root(Uri tree)throws IOException{
+    /** Read only the old dedicated source tree. Do not recreate shared folders. */
+    private Uri legacyRoot(Uri tree)throws IOException{
         String id=DocumentsContract.getTreeDocumentId(tree);
         if(!allowedTree(id))throw new IOException("Unrelated effect storage tree");
         Uri current=DocumentsContract.buildDocumentUriUsingTree(tree,id);
@@ -73,15 +76,16 @@ final class EffectFiles {
                     found=item;
                 }
             }
-            current=found==null?create(current,Document.MIME_TYPE_DIR,part):found.uri;
+            if(found==null)return null;
+            current=found.uri;
             id+="/"+part;
             if(!id.equals(DocumentsContract.getDocumentId(current)))throw new IOException("Storage provider returned an unexpected directory");
         }
         return current;
     }
+    // Explicit legacy import. Clean installs never display a storage picker.
     void ensureAccess(){
         if(!(context instanceof Activity))return;
-        try{grant();return;}catch(IOException ignored){}
         Activity a=(Activity)context;
         a.runOnUiThread(()->{
             if(storagePromptOpen)return;
@@ -90,9 +94,9 @@ final class EffectFiles {
                 pick.addFlags(ACCESS|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
                 pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri(AUTH,"primary:exocore"));
                 storagePromptOpen=true;
-                Toast.makeText(a,"Allow exocore once (create it if missing). ExoMotion creates effects automatically.",Toast.LENGTH_LONG).show();
+                Toast.makeText(a,"Select the old exocore folder to copy effects. Original files are retained.",Toast.LENGTH_LONG).show();
                 a.startActivityForResult(pick,PICK);
-            }catch(RuntimeException e){storagePromptOpen=false;Toast.makeText(a,"Cannot open storage permission",Toast.LENGTH_LONG).show();}
+            }catch(RuntimeException e){storagePromptOpen=false;Toast.makeText(a,"Cannot open old effects folder",Toast.LENGTH_LONG).show();}
         });
     }
     void exportPackage(byte[] bytes,String name){
@@ -114,13 +118,15 @@ final class EffectFiles {
                 Uri u=data==null?null:data.getData();
                 if(!allowed(u))throw new IOException("Allow exocore or exocore/ExoMotion.");
                 int flags=data.getFlags() & ACCESS;
-                if(flags!=ACCESS)throw new IOException("Read and write access required");
+                if(flags!=ACCESS)throw new IOException("Read access required");
                 resolver().takePersistableUriPermission(u,flags);
                 new Thread(()->{
                     String status;
-                    try(RandomAccessFile lock=new RandomAccessFile(localLock(),"rw");FileLock ignored=lock.getChannel().lock()){
-                        root(grant());status="Effects folder ready";
-                    }catch(Exception e){status="Effects storage unavailable: "+e.getMessage();}
+                    synchronized(EffectFiles.this){
+                        try(RandomAccessFile lock=new RandomAccessFile(localLock(),"rw");FileLock ignored=lock.getChannel().lock()){
+                            status=migrateLegacy(true);
+                        }catch(Exception e){status="Legacy copy unavailable: "+e.getMessage();}
+                    }
                     final String msg=status;
                     ((Activity)context).runOnUiThread(()->Toast.makeText(context,msg,Toast.LENGTH_LONG).show());
                 },"Effect storage setup").start();
@@ -163,41 +169,116 @@ final class EffectFiles {
         }
     }
     private File localLock(){return new File(context.getFilesDir(),"effects-source.lock");}
-    String scan(){
-        try(RandomAccessFile lock=new RandomAccessFile(localLock(),"rw");FileLock ignored=lock.getChannel().lock()){
-            Uri t=grant();JSONArray folders=new JSONArray(),errors=new JSONArray();int total=0;
-            for(Item folder:children(t,root(t))){
+    private File privateRoot()throws IOException{return PrivateEffectStorage.root(context.getFilesDir());}
+    private File migrationMarker(){return new File(context.getFilesDir(),"legacy-effects-migration-v1");}
+    private static String manifestId(String folder,Map<String,byte[]> files)throws Exception{
+        byte[] bytes=files.get("effect.json");if(bytes==null)throw new IOException("Missing effect.json");
+        JSONObject manifest=new JSONObject(new String(bytes,java.nio.charset.StandardCharsets.UTF_8));
+        String id=manifest.getString("id");
+        if(!safe(id)||!folder.equals(manifest.getString("folderName")))throw new IOException("Invalid effect ID or folderName");
+        return id;
+    }
+    /** One-time non-destructive copy of already granted legacy files. Conflicting
+     * or invalid old sources are preserved in place. The old tree is never read
+     * for active rendering or new saves. Marker prevents deleted private effects
+     * from reappearing on normal restart. */
+    private String migrateLegacy(boolean explicit)throws IOException{
+        if(!explicit&&legacyAttempted)return "Legacy migration already checked";
+        legacyAttempted=true;
+        if(!explicit&&migrationMarker().exists()){
+            byte[] data=PrivateEffectStorage.read(migrationMarker());
+            String previous=new String(data,java.nio.charset.StandardCharsets.UTF_8);
+            if(!previous.isEmpty())migrationWarning=previous;
+            return "Legacy migration already checked";
+        }
+        Uri tree=grant();
+        if(tree==null)return "No accessible legacy effects. App storage is ready.";
+        Uri old=legacyRoot(tree);
+        if(old==null){finishMigration("");return "No legacy effects folder";}
+        try{
+            File root=privateRoot();Map<String,File> present=PrivateEffectStorage.existing(root);
+            Map<String,Map<String,byte[]>> groups=new LinkedHashMap<>();Set<String> ids=new HashSet<>();
+            int total=0, count=0;List<String> warnings=new ArrayList<>();
+            for(File item:present.values()){
+                if(!item.isDirectory())continue;count++;
+                try{
+                    Map<String,byte[]> files=PrivateEffectStorage.files(item);
+                    total=Math.addExact(total,PrivateEffectStorage.bytes(files));
+                    ids.add(manifestId(item.getName(),files));
+                }catch(Exception e){warnings.add("Existing "+item.getName()+": "+e.getMessage());}
+            }
+            int legacyCount=0, legacyBytes=0, identical=0;Set<String> oldNames=new HashSet<>();
+            for(Item folder:children(tree,old)){
                 if(!folder.dir()||folder.name.startsWith("."))continue;
+                if(++legacyCount>MAX_EFFECTS)throw new IOException("Legacy source count exceeds limit; original files retained");
+                try{
+                    if(!safe(folder.name)||!oldNames.add(PrivateEffectStorage.fold(folder.name)))throw new IOException("Unsafe/duplicate legacy folder name");
+                    Map<String,byte[]> files=new LinkedHashMap<>();Set<String> names=new HashSet<>();
+                    for(Item item:children(tree,folder.uri)){
+                        if(item.dir()||!safe(item.name)||!names.add(PrivateEffectStorage.fold(item.name))||files.size()>=PrivateEffectStorage.MAX_FILES)
+                            throw new IOException("Invalid legacy source documents");
+                        byte[] bytes=read(item.uri);legacyBytes=Math.addExact(legacyBytes,bytes.length);
+                        if(legacyBytes>MAX_TOTAL)throw new IOException("Legacy source budget exceeded");
+                        files.put(item.name,bytes);
+                    }
+                    String id=manifestId(folder.name,files);
+                    String validation=validateLegacy(folder.name,files.keySet().toArray(new String[0]),files.values().toArray(new byte[0][]));
+                    if(validation==null||!validation.isEmpty())throw new IOException(validation==null?"Native validation unavailable":validation);
+                    File dest=present.get(PrivateEffectStorage.fold(folder.name));
+                    if(dest!=null){
+                        if(dest.getName().equals(folder.name)&&PrivateEffectStorage.same(PrivateEffectStorage.files(dest),files)){identical++;continue;}
+                        throw new IOException("Private folder already exists with different contents");
+                    }
+                    if(ids.contains(id))throw new IOException("Private library already contains this effect ID");
+                    int size=PrivateEffectStorage.bytes(files);
+                    if(count>=MAX_EFFECTS||Math.addExact(total,size)>MAX_TOTAL)throw new IOException("Private library budget exceeded");
+                    ids.add(id);count++;total+=size;groups.put(folder.name,files);
+                }catch(Exception e){warnings.add(folder.name+": "+e.getMessage());}
+                if(legacyBytes>MAX_TOTAL)throw new IOException("Legacy source budget exceeded; original files retained");
+            }
+            PrivateEffectStorage.install(root,groups,Collections.emptySet());
+            String message="Copied "+groups.size()+" old effects ("+identical+" identical). Originals retained.";
+            if(warnings.isEmpty()){finishMigration("");migrationWarning=null;return message;}
+            migrationWarning=message+" Skipped "+warnings.size()+" conflicts/invalid sources: "+String.join("; ",warnings);
+            if(migrationWarning.length()>4000)migrationWarning=migrationWarning.substring(0,4000)+"…";
+            finishMigration(migrationWarning); // manual copy can retry; no automatic reappearance after a nominal copy.
+            return migrationWarning;
+        }catch(Exception e){migrationWarning="Legacy effects copy incomplete; originals retained: "+e.getMessage();return migrationWarning;}
+    }
+    private void finishMigration(String warning)throws IOException{
+        File marker=migrationMarker();
+        File staged=File.createTempFile(".legacy-effects-",".marker",context.getFilesDir());
+        try{
+            try(FileOutputStream out=new FileOutputStream(staged)){
+                out.write(warning.getBytes(java.nio.charset.StandardCharsets.UTF_8));out.getFD().sync();
+            }
+            java.nio.file.Files.move(staged.toPath(),marker.toPath(),java.nio.file.StandardCopyOption.ATOMIC_MOVE,java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }finally{if(staged.exists())staged.delete();}
+    }
+    synchronized String scan(){
+        try(RandomAccessFile lock=new RandomAccessFile(localLock(),"rw");FileLock ignored=lock.getChannel().lock()){
+            try{migrateLegacy(false);}catch(Exception e){migrationWarning="Legacy effects copy incomplete; originals retained: "+e.getMessage();}
+            JSONArray folders=new JSONArray(),errors=new JSONArray();int total=0;
+            for(File folder:PrivateEffectStorage.entries(privateRoot())){
+                if(!folder.isDirectory()||folder.getName().startsWith("."))continue;
                 if(folders.length()>=MAX_EFFECTS)throw new IOException("Installed source count limit");
                 try{
-                    if(!safe(folder.name))throw new IOException("Unsafe folder");
+                    if(!safe(folder.getName()))throw new IOException("Unsafe folder");
                     JSONObject files=new JSONObject();
-                    for(Item item:children(t,folder.uri)){
-                        if(item.dir()||!safe(item.name)||files.has(item.name)||files.length()>=6)throw new IOException("Invalid source documents");
-                        byte[] b=read(item.uri);total+=b.length;if(total>MAX_TOTAL)throw new IOException("Installed source budget exceeded");
-                        files.put(item.name,Base64.encodeToString(b,Base64.NO_WRAP));
+                    for(Map.Entry<String,byte[]> file:PrivateEffectStorage.files(folder).entrySet()){
+                        byte[] b=file.getValue();total+=b.length;
+                        if(total>MAX_TOTAL)throw new IOException("Installed source budget exceeded");
+                        files.put(file.getKey(),Base64.encodeToString(b,Base64.NO_WRAP));
                     }
-                    folders.put(new JSONObject().put("folder",folder.name).put("files",files));
-                }catch(Exception e){errors.put(folder.name+": "+e.getMessage());}
+                    folders.put(new JSONObject().put("folder",folder.getName()).put("files",files));
+                }catch(Exception e){errors.put(folder.getName()+": "+e.getMessage());}
                 if(total>MAX_TOTAL)throw new IOException("Installed source budget exceeded");
             }
-            return new JSONObject().put("folders",folders).put("errors",errors).toString();
+            JSONObject snapshot=new JSONObject().put("folders",folders).put("errors",errors);
+            if(migrationWarning!=null)snapshot.put("migrationWarning",migrationWarning);
+            return snapshot.toString();
         }catch(Exception e){return "!"+e.getMessage();}
     }
-    private Uri create(Uri parent,String mime,String name)throws IOException{
-        Uri u=DocumentsContract.createDocument(resolver(),parent,mime,name);
-        if(u==null)throw new IOException("Could not create "+name);
-        try(Cursor c=resolver().query(u,new String[]{Document.COLUMN_DISPLAY_NAME},null,null,null)){
-            if(c==null||!c.moveToFirst()||!name.equals(c.getString(0))){DocumentsContract.deleteDocument(resolver(),u);throw new IOException("Document name changed unexpectedly");}
-        }
-        return u;
-    }
-    private Uri rename(Uri u,String name)throws IOException{
-        Uri v=DocumentsContract.renameDocument(resolver(),u,name);
-        if(v==null)throw new IOException("Storage provider cannot rename effect folder");
-        return v;
-    }
-    private void delete(Uri uri)throws IOException{if(!DocumentsContract.deleteDocument(resolver(),uri))throw new IOException("Could not remove temporary source");}
     private Map<String,Map<String,byte[]>> decode(byte[] archive)throws IOException{
         if(archive.length>MAX_TOTAL)throw new IOException("Package too large");
         Map<String,Map<String,byte[]>> groups=new LinkedHashMap<>();int total=0;
@@ -218,46 +299,28 @@ final class EffectFiles {
         if(groups.isEmpty())throw new IOException("Empty package");
         return groups;
     }
-    private static final class Swap{String folder;Uri staged,backup,installed;Swap(String folder){this.folder=folder;}}
-    String install(byte[] archive,String expected){
-        List<Swap> swaps=new ArrayList<>();
+    synchronized String install(byte[] archive,String expected){
         try(RandomAccessFile lock=new RandomAccessFile(localLock(),"rw");FileLock ignored=lock.getChannel().lock()){
-            Uri t=grant(),root=root(t);Map<String,Map<String,byte[]>> groups=decode(archive);JSONObject prior=new JSONObject(expected);
-            Map<String,Item> existing=new HashMap<>();
-            for(Item i:children(t,root))existing.put(i.name.toLowerCase(Locale.ROOT),i);
-            try{
-                for(Map.Entry<String,Map<String,byte[]>> group:groups.entrySet()){
-                    String folder=group.getKey();Item old=existing.get(folder.toLowerCase(Locale.ROOT));
-                    JSONObject match=prior.optJSONObject(folder);
-                    if(old!=null){
-                        if(match==null||!old.dir()||!old.name.equals(folder))throw new IOException("Existing folder conflict");
-                        Item manifest=null;for(Item i:children(t,old.uri))if("effect.json".equals(i.name)&&!i.dir())manifest=i;
-                        if(manifest==null)throw new IOException("Previous manifest missing");
-                        JSONObject actual=new JSONObject(new String(read(manifest.uri),java.nio.charset.StandardCharsets.UTF_8));
-                        if(!match.getString("id").equals(actual.getString("id"))||match.getInt("versionCode")!=actual.getInt("versionCode"))throw new IOException("Effect source changed; refresh before update");
-                    }else if(match!=null)throw new IOException("Previous source disappeared");
-                    Swap s=new Swap(folder);swaps.add(s);
-                    s.staged=create(root,Document.MIME_TYPE_DIR,".install-"+UUID.randomUUID());
-                    for(Map.Entry<String,byte[]> file:group.getValue().entrySet()){
-                        Uri dest=create(s.staged,file.getKey().endsWith(".webp")?"image/webp":(file.getKey().endsWith(".jpg")||file.getKey().endsWith(".jpeg"))?"image/jpeg":file.getKey().endsWith(".png")?"image/png":"application/octet-stream",file.getKey());
-                        try(OutputStream out=resolver().openOutputStream(dest,"wt")){if(out==null)throw new IOException("Write stream unavailable");out.write(file.getValue());}
-                        if(!Arrays.equals(file.getValue(),read(dest)))throw new IOException("Source readback mismatch");
-                    }
-                }
-                for(Swap s:swaps){
-                    Item old=existing.get(s.folder.toLowerCase(Locale.ROOT));
-                    if(old!=null)s.backup=rename(old.uri,".previous-"+UUID.randomUUID());
-                    s.installed=rename(s.staged,s.folder);s.staged=null;
-                }
-            }catch(Exception failed){
-                Collections.reverse(swaps);
-                for(Swap s:swaps){
-                    try{if(s.installed!=null)delete(s.installed);if(s.backup!=null)rename(s.backup,s.folder);if(s.staged!=null)delete(s.staged);}
-                    catch(Exception rollback){return "!Install rollback requires manual folder recovery";}
-                }
-                return "!"+failed.getMessage();
+            try{migrateLegacy(false);}catch(Exception e){migrationWarning="Legacy copy incomplete: "+e.getMessage();}
+            File root=privateRoot();Map<String,Map<String,byte[]>> groups=decode(archive);JSONObject prior=new JSONObject(expected);
+            Map<String,File> existing=PrivateEffectStorage.existing(root);Set<String> replacements=new HashSet<>();
+            for(String folder:groups.keySet()){
+                File old=existing.get(PrivateEffectStorage.fold(folder));JSONObject match=prior.optJSONObject(folder);
+                if(old!=null){
+                    if(match==null||!old.isDirectory()||!old.getName().equals(folder)||java.nio.file.Files.isSymbolicLink(old.toPath()))throw new IOException("Existing folder conflict");
+                    JSONObject actual=new JSONObject(new String(PrivateEffectStorage.read(new File(old,"effect.json")),java.nio.charset.StandardCharsets.UTF_8));
+                    if(!match.getString("id").equals(actual.getString("id"))||match.getInt("versionCode")!=actual.getInt("versionCode"))throw new IOException("Effect source changed; refresh before update");
+                    replacements.add(folder);
+                }else if(match!=null)throw new IOException("Previous source disappeared");
             }
-            for(Swap s:swaps)if(s.backup!=null){try{delete(s.backup);}catch(Exception cleanup){/* working source is committed; recover hidden temporary file manually */}}
+            Set<String> activeIds=new HashSet<>();
+            for(File old:existing.values()){
+                if(!old.isDirectory()||replacements.contains(old.getName()))continue;
+                activeIds.add(manifestId(old.getName(),PrivateEffectStorage.files(old)));
+            }
+            for(Map.Entry<String,Map<String,byte[]>> group:groups.entrySet())
+                if(!activeIds.add(manifestId(group.getKey(),group.getValue())))throw new IOException("Duplicate effect ID");
+            PrivateEffectStorage.install(root,groups,replacements);
             return "";
         }catch(Exception e){return "!"+e.getMessage();}
     }

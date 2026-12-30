@@ -1,0 +1,1 @@
+Social link glyphs use the original vector paths from Simple Icons (see SOURCE_REVISION and LICENSE.md), rendered as lossless 96px WebP for native UI. Badges use the respective brand colors. The names and marks are owned by their respective trademark holders; they identify official external Exocore links and do not imply endorsement. No font or runtime SVG library required.

@@ -363,9 +363,9 @@ pub(crate) fn publish_export(path: &std::path::Path, name: &str) -> Result<PathB
     }
 }
 
-pub(crate) fn effects_choose_folder() -> Result<(), String> {
+pub(crate) fn effects_ensure_access() -> Result<(), String> {
     with_activity("Open Effect Browser on the device first", |env, a| {
-        env.call_method(a, "effectsChooseFolder", "()V", &[])?;
+        env.call_method(a, "effectsEnsureAccess", "()V", &[])?;
         Ok(())
     })
 }

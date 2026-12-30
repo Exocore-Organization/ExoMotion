@@ -28,30 +28,71 @@ final class EffectFiles {
     static final int MAX_FILE=2*1024*1024, MAX_TOTAL=16*1024*1024, MAX_EFFECTS=64;
     final Context context;
     private byte[] pendingExport;
+    private boolean storagePromptOpen;
     EffectFiles(Context context) { this.context=context; }
     static boolean allowed(Uri u) {
         return u!=null && AUTH.equals(u.getAuthority()) && DocumentsContract.isTreeUri(u)
-                && TREE.equals(DocumentsContract.getTreeDocumentId(u));
+                && allowedTree(DocumentsContract.getTreeDocumentId(u));
+    }
+    /** Accept only this app's exact path or either of its dedicated parent directories.
+     * The external-storage root and unrelated folders are never granted to the app. */
+    static boolean allowedTree(String id) {
+        return TREE.equals(id) || "primary:exocore/ExoMotion".equals(id) || "primary:exocore".equals(id);
     }
     private ContentResolver resolver(){return context.getContentResolver();}
     private Uri grant() throws IOException {
+        Uri best=null;int length=Integer.MAX_VALUE;
         for(UriPermission p:resolver().getPersistedUriPermissions()){
-            if(p.isReadPermission()&&p.isWritePermission()&&allowed(p.getUri()))return p.getUri();
+            if(p.isReadPermission()&&p.isWritePermission()&&allowed(p.getUri())){
+                String id=DocumentsContract.getTreeDocumentId(p.getUri());
+                Uri doc=DocumentsContract.buildDocumentUriUsingTree(p.getUri(),id);
+                // Prefer a dedicated parent if granted, so a deleted nested folder can be recreated.
+                // Stale grants may persist after a folder is deleted; do not mistake them for access.
+                try(Cursor c=resolver().query(doc,new String[]{Document.COLUMN_MIME_TYPE},null,null,null)){
+                    if(c!=null&&c.moveToFirst()&&Document.MIME_TYPE_DIR.equals(c.getString(0))&&id.length()<length){
+                        best=p.getUri();length=id.length();
+                    }
+                }catch(RuntimeException inaccessible){/* revoked or missing document */}
+            }
         }
-        throw new IOException("Select Internal storage/exocore/ExoMotion/effects in Effect Browser first.");
+        if(best!=null)return best;
+        throw new IOException("EFFECTS_ACCESS_REQUIRED: Allow access once to the exocore folder.");
     }
-    private Uri root(Uri tree){return DocumentsContract.buildDocumentUriUsingTree(tree,TREE);}
-    void choose(){
+    /** A parent tree grant lets us create missing ExoMotion/effects folders automatically. */
+    private Uri root(Uri tree)throws IOException{
+        String id=DocumentsContract.getTreeDocumentId(tree);
+        if(!allowedTree(id))throw new IOException("Unrelated effect storage tree");
+        Uri current=DocumentsContract.buildDocumentUriUsingTree(tree,id);
+        if(TREE.equals(id))return current;
+        String remaining=TREE.substring(id.length()+1);
+        for(String part:remaining.split("/")){
+            Item found=null;
+            for(Item item:children(tree,current)){
+                if(item.name.equalsIgnoreCase(part)){
+                    if(found!=null||!item.name.equals(part)||!item.dir())throw new IOException("Effect storage folder conflict: "+part);
+                    found=item;
+                }
+            }
+            current=found==null?create(current,Document.MIME_TYPE_DIR,part):found.uri;
+            id+="/"+part;
+            if(!id.equals(DocumentsContract.getDocumentId(current)))throw new IOException("Storage provider returned an unexpected directory");
+        }
+        return current;
+    }
+    void ensureAccess(){
         if(!(context instanceof Activity))return;
+        try{grant();return;}catch(IOException ignored){}
         Activity a=(Activity)context;
         a.runOnUiThread(()->{
+            if(storagePromptOpen)return;
             try{
                 Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
                 pick.addFlags(ACCESS|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION|Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-                pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri(AUTH,TREE));
-                Toast.makeText(a,"Choose or create exocore/ExoMotion/effects, then Use this folder",Toast.LENGTH_LONG).show();
+                pick.putExtra(DocumentsContract.EXTRA_INITIAL_URI,DocumentsContract.buildDocumentUri(AUTH,"primary:exocore"));
+                storagePromptOpen=true;
+                Toast.makeText(a,"Allow exocore once (create it if missing). ExoMotion creates effects automatically.",Toast.LENGTH_LONG).show();
                 a.startActivityForResult(pick,PICK);
-            }catch(RuntimeException e){Toast.makeText(a,"Cannot open folder picker",Toast.LENGTH_LONG).show();}
+            }catch(RuntimeException e){storagePromptOpen=false;Toast.makeText(a,"Cannot open storage permission",Toast.LENGTH_LONG).show();}
         });
     }
     void exportPackage(byte[] bytes,String name){
@@ -66,13 +107,24 @@ final class EffectFiles {
         });
     }
     void result(int request,int result,Intent data){
-        if(request==PICK && result==Activity.RESULT_OK){
+        if(request==PICK){
+            storagePromptOpen=false;
+            if(result!=Activity.RESULT_OK)return;
             try{
                 Uri u=data==null?null:data.getData();
-                if(!allowed(u))throw new IOException("Choose the exact exocore/ExoMotion/effects folder.");
-                resolver().takePersistableUriPermission(u,ACCESS);
-                Toast.makeText(context,"Effects folder connected",Toast.LENGTH_SHORT).show();
-            }catch(Exception e){Toast.makeText(context,"Effects folder not connected: "+e.getMessage(),Toast.LENGTH_LONG).show();}
+                if(!allowed(u))throw new IOException("Allow exocore or exocore/ExoMotion.");
+                int flags=data.getFlags() & ACCESS;
+                if(flags!=ACCESS)throw new IOException("Read and write access required");
+                resolver().takePersistableUriPermission(u,flags);
+                new Thread(()->{
+                    String status;
+                    try(RandomAccessFile lock=new RandomAccessFile(localLock(),"rw");FileLock ignored=lock.getChannel().lock()){
+                        root(grant());status="Effects folder ready";
+                    }catch(Exception e){status="Effects storage unavailable: "+e.getMessage();}
+                    final String msg=status;
+                    ((Activity)context).runOnUiThread(()->Toast.makeText(context,msg,Toast.LENGTH_LONG).show());
+                },"Effect storage setup").start();
+            }catch(Exception e){Toast.makeText(context,"Effects storage not connected: "+e.getMessage(),Toast.LENGTH_LONG).show();}
         }else if(request==EXPORT){
             byte[] b=pendingExport;pendingExport=null;
             Uri u=data==null?null:data.getData();

@@ -2961,6 +2961,9 @@ impl MotionApp {
             return;
         };
         crate::media::poll(ctx, state);
+        if crate::custom_effects::ui::studio_workspace(root_ui, state) {
+            return;
+        }
         crate::spatial::Preview3d::begin(
             ctx,
             &mut self.preview_3d_mode,
@@ -6913,6 +6916,69 @@ mod editor_checks {
     }
 
     #[test]
+    fn effect_studio_full_page_and_discard_protection() {
+        for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            render_size(&ctx, &mut app, size, vec![]);
+            app.editor.as_mut().unwrap().tab = InspectorTab::Browser;
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let create = phone_label(&ctx, &mut app, size, "+ Create");
+            phone_gesture(&ctx, &mut app, size, create, create);
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(
+                labels
+                    .iter()
+                    .any(|(s, r)| s == "Effect Studio" && r.top() < 60.),
+                "{size:?} {labels:?}"
+            );
+            assert!(
+                !labels
+                    .iter()
+                    .any(|(s, _)| s == "Effect Browser" || s == "FEATURED"),
+                "Browser should not remain behind Studio"
+            );
+            let shader = phone_label(&ctx, &mut app, size, "Shader");
+            phone_gesture(&ctx, &mut app, size, shader, shader);
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(
+                labels.iter().any(|(s, _)| s == "Shader source"),
+                "{labels:?}"
+            );
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(
+                labels
+                    .iter()
+                    .any(|(s, _)| s == "Discard unsaved source changes?"),
+                "{labels:?}"
+            );
+            let discard = phone_label(&ctx, &mut app, size, "Discard & back");
+            phone_gesture(&ctx, &mut app, size, discard, discard);
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(
+                labels.iter().any(|(s, _)| s == "Effect Browser"),
+                "{labels:?}"
+            );
+            assert_eq!(app.editor.as_ref().unwrap().tab, InspectorTab::Browser);
+        }
+    }
+
+    #[test]
     fn effects_library_tabs_filter_actual_native_browser() {
         for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
             let ctx = egui::Context::default();
@@ -8954,7 +9020,7 @@ mod editor_checks {
         let package = crate::custom_effects::package(&installed).unwrap();
         std::fs::write(dir.join("ExoMotion-15-Sample-Effects.exoplugins"), package).unwrap();
         for (w, h) in [(360, 780), (1280, 800)] {
-            for mode in ["browser", "library", "studio"] {
+            for mode in ["home", "browser", "library", "studio"] {
                 let studio = mode == "studio";
                 let ctx = egui::Context::default();
                 theme::apply(&ctx);
@@ -8986,7 +9052,14 @@ mod editor_checks {
                             time: Some(n as f64 * 0.14),
                             ..Default::default()
                         },
-                        |ui| app.editor_ui(ui, &ctx, 0.016),
+                        |ui| {
+                            if mode == "home" {
+                                app.page = ProjectPage::Home;
+                                app.home_ui(ui, &ctx);
+                            } else {
+                                app.editor_ui(ui, &ctx, 0.016);
+                            }
+                        },
                     );
                     for (id, deltas) in &out.textures_delta.set {
                         for delta in deltas {

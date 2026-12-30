@@ -439,85 +439,39 @@ fn external_arrow(painter: &egui::Painter, center: Pos2, color: Color32) {
     painter.line_segment([center + vec2(4., -4.), center + vec2(4., 2.)], stroke);
 }
 
-fn social_glyph(painter: &egui::Painter, center: Pos2, i: usize) {
-    match i {
-        0 => {
-            painter.rect_filled(
-                Rect::from_center_size(center, vec2(25., 18.)),
-                5,
-                Color32::from_rgb(232, 39, 49),
+fn social_glyph(ui: &Ui, painter: &egui::Painter, center: Pos2, i: usize) {
+    const MARKS: [&[u8]; 4] = [
+        include_bytes!("../../assets/brand/social/youtube.webp"),
+        include_bytes!("../../assets/brand/social/facebook.webp"),
+        include_bytes!("../../assets/brand/social/tiktok.webp"),
+        include_bytes!("../../assets/brand/social/discord.webp"),
+    ];
+    let key = egui::Id::unique(("official-social-logo", i));
+    let texture = ui
+        .ctx()
+        .data(|d| d.get_temp::<egui::TextureHandle>(key))
+        .or_else(|| {
+            let im = image::load_from_memory_with_format(MARKS.get(i)?, image::ImageFormat::WebP)
+                .ok()?
+                .to_rgba8();
+            let texture = ui.ctx().load_texture(
+                "Social brand mark",
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [im.width() as usize, im.height() as usize],
+                    im.as_raw(),
+                ),
+                egui::TextureOptions::LINEAR,
             );
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    center + vec2(-3., -5.),
-                    center + vec2(6., 0.),
-                    center + vec2(-3., 5.),
-                ],
-                Color32::WHITE,
-                Stroke::NONE,
-            ));
-        }
-        1 => {
-            painter.circle_filled(center, 12., Color32::from_rgb(28, 108, 237));
-            painter.text(
-                center + vec2(1., 2.),
-                Align2::CENTER_CENTER,
-                "f",
-                theme::font_extrabold(23.),
-                Color32::WHITE,
-            );
-        }
-        2 => {
-            painter.rect_filled(
-                Rect::from_center_size(center, Vec2::splat(24.)),
-                6,
-                Color32::from_rgb(14, 18, 22),
-            );
-            for (offset, color) in [
-                (vec2(1., 0.), Color32::from_rgb(255, 75, 117)),
-                (vec2(-1., -1.), Color32::from_rgb(62, 216, 217)),
-                (Vec2::ZERO, Color32::WHITE),
-            ] {
-                let c = center + offset;
-                painter.circle_filled(c + vec2(-4., 5.), 3.6, color);
-                painter.line_segment(
-                    [c + vec2(-0.5, 5.), c + vec2(-0.5, -7.)],
-                    Stroke::new(2.9, color),
-                );
-                painter.line_segment(
-                    [c + vec2(-0.5, -7.), c + vec2(5.5, -3.)],
-                    Stroke::new(2.9, color),
-                );
-            }
-        }
-        _ => {
-            painter.rect_filled(
-                Rect::from_center_size(center, Vec2::splat(24.)),
-                6,
-                Color32::from_rgb(88, 101, 242),
-            );
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    center + vec2(-8., 4.),
-                    center + vec2(-7., -4.),
-                    center + vec2(-3., -6.),
-                    center + vec2(-2., -3.),
-                    center + vec2(2., -3.),
-                    center + vec2(3., -6.),
-                    center + vec2(7., -4.),
-                    center + vec2(8., 4.),
-                    center + vec2(4., 6.),
-                    center + vec2(2., 3.),
-                    center + vec2(-2., 3.),
-                    center + vec2(-4., 6.),
-                ],
-                Color32::WHITE,
-                Stroke::NONE,
-            ));
-            for dx in [-3., 3.] {
-                painter.circle_filled(center + vec2(dx, 0.), 1.4, Color32::from_rgb(88, 101, 242));
-            }
-        }
+            ui.ctx().data_mut(|d| d.insert_temp(key, texture.clone()));
+            Some(texture)
+        });
+    if let Some(texture) = texture {
+        painter.image(
+            texture.id(),
+            Rect::from_center_size(center, Vec2::splat(29.)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+            Color32::WHITE,
+        );
     }
 }
 
@@ -614,7 +568,7 @@ fn official_links(ui: &mut Ui, app: &mut MotionApp) {
                     if response.hovered() || response.has_focus() {
                         pen.rect_stroke(r, 10, Stroke::new(1.5, green), egui::StrokeKind::Inside);
                     }
-                    social_glyph(&pen, pos2(r.center().x, r.top() + 20.), i);
+                    social_glyph(ui, &pen, pos2(r.center().x, r.top() + 20.), i);
                     pen.text(
                         pos2(r.center().x, r.top() + 43.),
                         Align2::CENTER_CENTER,

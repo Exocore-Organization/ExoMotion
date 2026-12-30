@@ -2,6 +2,7 @@
 //! GPU shaders are deliberately a bounded fragment-only subset of WGSL.
 mod gpu;
 mod store;
+mod syntax;
 pub(crate) mod ui;
 use eframe::wgpu::naga;
 use exomotion_shared::project::Effect;

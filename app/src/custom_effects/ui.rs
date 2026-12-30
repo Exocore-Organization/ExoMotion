@@ -1,4 +1,5 @@
 //! Native panel for installed source effects and a real WGSL test editor.
+use super::syntax::{code_editor, CodeLanguage};
 use super::*;
 use crate::{theme, widgets};
 use eframe::egui;
@@ -14,6 +15,8 @@ struct Studio {
     original_id: Option<String>,
     tab: StudioTab,
     error: bool,
+    dirty: bool,
+    confirm_back: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StudioTab {
@@ -40,6 +43,8 @@ impl Studio {
             original_id: existing.then_some(s.manifest.id),
             tab: StudioTab::Details,
             error: false,
+            dirty: !existing,
+            confirm_back: false,
         }
     }
     fn draft(&self) -> Result<Source, String> {
@@ -88,6 +93,7 @@ fn starter() -> Studio {
     m["author"] = json!("Local creator");
     m["createdBy"] = json!("user");
     s.manifest = serde_json::to_string_pretty(&m).unwrap();
+    s.tab = StudioTab::Shader;
     s
 }
 fn mapped(cat: &str) -> &str {
@@ -161,6 +167,34 @@ fn panel_button(ui: &mut egui::Ui, title: &str, active: bool, width: f32) -> egu
             .corner_radius(7.)
             .truncate(),
     )
+}
+fn action_button(ui: &mut egui::Ui, title: &str, primary: bool, width: f32) -> egui::Response {
+    let p = theme::palette();
+    ui.add_sized(
+        [width.max(1.), 40.],
+        egui::Button::new(
+            egui::RichText::new(title)
+                .size(12.)
+                .strong()
+                .color(if primary { p.accent_text } else { p.text }),
+        )
+        .fill(if primary { p.accent } else { p.effect_surface })
+        .stroke(egui::Stroke::new(
+            1.,
+            if primary { p.accent } else { p.effect_border },
+        ))
+        .corner_radius(8.)
+        .truncate(),
+    )
+}
+#[cfg(target_os = "android")]
+fn request_storage(ui: &egui::Ui, state: &mut crate::state::EditorState) {
+    if let Err(e) = crate::android::effects_ensure_access() {
+        state.status = Some(e);
+    }
+    invalidate();
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs(2));
 }
 fn card_frame() -> egui::Frame {
     let p = theme::palette();
@@ -302,31 +336,35 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                 && state.effect_search.trim().is_empty()
                 && !state.effect_favorites_only);
         if show_actions {
-            ui.horizontal_wrapped(|ui| {
-                if panel_button(ui, "+ Create", true, 84.).clicked() {
+            ui.horizontal(|ui| {
+                let width =
+                    ((ui.available_width() - 42. - 2. * ui.spacing().item_spacing.x) / 2.).max(40.);
+                if action_button(ui, "+ Create", true, width).clicked() {
                     studio = Some(starter());
-                }
-                if widgets::icon_button(ui, Icon::Loop, false, "Refresh installed effects")
-                    .clicked()
-                {
-                    invalidate();
+                    ui.ctx().request_repaint();
                 }
                 #[cfg(target_os = "android")]
-                {
-                    if ui.button("Folder").clicked() {
-                        if let Err(e) = crate::android::effects_choose_folder() {
-                            state.status = Some(e)
+                if action_button(ui, "Import", false, width).clicked() {
+                    match catalog_cached() {
+                        Ok(_) => {
+                            if let Err(e) = start_import() {
+                                state.status = Some(e);
+                            }
                         }
-                        invalidate();
-                    }
-                    if panel_button(ui, "Import", false, 72.).clicked() {
-                        if let Err(e) = start_import() {
-                            state.status = Some(e)
+                        Err(e) if e.contains("EFFECTS_ACCESS_REQUIRED") => {
+                            ui.ctx().data_mut(|d| {
+                                d.insert_temp(
+                                    egui::Id::unique("effects-pending-import"),
+                                    std::time::Instant::now(),
+                                )
+                            });
+                            request_storage(ui, state);
                         }
+                        Err(e) => state.status = Some(e),
                     }
                 }
                 #[cfg(not(target_os = "android"))]
-                if panel_button(ui, "Import", false, 72.).clicked() {
+                if action_button(ui, "Import", false, width).clicked() {
                     if let Some(path) = rfd::FileDialog::new()
                         .add_filter("ExoMotion effects", &["exoplugins", "zip"])
                         .pick_file()
@@ -350,9 +388,31 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                         );
                     }
                 }
+                if widgets::icon_button(ui, Icon::Loop, false, "Refresh installed effects")
+                    .clicked()
+                {
+                    invalidate();
+                }
             });
         }
-        if let Ok(sources) = catalog_cached() {
+        let catalog = catalog_cached();
+        #[cfg(target_os = "android")]
+        if catalog.is_ok()
+            && ui
+                .ctx()
+                .data(|d| {
+                    d.get_temp::<std::time::Instant>(egui::Id::unique("effects-pending-import"))
+                })
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(120))
+        {
+            ui.ctx().data_mut(|d| {
+                d.remove::<std::time::Instant>(egui::Id::unique("effects-pending-import"))
+            });
+            if let Err(e) = start_import() {
+                state.status = Some(e);
+            }
+        }
+        if let Ok(sources) = catalog {
             let cat_id = egui::Id::unique("custom-category-filter");
             let mut category = ui
                 .ctx()
@@ -517,8 +577,30 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                 view = LibraryView::Mine;
                 ui.ctx().data_mut(|d| d.insert_temp(view_id, view));
             }
-        } else {
-            ui.small("Effects folder unavailable. Check storage permissions.");
+        } else if let Err(error) = catalog {
+            #[cfg(target_os = "android")]
+            if error.contains("EFFECTS_ACCESS_REQUIRED") {
+                let requested = egui::Id::unique("effects-storage-requested");
+                let already = ui
+                    .ctx()
+                    .data(|d| d.get_temp::<bool>(requested))
+                    .unwrap_or(false);
+                if show_actions && !already {
+                    ui.ctx().data_mut(|d| d.insert_temp(requested, true));
+                    request_storage(ui, state);
+                }
+                card_frame().show(ui,|ui|{
+                    ui.label(egui::RichText::new("Enable custom effects").strong());
+                    ui.small("One-time storage access. Missing ExoMotion/effects folders are created automatically.");
+                    if action_button(ui,"Allow storage",true,ui.available_width()).clicked(){request_storage(ui,state);}
+                });
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs(2));
+            } else {
+                ui.small(error);
+            }
+            #[cfg(not(target_os = "android"))]
+            ui.small(error);
         }
     }
     if view != LibraryView::Mine {
@@ -526,18 +608,86 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
         ui.separator();
         ui.add_space(6.);
     }
-    if let Some(mut draft) = studio.take() {
-        let mut opened = true;
-        let p = theme::palette();
-        let screen = ui.ctx().content_rect();
-        let width = (screen.width() - 24.).clamp(240., 720.);
-        egui::Window::new("Effect Studio")
-            .open(&mut opened).resizable(true)
-            .default_pos(screen.min+egui::vec2(((screen.width()-width)*0.5).max(8.),16.))
-            .default_width(width).max_width(width)
-            .default_height((screen.height()-38.).min(700.).max(180.))
-            .max_height((screen.height()-32.).max(160.))
-            .show(ui.ctx(), |ui| {
+    ui.ctx().data_mut(|d| {
+        if let Some(s) = studio {
+            d.insert_temp(id, s);
+        } else {
+            d.remove::<Studio>(id);
+        }
+    });
+    view != LibraryView::Mine
+}
+/// Full native workspace; browser state remains underneath, but is not rendered.
+pub(crate) fn studio_workspace(root: &mut egui::Ui, state: &mut crate::state::EditorState) -> bool {
+    let ctx = root.ctx().clone();
+    let id = egui::Id::unique("custom-fx-studio");
+    let Some(mut draft) = ctx.data(|d| d.get_temp::<Studio>(id)) else {
+        return false;
+    };
+    state.playing = false;
+    let p = theme::palette();
+    let mut close = false;
+    let system_back = ctx
+        .input(|i| i.key_pressed(egui::Key::BrowserBack) || i.key_pressed(egui::Key::Escape))
+        && !egui::Popup::is_any_open(&ctx);
+    let mut wants_back = system_back;
+    egui::Panel::top("fx-studio-header")
+        .default_size(54.)
+        .size_range(54.0..=54.0)
+        .resizable(false)
+        .frame(
+            egui::Frame::NONE
+                .fill(p.effect_header)
+                .inner_margin(egui::Margin::symmetric(10, 7)),
+        )
+        .show(root, |ui| {
+            ui.horizontal(|ui| {
+                if widgets::icon_button(ui, Icon::ArrowLeft, false, "Back to Effect Browser")
+                    .clicked()
+                {
+                    wants_back = true;
+                }
+                ui.vertical(|ui| {
+                    ui.label(
+                        egui::RichText::new("Effect Studio")
+                            .size(17.)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(
+                        egui::RichText::new(if draft.dirty {
+                            "Unsaved source"
+                        } else {
+                            "Editable source"
+                        })
+                        .size(10.)
+                        .color(p.text_muted),
+                    );
+                });
+            });
+        });
+    if wants_back {
+        ctx.memory_mut(|m| m.stop_text_input());
+        if draft.dirty {
+            draft.confirm_back = true;
+        } else {
+            close = true;
+        }
+    }
+    egui::CentralPanel::default().frame(egui::Frame::NONE.fill(p.effect_panel)).show(root,|ui|{
+      egui::ScrollArea::vertical().id_salt("studio-workspace").auto_shrink([false,false]).show(ui,|ui|{
+        let pad=if ui.available_width()<500.{10.}else{22.};
+        ui.add_space(7.);
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(pad as i8, 8)).show(ui,|ui|{
+          if draft.confirm_back {
+            card_frame().show(ui,|ui|{
+              ui.colored_label(p.danger,"Discard unsaved source changes?");
+              ui.horizontal(|ui|{
+                if ui.button("Keep editing").clicked(){draft.confirm_back=false;}
+                if ui.button("Discard & back").clicked(){close=true;}
+              });
+            });
+          }
                 let name=serde_json::from_str::<Manifest>(&draft.manifest).ok().map(|m|m.name)
                     .unwrap_or_else(||"Untitled effect".into());
                 heading(ui,&name,if draft.original_id.is_some(){"EDIT INSTALLED EFFECT · WGSL"}else{"NEW EFFECT · WGSL"});
@@ -552,7 +702,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                     });
                     if let (Some(before),Some(after))=(&draft.before,&draft.preview){
                         ui.horizontal_top(|ui|{
-                            let w=((ui.available_width()-ui.spacing().item_spacing.x)/2.).min(220.).max(40.);
+                            let w=((ui.available_width()-ui.spacing().item_spacing.x)/2.).min(240.).max(40.);
                             let spare=(ui.available_width()-w*2.-ui.spacing().item_spacing.x).max(0.);
                             if spare>2. {ui.add_space(spare/2.);}
                             for (label,tex) in [("Original",before),("Effect",after)] {
@@ -571,7 +721,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                     ui.add_space(4.);
                     ui.horizontal(|ui|{
                         let w=(ui.available_width()-ui.spacing().item_spacing.x)/2.;
-                        if panel_button(ui,"Compile & preview",false,w).clicked(){
+                        if action_button(ui,"Compile & preview",false,w).clicked(){
                             draft.preview=None;draft.before=None;
                             let start=std::time::Instant::now();
                             let result=draft.draft().and_then(|s|{let src=sample();let out=render(&s,&src,&s.manifest.instance(),13.,30.,1.)?;Ok((src,out))});
@@ -586,10 +736,14 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                                 Err(e)=> {draft.feedback=e;draft.error=true;}
                             }
                         }
-                        if panel_button(ui,"Save effect",true,w).clicked(){
+                        if action_button(ui,"Save effect",true,w).clicked(){
                             match draft.draft().and_then(|s|install(&[s],draft.original_id.is_some())){
-                                Ok(v)=>{draft.original_id=v.first().cloned();draft.feedback=format!("Installed {}",v.join(", "));draft.error=false;},
-                                Err(e)=>{draft.feedback=e;draft.error=true;}
+                                Ok(v)=>{draft.original_id=v.first().cloned();draft.feedback=format!("Installed {}",v.join(", "));draft.error=false;draft.dirty=false;draft.confirm_back=false;},
+                                Err(e)=>{
+                                    #[cfg(target_os="android")]
+                                    if e.contains("EFFECTS_ACCESS_REQUIRED"){request_storage(ui,state);}
+                                    draft.feedback=if e.contains("EFFECTS_ACCESS_REQUIRED"){"Allow storage once, then Save effect again. Your draft is preserved.".into()}else{e};draft.error=true;
+                                }
                             }
                         }
                     });
@@ -605,13 +759,8 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                     }
                 });
                 ui.add_space(5.);
-                let remaining=(screen.height()-390.).clamp(120.,430.);
                 let mut changed=false;
-                egui::ScrollArea::vertical().id_salt("sdk-studio-tab")
-                    .max_height(remaining)
-                    .min_scrolled_height(remaining.min(250.))
-                    .auto_shrink([false,false])
-                    .show(ui,|ui|{
+                card_frame().show(ui,|ui|{
                     match draft.tab {
                         StudioTab::Details => {
                             if let Ok(mut m)=serde_json::from_str::<Manifest>(&draft.manifest){
@@ -652,7 +801,7 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                             heading(ui,"Shader source","Native GPU fragment program");
                             ui.horizontal_wrapped(|ui|{for n in draft.shaders.keys(){ui.selectable_value(&mut draft.selected,n.clone(),n);}});
                             if let Some(src)=draft.shaders.get_mut(&draft.selected){
-                                changed|=ui.add(egui::TextEdit::multiline(src).code_editor().desired_width(f32::INFINITY).desired_rows(10)).changed();
+                                changed |= code_editor(ui, src, CodeLanguage::Wgsl);
                             }
                         },
                         StudioTab::Json=>{
@@ -663,22 +812,25 @@ pub(crate) fn browser(ui: &mut egui::Ui, state: &mut crate::state::EditorState) 
                 });
                 if changed {
                     // Do not display an out-of-date successful preview after an edit.
-                    draft.preview=None; draft.before=None; draft.error=false;
+                    draft.preview=None; draft.before=None; draft.error=false; draft.dirty=true;
                     draft.feedback="Source changed. Compile to refresh the preview.".into();
                 }
-            });
-        if opened {
-            studio = Some(draft);
-        }
-    }
-    ui.ctx().data_mut(|d| {
-        if let Some(s) = studio {
-            d.insert_temp(id, s);
-        } else {
+
+          ui.add_space(20.);
+        });
+      });
+    });
+    ctx.data_mut(|d| {
+        if close {
             d.remove::<Studio>(id);
+        } else {
+            d.insert_temp(id, draft);
         }
     });
-    view != LibraryView::Mine
+    if close {
+        ctx.request_repaint();
+    }
+    true
 }
 #[cfg(test)]
 pub(crate) fn captured_library(ctx: &egui::Context, mine: bool) {

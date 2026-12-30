@@ -49,7 +49,7 @@ public final class EditorActivity extends NativeActivity {
     private final EffectFiles effectFiles = new EffectFiles(this);
     public String effectsScan() { return effectFiles.scan(); }
     public String effectsInstall(byte[] archive,String expected) { return effectFiles.install(archive,expected); }
-    public void effectsChooseFolder() { effectFiles.choose(); }
+    public void effectsEnsureAccess() { effectFiles.ensureAccess(); }
     public void effectsExport(byte[] archive,String name) { effectFiles.exportPackage(archive,name); }
 
     public String publishExport(String path,String name) { return exports.publish(path,name); }

@@ -485,7 +485,7 @@ fn commit_fs(p: &Path, sources: &[Source]) -> Result<(), String> {
     Ok(())
 }
 
-type Snapshot = (std::time::Instant, PathBuf, Vec<Source>);
+type Snapshot = (std::time::Instant, PathBuf, Result<Vec<Source>, String>);
 static CACHE: Mutex<Option<Snapshot>> = Mutex::new(None);
 pub fn invalidate() {
     if let Ok(mut c) = CACHE.lock() {
@@ -501,11 +501,17 @@ pub fn lookup_cached(id: &str) -> Result<Source, String> {
     if c.as_ref()
         .is_none_or(|(t, p, _)| t.elapsed().as_millis() > 1500 || p != &root)
     {
-        *c = Some((std::time::Instant::now(), root.clone(), scan_at(&root)?.0));
+        *c = Some((
+            std::time::Instant::now(),
+            root.clone(),
+            scan_at(&root).map(|(sources, _)| sources),
+        ));
     }
     c.as_ref()
         .unwrap()
         .2
+        .as_ref()
+        .map_err(Clone::clone)?
         .iter()
         .find(|s| s.manifest.id == id)
         .cloned()
@@ -517,7 +523,11 @@ pub fn catalog_cached() -> Result<Vec<Source>, String> {
     if c.as_ref()
         .is_none_or(|(t, p, _)| t.elapsed().as_millis() > 1500 || p != &root)
     {
-        *c = Some((std::time::Instant::now(), root.clone(), scan_at(&root)?.0));
+        *c = Some((
+            std::time::Instant::now(),
+            root.clone(),
+            scan_at(&root).map(|(sources, _)| sources),
+        ));
     }
-    Ok(c.as_ref().unwrap().2.clone())
+    c.as_ref().unwrap().2.clone()
 }

@@ -212,6 +212,8 @@ fn allowed(tool: &str) -> bool {
                 | "project_list"
                 | "project_manage"
                 | "project_open"
+                | "project_inspect"
+                | "project_resume"
                 | "project_duplicate"
                 | "layer_delete"
                 | "layer_delete_many"

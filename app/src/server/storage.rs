@@ -217,13 +217,20 @@ fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 type Rows = HashMap<PathBuf, (Stamp, Value)>;
-static HOME: LazyLock<Mutex<[Rows; 2]>> = LazyLock::new(Default::default);
+static HOME: LazyLock<Mutex<[Rows; 4]>> = LazyLock::new(Default::default);
 const PER_FOLDER: usize = 128;
 
 pub(super) fn summaries(dir: &Path, active: &str) -> Result<Vec<Value>, String> {
+    summaries_mode(dir, active, true)
+}
+pub(super) fn summaries_mode(
+    dir: &Path,
+    active: &str,
+    include_cover: bool,
+) -> Result<Vec<Value>, String> {
     // Swap the maps between scans. No locks are held while loading a file
     // and entries missing from this scan cannot be carried into the next one.
-    let slot = usize::from(dir.ends_with("Trash"));
+    let slot = usize::from(dir.ends_with("Trash")) + if include_cover { 0 } else { 2 };
     let mut prior = std::mem::take(&mut HOME.lock().unwrap_or_else(|e| e.into_inner())[slot]);
     let mut current = Rows::new();
     let mut rows = Vec::new();
@@ -281,7 +288,7 @@ pub(super) fn summaries(dir: &Path, active: &str) -> Result<Vec<Value>, String> 
             if library::placeholder(&p) {
                 return Ok(());
             }
-            project_summary(&p, &path, active, false)
+            project_summary_mode(&p, &path, active, false, include_cover)
         };
         if current.len() < PER_FOLDER && row["title"].as_str().is_some_and(|s| s.len() <= 512) {
             if let Some(tag) = tag {

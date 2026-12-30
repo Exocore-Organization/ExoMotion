@@ -131,6 +131,13 @@ fn mcp_all_tools_over_http() {
         tool("project_list", json!({}))["active_project_id"],
         project["id"]
     );
+    let inspection = tool("project_inspect", json!({"project_id":project["id"]}));
+    assert_eq!(inspection["project"]["id"], project["id"]);
+    assert_eq!(inspection["total_layers"], 0);
+    assert_eq!(
+        tool("project_resume", json!({"project_id":project["id"]}))["project"]["id"],
+        project["id"]
+    );
     tool("project_set_title", json!({"title":"Sample 2"}));
     tool("project_settings", json!({"duration_frames":120}));
     let layer =
@@ -2649,4 +2656,101 @@ fn custom_sdk_text_glow_export_parity() {
         fs::write(p.join("Text-Glow-Native-Preview.png"), png).unwrap();
         fs::write(p.join("Text-Glow-Native-Export.mp4"), bytes).unwrap();
     }
+}
+
+#[test]
+fn resume_existing_project_lists_exact_ids_and_inspects_all_layers_without_creation() {
+    with_temporary_library(|| {
+        let call = |name, args| {
+            let r = invoke(name, args);
+            assert_eq!(r["isError"], false, "{r}");
+            r["structuredContent"].clone()
+        };
+        let initial = call("project_list", json!({"compact":true}));
+        assert_eq!(initial["total"], 0);
+        assert!(
+            !project_path().exists(),
+            "compact discovery must not create a blank session"
+        );
+        let first = call(
+            "project_create",
+            json!({"title":"Same title","width":320,"height":240,"fps":24}),
+        );
+        let first_id = first["id"].clone();
+        let a = call(
+            "layer_add",
+            json!({"project_id":first_id,"kind":"shape","name":"Existing shape"}),
+        );
+        let aid = a["layer"]["id"].clone();
+        call(
+            "layer_update",
+            json!({"project_id":first_id,"layer_id":aid,"properties":{"opacity_keyframes":[{"time_sec":1.,"opacity":0.7}]}}),
+        );
+        let b = call(
+            "layer_add",
+            json!({"project_id":first_id,"kind":"text","name":"Existing title","text":"Hello"}),
+        );
+        call(
+            "layer_group",
+            json!({"project_id":first_id,"layer_ids":[a["layer"]["id"],b["layer"]["id"]]}),
+        );
+        let second = call(
+            "project_create",
+            json!({"title":"Same title","width":320,"height":240,"fps":24}),
+        );
+        let second_id = second["id"].clone();
+        assert_ne!(first_id, second_id);
+        let list = call(
+            "project_list",
+            json!({"compact":true,"query":"Same title","limit":1}),
+        );
+        assert_eq!(list["total"], 2);
+        assert_eq!(list["next_offset"], 1);
+        assert_eq!(list["projects"][0]["name"], "Same title");
+        assert!(list["projects"][0].get("cover").is_none());
+        let second_page = call(
+            "project_list",
+            json!({"compact":true,"query":"Same title","offset":1,"limit":1}),
+        );
+        assert_ne!(list["projects"][0]["id"], second_page["projects"][0]["id"]);
+        let inspected = call("project_inspect", json!({"project_id":first_id,"limit":1}));
+        assert_eq!(inspected["total_layers"], 3);
+        assert_eq!(inspected["next_offset"], 1);
+        assert_eq!(active_project().unwrap().id, second_id);
+        let layers = call(
+            "project_inspect",
+            json!({"project_id":first_id,"offset":1,"limit":2}),
+        );
+        assert!(layers["next_offset"].is_null());
+        assert!(layers["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["id"] == aid && l["keyframes"]["opacity"] == 1));
+        assert_eq!(
+            invoke("project_resume", json!({"project_id":"missing-id"}))["isError"],
+            true
+        );
+        assert_eq!(active_project().unwrap().id, second_id);
+        let resumed = call("project_resume", json!({"project_id":first_id}));
+        assert_eq!(resumed["project"]["id"], first_id);
+        assert_eq!(resumed["total_layers"], 3);
+        assert_eq!(active_project().unwrap().id, first_id);
+        assert_eq!(
+            invoke("layer_add", json!({"project_id":second_id,"kind":"shape"}))["isError"],
+            true
+        );
+        assert_eq!(
+            invoke(
+                "layer_update",
+                json!({"project_id":second_id,"layer_id":aid,"properties":{"name":"Wrong edit"}})
+            )["isError"],
+            true
+        );
+        assert_eq!(call("project_list", json!({"compact":true}))["total"], 2);
+        assert_eq!(
+            call("layer_get", json!({"project_id":first_id,"layer_id":aid}))["name"],
+            "Existing shape"
+        );
+    });
 }

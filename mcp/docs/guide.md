@@ -23,7 +23,7 @@ Launch the native ExoMotion app to use HTTP. Read this guide at http://localhost
 
 Choose **MCP → Start temporary tunnel → Copy URL**. Paste the entire private URL into the MCP client's server field. No separate token, custom authorization header, OAuth or SSE is needed. Use **Copy docs** for the guide. Treat both links as passwords. Avoid logging requests or sharing screenshots of the full links. **Stop tunnel** revokes access. Starting another tunnel creates a new link.
 
-POST to the copied URL. Append /docs or /templates to that exact URL for GET requests. Read tools/list for the exact remote set. The full link grants access to list, open, edit and download projects including embedded assets. Clients can add media, delete layers and create temporary renders. Use project_manage for Trash and Restore. Permanent deletion over a tunnel requires the owner to enable it in MCP settings. Refresh tools/list after permissions change. Raw project imports, save_element, Home navigation, file APIs and permanent exports stay local. Use project_list, then project_open only for the project the user requested. Confirm editor_get.project.id before editing. Use project_duplicate for a rollback copy.
+POST to the copied URL. Append /docs or /templates to that exact URL for GET requests. Read tools/list for the exact remote set. The full link grants access to list, open, edit and download projects including embedded assets. Clients can add media, delete layers and create temporary renders. Use project_manage for Trash and Restore. Permanent deletion over a tunnel requires the owner to enable it in MCP settings. Refresh tools/list after permissions change. Raw project imports, save_element, Home navigation, file APIs and permanent exports stay local. When continuing, never create, duplicate, import, or open a template unless explicitly requested. Use compact project_list to identify the existing title and ID, ask if ambiguous, then project_resume with the exact ID. Read every project_inspect page and inspect the existing media, layer_get keyframes, native 3D scenes and previews before editing. A missing match is a question, not permission to create. Use project_open only for the project the user requested. Confirm editor_get.project.id before editing. Use project_duplicate for a rollback copy.
 
 ### Editable templates
 
@@ -107,7 +107,9 @@ Only move projects the user selected. Use project_list to check IDs first. The t
 {"name":"home_navigate","arguments":{"page":"templates","search":""}}
 {"name":"home_navigate","arguments":{"page":"tutorials","search":"","lesson":1,"reduce_motion":true}}
 {"name":"home_navigate","arguments":{"page":"home","search":"","settings_open":true}}
-{"name":"project_list","arguments":{}}
+{"name":"project_list","arguments":{"compact":true,"query":"Blue Current","offset":0,"limit":100}}
+{"name":"project_resume","arguments":{"project_id":"project-id","limit":32}}
+{"name":"project_inspect","arguments":{"project_id":"project-id","offset":32,"limit":32}}
 {"name":"project_manage","arguments":{"action":"rename","ids":["PROJECT"],"title":"Demo 2"}}
 {"name":"project_manage","arguments":{"action":"duplicate","ids":["PROJECT"]}}
 {"name":"project_manage","arguments":{"action":"trash","ids":["PROJECT","SECOND_PROJECT"]}}

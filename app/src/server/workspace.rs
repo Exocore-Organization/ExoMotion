@@ -85,7 +85,7 @@ fn project_settings(a: &Value) -> Result<Value, String> {
     if a.as_object().unwrap().is_empty() {
         return Err("provide at least one project setting".into());
     }
-    let mut p = active_project()?;
+    let mut p = checked_active_project(a)?;
     if let Some(title) = a["title"].as_str() {
         if title.trim().is_empty() {
             return Err("empty title".into());
@@ -164,10 +164,7 @@ fn image_only_design(project: &Project) -> bool {
 }
 
 fn preview(a: &Value, image: bool) -> Result<Value, String> {
-    let mut p = active_project()?;
-    if a["project_id"].as_str().is_some_and(|id| id != p.id) {
-        return Err("Active project changed. Read editor_get before previewing.".into());
-    }
+    let mut p = checked_active_project(a)?;
     embedded_only(&p)?;
     let current = p
         .metadata
@@ -242,9 +239,140 @@ fn home(a: &Value) -> Result<Value, String> {
     Ok(result)
 }
 
+// Metadata-only discovery: no cover renders, media payloads, project creation,
+// or selection changes. The legacy empty-argument response stays compatible.
+fn project_catalog(a: &Value) -> Result<Value, String> {
+    if a.as_object().is_some_and(|v| v.is_empty()) {
+        return list_projects();
+    }
+    let compact = a["compact"].as_bool().unwrap_or(true);
+    let mut result = list_projects_mode(!compact)?;
+    let query = a["query"].as_str().unwrap_or("").trim().to_lowercase();
+    let offset = a["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = a["limit"].as_u64().unwrap_or(100) as usize;
+    for (key, total_key, next_key) in [
+        ("projects", "total", "next_offset"),
+        ("trash", "trash_total", "trash_next_offset"),
+    ] {
+        let rows = result[key]
+            .as_array_mut()
+            .ok_or("Library result missing rows")?;
+        rows.retain(|r| {
+            query.is_empty()
+                || r["title"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query)
+                || r["id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_lowercase()
+                    .contains(&query)
+        });
+        let total = rows.len();
+        *rows = std::mem::take(rows)
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .collect();
+        let next = offset.saturating_add(rows.len());
+        result[total_key] = json!(total);
+        result[next_key] = if next < total {
+            json!(next)
+        } else {
+            Value::Null
+        };
+    }
+    Ok(result)
+}
+
+fn existing_project(id: &str) -> Result<Project, String> {
+    if id.is_empty() || library::trash_path(id)?.is_file() {
+        return Err(
+            "Project is missing or in Trash. List saved projects, then select an existing ID."
+                .into(),
+        );
+    }
+    if project_path().is_file() {
+        if let Ok(p) = load_project(&project_path()) {
+            if p.id == id && !library::placeholder(&p) {
+                return Ok(p);
+            }
+        }
+    }
+    let path = project_file_path(id)?;
+    let p=load_project(&path).map_err(|_| "Project ID not found. List projects and ask the user which project to continue; do not create a replacement.".to_owned())?;
+    if p.id != id || library::placeholder(&p) {
+        return Err("Project ID does not identify a saved project.".into());
+    }
+    Ok(p)
+}
+
+fn inspect_layers(
+    layers: &[Layer],
+    path: &mut Vec<String>,
+    offset: usize,
+    limit: usize,
+    total: &mut usize,
+    out: &mut Vec<Value>,
+) {
+    for l in layers {
+        let index = *total;
+        *total += 1;
+        if index >= offset && out.len() < limit {
+            let effects=l.effects.iter().map(|e|json!({"id":e.id,"type":crate::motion_effects::key(e),"enabled":e.enabled,"strength":e.strength,"keyframe_count":e.keyframes.values().map(Vec::len).sum::<usize>()})).collect::<Vec<_>>();
+            out.push(json!({"index":index,"id":l.id,"name":l.name,"kind":l.kind,"group_path":path,"is_group":l.is_group,"parent_id":l.binding.as_ref().and_then(|b|b.parent_id.as_ref()),"visible":l.visible,
+                "start_sec":l.start_sec,"end_sec":l.end_sec,"position":l.position,"scale":l.scale,"rotation":l.rotation,"z":l.z,"opacity":l.opacity,"blend_mode":l.blend_mode,"text":l.text.chars().take(512).collect::<String>(),
+                "has_media":l.source.is_some()||l.fill_media_source.is_some(),"media_name":l.fill_media_name,"muted_audio":l.muted_audio,"volume":l.volume,"speed":l.speed,
+                "keyframes":{"transform":l.transform_keyframes.len(),"opacity":l.opacity_keyframes.len(),"color":l.color_keyframes.len(),"border_shadow":l.border_shadow_keyframes.len(),"speed":l.speed_keyframes.len(),"volume":l.volume_keyframes.len()},
+                "effects":effects,"native_3d":l.model.as_ref().map(|m|crate::spatial::bridge::stats(m)),
+                "child_count":l.children.len()}));
+        }
+        path.push(l.id.clone());
+        inspect_layers(&l.children, path, offset, limit, total, out);
+        path.pop();
+    }
+}
+
+fn inspection(p: Project, a: &Value) -> Result<Value, String> {
+    let s = editor(p)?;
+    let offset = a["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = a["limit"].as_u64().unwrap_or(32) as usize;
+    let mut layers = Vec::new();
+    let mut total = 0usize;
+    inspect_layers(
+        &s.layers,
+        &mut Vec::new(),
+        offset,
+        limit,
+        &mut total,
+        &mut layers,
+    );
+    let end = offset.saturating_add(layers.len());
+    let audio=s.project.tracks.iter().filter(|t|t.kind==exomotion_shared::project::TrackKind::Audio).take(64).map(|t|json!({"id":t.id,"name":t.name,"muted":t.muted,"hidden":t.hidden,"clip_count":t.clips.len()})).collect::<Vec<_>>();
+    Ok(
+        json!({"project":summary(&s.project),"layers":layers,"total_layers":total,"offset":offset,"next_offset":if end<total{json!(end)}else{Value::Null},
+        "audio_tracks":audio,"audio_track_total":s.project.tracks.iter().filter(|t|t.kind==exomotion_shared::project::TrackKind::Audio).count(),
+        "media_total":s.project.media.len(),"markers_sec":s.markers.iter().take(256).collect::<Vec<_>>(),"marker_total":s.markers.len(),"camera":camera(&s),
+        "guidance":"Read each remaining inspection page before editing. Use layer_get for actual detailed keyframes, media_list for assets, scene3d_list/get for native scenes and project_preview before changing the existing project. No new project is required."}),
+    )
+}
+
 pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     let p = match name {
-        "project_list" => return list_projects(),
+        "project_list" => return project_catalog(a),
+        "project_inspect" => {
+            return inspection(existing_project(a["project_id"].as_str().unwrap())?, a)
+        }
+        "project_resume" => {
+            let id = a["project_id"].as_str().unwrap();
+            // Validate first: an unknown ID must never trigger project creation.
+            existing_project(id)?;
+            let p = open_project_from_library(id)?;
+            view::send(json!({"page":"editor"}), Some(&p.id));
+            return inspection(p, a);
+        }
         "project_archive_import" => {
             let url = a["data_url"].as_str().unwrap();
             let raw = url
@@ -299,13 +427,7 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
 }
 
 fn edit(name: &str, a: &Value) -> Result<Value, String> {
-    let mut s = editor(active_project()?)?;
-    if a["project_id"]
-        .as_str()
-        .is_some_and(|id| id != s.project.id)
-    {
-        return Err("Active project changed. Refresh editor_get.".into());
-    }
+    let mut s = editor(checked_active_project(a)?)?;
     let id = a["layer_id"].as_str().unwrap_or("");
     if a.get("layer_id").is_some() && a.get("layer_ids").is_some() {
         return Err("choose layer_id or layer_ids".into());

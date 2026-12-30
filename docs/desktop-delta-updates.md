@@ -28,7 +28,7 @@ necessary.
 Command-line usage, with actual latest output name in a new folder:
 
     exomotion update-desktop linux-amd64 /path/to/old/exomotion /new/folder/exomotion-linux-amd64
-    exomotion update-desktop deb-amd64 /path/to/old.deb /new/folder/exomotion_1.1.4-1_amd64.deb
+    exomotion update-desktop deb-amd64 /path/to/old.deb /new/folder/exomotion_1.1.5-1_amd64.deb
     ExoMotion.exe update-desktop windows-x64 C:\\old\\ExoMotion.exe C:\\new\\ExoMotion.exe
 
 Use --full only after reviewing the reported full asset size; the base
@@ -46,8 +46,8 @@ final new artifacts (including standalone binaries extracted from the
 matching DEBs), run from repo root:
 
     cargo build --release -p exomotion-tools --bin exodelta
-    python3 scripts/desktop-deltas.py generate --old v1.1.3 --new v1.1.4 --old-dir /verified/old --new-dir /verified/new --output target/dist
-    python3 scripts/desktop-deltas.py verify --new v1.1.4 --directory target/dist
+    python3 scripts/desktop-deltas.py generate --old v1.1.4 --new v1.1.5 --old-dir /verified/old --new-dir /verified/new --output target/dist
+    python3 scripts/desktop-deltas.py verify --new v1.1.5 --directory target/dist
 
 Repeat --kind to select available pairs: windows-x64, linux-amd64, linux-i386,
 deb-amd64 and deb-i386. The generator validates package metadata/architecture,
@@ -62,7 +62,7 @@ Keep all official full artifacts downloadable. The generator does not upload.
 For all Android and desktop deltas together, after final APK signing and
 verification of the official EXE/ELFs/DEBs, use:
 
-    bash scripts/generate-release-deltas.sh v1.1.3 v1.1.4 /verified/old /verified/new
+    bash scripts/generate-release-deltas.sh v1.1.4 v1.1.5 /verified/old /verified/new
 
 Set `EXOMOTION_DELTA_GENERATOR` or `EXOMOTION_ANDROID_BUILD_TOOLS` only if
 using explicitly installed local release tools. The wrapper generates and

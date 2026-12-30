@@ -34,9 +34,9 @@ the actual source and target releases):
 ```sh
 cargo build --release -p exomotion-tools --bin exodelta
 python3 scripts/generate-apk-deltas.py \
-    --from-tag v1.1.2 --to-tag v1.1.3 \
-    --old-dir /path/to/v1.1.2/signed-apks \
-    --new-dir /path/to/v1.1.3/signed-apks \
+    --from-tag v1.1.4 --to-tag v1.1.5 \
+    --old-dir /path/to/v1.1.4/signed-apks \
+    --new-dir /path/to/v1.1.5/signed-apks \
     --output-dir target/dist
 ```
 

@@ -478,6 +478,16 @@ pub(super) fn model_status(id: &str, cancel: bool) -> Result<Value, String> {
 // so sidecar resolution cannot see unrelated files, even on desktop.
 pub(super) fn model_files(ids: &[Value]) -> Result<(String, crate::spatial::Model), String> {
     let dir = tempfile::tempdir().map_err(|_| "Temporary storage unavailable")?;
+    let paths = stage_model_files(ids, dir.path())?;
+    crate::spatial::import::load_with(&paths, true)
+}
+
+/// Stage only the selected completed opaque uploads into a fresh private directory.
+/// Reusable story assets retain these exact originals after native validation.
+pub(super) fn stage_model_files(ids: &[Value], dir: &Path) -> Result<Vec<PathBuf>, String> {
+    if ids.is_empty() || ids.len() > 16 {
+        return Err("Select 1–16 model uploads".into());
+    }
     let mut paths = Vec::new();
     // Clone file descriptors, then release the upload registry before any
     // disk copies. Opaque IDs cannot be appended to once complete.
@@ -531,7 +541,7 @@ pub(super) fn model_files(ids: &[Value]) -> Result<(String, crate::spatial::Mode
                 return Err("Expected a plain model filename with extension".into());
             }
             let source = u.file.try_clone().map_err(|_| "Cannot read model upload")?;
-            sources.push((dir.path().join(name), source, u.total));
+            sources.push((dir.join(name), source, u.total));
             u.touched = Instant::now();
         }
     }
@@ -550,5 +560,5 @@ pub(super) fn model_files(ids: &[Value]) -> Result<(String, crate::spatial::Mode
         }
         paths.push(path);
     }
-    crate::spatial::import::load_with(&paths, true)
+    Ok(paths)
 }

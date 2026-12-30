@@ -71,6 +71,10 @@ pub(super) const ALL: &[Skill] = &[
     topic!("export", "Temporary renders and editable archives"),
     topic!("video", "Video and GIF framing"),
     topic!("templates", "Editable template inspection"),
+    topic!(
+        "story_assets",
+        "Reuse durable private story characters and locations"
+    ),
     topic!("color_animation", "Animated palette changes"),
 ];
 pub(super) fn find(topic: &str) -> Option<&'static Skill> {

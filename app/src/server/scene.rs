@@ -37,7 +37,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     }
     let part = json!({"type":"integer","minimum":0,"maximum":255});
     let query = json!({"project_id":text});
-    vec![
+    let mut tools=vec![
         tool("model_library_list","List built-in seeds and up to 256 saved models in the native Models directory.",&[],json!({})),
         tool("model_library_save","Save an editable scene or part with descendants as a new named model. Existing files are never overwritten.",&["project_id","layer_id","model"],json!({"project_id":text,"layer_id":text,"revision":text,"model":text,"part":part})),
         tool("model_library_open","Insert a saved model by model name or append to layer_id.",&["project_id","model"],library),
@@ -55,7 +55,9 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool("scene3d_edit","Apply 1–128 ordered Studio actions atomically. Read skill_read topic scene3d for fields, native curves and examples. validate_only discards the result.",&["project_id","layer_id","actions"],json!({"project_id":text,"layer_id":text,"revision":text,"actions":actions(),"validate_only":{"type":"boolean"}})),
         tool("media3d_import","Append a saved media asset or completed media upload as a flat image, looping GIF or silent MP4 in a native scene. Use audio_track_add separately.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"revision":text,"frame":frame,"replace_part":part,"asset_id":text,"upload_id":text,"name":text})),
         tool("scene3d_history","Undo or redo a Studio MCP commit. History is bounded and expires on intervening edits or project changes.",&["project_id","revision","action"],json!({"project_id":text,"revision":text,"action":{"type":"string","enum":["undo","redo"]}})),
-    ]
+    ];
+    tools.extend(story_assets::tools());
+    tools
 });
 fn actions() -> Value {
     json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["transform","camera","aspect","mesh","key","marker","rename","visible","color","light","pivot","parent","arrange","copy_pose","group","ungroup","delete","duplicate","cube","character","text","split_letters","extrude","media_start","fit"]}}}})
@@ -312,6 +314,13 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
         Ok::<_, String>(model)
     };
     match name {
+        "story_asset_list"
+        | "story_asset_get"
+        | "story_asset_thumbnail"
+        | "story_asset_restore_sources"
+        | "story_series_list"
+        | "story_series_get"
+        | "story_series_save" => return story_assets::call(name, a),
         "model_library_list" => {
             let mut models = fs::read_dir(exports::checked_dir("Models")?)
                 .map_err(|_| "Cannot read library")?
@@ -365,6 +374,9 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
         .try_lock()
         .map_err(|_| "Studio busy, retry shortly")?;
     jobs::stage(job, "prepare")?;
+    if name == "story_asset_import" {
+        return story_assets::import(a);
+    }
     if name == "model_preflight" {
         let (label, m) = files()?;
         return Ok(
@@ -395,7 +407,11 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
     }
     let read = matches!(
         name,
-        "scene3d_list" | "scene3d_get" | "model_export_exomodel" | "model_library_save"
+        "scene3d_list"
+            | "scene3d_get"
+            | "model_export_exomodel"
+            | "model_library_save"
+            | "story_asset_save"
     ) || a["validate_only"] == true;
     let undo = if read { None } else { Some(before(&p)?) };
     let mut s = workspace::editor(p)?;
@@ -419,13 +435,28 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
             return Err("Select a native 3D scene".into());
         }
     }
-    if matches!(name, "model_export_exomodel" | "model_library_save") {
+    if matches!(
+        name,
+        "model_export_exomodel" | "model_library_save" | "story_asset_save"
+    ) {
         let model = bridge::extract(
             s.selected()
                 .and_then(|l| l.model.as_deref())
                 .ok_or("Missing model")?,
             a["part"].as_u64().map(|i| i as usize),
         )?;
+        if name == "story_asset_save" {
+            return story_assets::save(
+                a,
+                model,
+                Some((
+                    &s.project.id,
+                    layer.ok_or("Missing scene layer")?,
+                    a["part"].as_u64().map(|i| i as usize),
+                )),
+                &[],
+            );
+        }
         if name == "model_library_save" {
             spatial::save_library(model, library_path(a)?)?;
             return Ok(json!({"model":a["model"],"saved":true,"revision":revision}));
@@ -462,9 +493,11 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
                 )?;
             }
         }
-        "model_import" | "model_library_open" => {
+        "model_import" | "model_library_open" | "story_asset_open" => {
             let (label, m) = if name == "model_library_open" {
                 spatial::import::load_with(&[library_path(a)?], true)?
+            } else if name == "story_asset_open" {
+                story_assets::load(a["id"].as_str().ok_or("Missing story asset ID")?)?
             } else {
                 files()?
             };
@@ -516,6 +549,9 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
         a["frame"].as_i64(),
     )?;
     result["project_id"] = json!(s.project.id);
+    if name == "story_asset_open" {
+        result["story_asset_id"] = a["id"].clone();
+    }
     result["revision"] = json!(revision);
     result["committed"] = json!(false);
     if !report.is_null() {

@@ -47,6 +47,18 @@ pub(crate) fn templates_root() -> Result<PathBuf, String> {
     return desktop_root("EXOMOTION_TEMPLATES_DIR", "templates");
 }
 
+/// User-created story assets are independent of downloaded catalog templates.
+pub(crate) fn story_assets_root() -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    let base = ensure_directory(&crate::android::app_files_dir()?)?;
+    #[cfg(target_os = "android")]
+    let base = ensure_directory(&ensure_directory(&base.join("exocore"))?.join("ExoMotion"))?;
+    #[cfg(not(target_os = "android"))]
+    let base = ensure_directory(&crate::server::projects_dir())?;
+    let animation = ensure_directory(&base.join("Exocore-arts-animation"))?;
+    ensure_directory(&animation.join("new"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

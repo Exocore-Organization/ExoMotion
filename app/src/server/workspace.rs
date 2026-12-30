@@ -287,7 +287,7 @@ fn project_catalog(a: &Value) -> Result<Value, String> {
     Ok(result)
 }
 
-fn existing_project(id: &str) -> Result<Project, String> {
+pub(super) fn existing_project(id: &str) -> Result<Project, String> {
     if id.is_empty() || library::trash_path(id)?.is_file() {
         return Err(
             "Project is missing or in Trash. List saved projects, then select an existing ID."

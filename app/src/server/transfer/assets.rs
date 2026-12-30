@@ -28,7 +28,7 @@ fn key(bytes: &[u8], mime: &str) -> Result<String, String> {
     Ok(format!("{:x}.{ext}", Sha256::digest(bytes)))
 }
 
-pub(super) fn save(bytes: &[u8], mime: &str) -> Result<String, String> {
+pub(in crate::server) fn save(bytes: &[u8], mime: &str) -> Result<String, String> {
     let id = key(bytes, mime)?;
     let path = directory()?.join(&id);
     match path.symlink_metadata() {
@@ -50,7 +50,7 @@ pub(super) fn save(bytes: &[u8], mime: &str) -> Result<String, String> {
     Ok(id)
 }
 
-pub(super) fn load(id: &str) -> Result<(&'static str, Vec<u8>), String> {
+pub(in crate::server) fn load(id: &str) -> Result<(&'static str, Vec<u8>), String> {
     let (hash, ext) = id.split_once('.').ok_or("Invalid asset_id")?;
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Invalid asset_id".into());

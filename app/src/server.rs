@@ -2,6 +2,7 @@ mod custom_fx;
 use exomotion_shared::effects::EffectDefinition;
 use exomotion_shared::project::{FrameRate, Project};
 mod storage;
+mod story_assets;
 mod templates;
 use serde_json::{json, Value};
 use storage::{load_project, save_project};

@@ -525,6 +525,7 @@ fn mcp_all_tools_over_http() {
         .map(|t| t["name"].as_str().unwrap())
         .filter(|name| {
             !super::custom_fx::handles(name)
+                && !super::story_assets::handles(name)
                 && (!super::templates::handles(name) || *name == "template_list")
         })
         .collect();

@@ -425,5 +425,15 @@ Read the scene3d skill first. Use media_upload with the original filenames. Subs
 {"name":"model_library_save","arguments":{"project_id":"PROJECT","layer_id":"SCENE","model":"Robot"}}
 {"name":"model_library_list","arguments":{}}
 {"name":"model_library_open","arguments":{"project_id":"PROJECT","model":"Robot"}}
+{"name":"story_asset_list","arguments":{"kind":"character"}}
+{"name":"story_asset_get","arguments":{"id":"character/lia"}}
+{"name":"story_asset_import","arguments":{"id":"character/lia","name":"Lia","asset_id":"MEDIA-ASSET-ID"}}
+{"name":"story_asset_save","arguments":{"id":"location/park","name":"Riverside Park","project_id":"PROJECT","layer_id":"SCENE"}}
+{"name":"story_asset_open","arguments":{"id":"character/lia","project_id":"PROJECT"}}
+{"name":"story_asset_restore_sources","arguments":{"id":"character/lia"}}
+{"name":"story_asset_thumbnail","arguments":{"id":"character/lia"}}
+{"name":"story_series_list","arguments":{}}
+{"name":"story_series_get","arguments":{"id":"lia-stories"}}
+{"name":"story_series_save","arguments":{"id":"lia-stories","title":"Lia Stories","part":1,"project_id":"PROJECT","summary":"Lia visits the park.","last_scene":"Lia reaches the bridge.","asset_ids":["character/lia","location/park"],"next_hook":"A new friend arrives."}}
 {"name":"model_preflight","arguments":{"upload_ids":["MODEL"],"background":true}}
 {"name":"model_import_status","arguments":{"job_id":"JOB"}}

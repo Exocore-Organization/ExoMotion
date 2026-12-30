@@ -6,7 +6,7 @@ Read this before creating or revising a composition. Use the running editor's MC
 
 ## Choose a guide
 
-Call `skill_read` with a topic from this table. Each guide is also available at `/mcp/skills/<topic>` and via MCP resources. Read only the guides that apply to the current edit.
+Call `skill_read` with a topic from this table. Each guide is also available at `/mcp/skills/<topic>` and via MCP resources. Read only the guides that apply to the current edit. For anime or reusable story artwork, read story_assets, list the private character/location library before uploading new artwork, and use stable IDs to reuse existing native assets; save only user-authorized new creations.
 
 | Task | Topics |
 | --- | --- |

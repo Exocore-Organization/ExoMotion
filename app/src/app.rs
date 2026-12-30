@@ -1,5 +1,7 @@
 mod composition;
 mod connect;
+#[cfg(not(target_os = "android"))]
+mod desktop_update;
 mod home;
 mod library;
 mod preferences;

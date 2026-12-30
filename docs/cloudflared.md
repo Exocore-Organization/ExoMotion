@@ -48,7 +48,7 @@ and notices. To inspect the generated artifacts, run
 
 ```sh
 unzip -Z1 target/dist/ExoMotion-64bit-release.apk | grep cloudflared
-dpkg-deb -c target/dist/exomotion_1.1.3-1_amd64.deb | grep cloudflared
+dpkg-deb -c target/dist/exomotion_1.1.4-1_amd64.deb | grep cloudflared
 ```
 
 ## Offline builds

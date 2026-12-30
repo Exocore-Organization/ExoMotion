@@ -214,6 +214,17 @@ for arch in amd64 i386; do
     mv -T "$tmp/$binary" "$binary"
     files+=("$binary")
 done
+if [[ "${EXOMOTION_INCLUDE_DESKTOP_DELTAS:-0}" == 1 ]]; then
+    desktop_assets=$(python3 "$root/scripts/desktop-deltas.py" verify --new "$tag" --directory .) || die "Desktop delta validation failed."
+    while IFS= read -r asset; do
+        [[ -n "$asset" ]] || continue
+        [[ "$asset" =~ ^[a-zA-Z0-9._-]+$ && -f "$asset" && ! -L "$asset" ]] || die "Unsafe desktop delta asset"
+        if [[ "$asset" == Desktop-windows-x64-* && -z "${EXOMOTION_WINDOWS_SHA256:-}" ]]; then
+            die "Desktop Windows delta requires the current verified Windows executable."
+        fi
+        files+=("$asset")
+    done <<<"$desktop_assets"
+fi
 sha256sum -- "${files[@]}" > "$tmp/SHA256SUMS"
 if [[ -e APK-SHA256SUMS ]]; then
     [[ -f APK-SHA256SUMS && ! -L APK-SHA256SUMS ]] || die "Invalid APK-SHA256SUMS."

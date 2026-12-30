@@ -215,6 +215,8 @@ pub(super) struct Panel {
     notes: [Option<Response<String>>; 2],
     pub(super) update_status: String,
     available: Option<Version>,
+    #[cfg(not(target_os = "android"))]
+    desktop_update: super::desktop_update::DesktopUpdate,
     update_progress: Option<Value>,
     #[cfg(target_os = "android")]
     update_poll_at: Option<Instant>,
@@ -767,6 +769,11 @@ impl Panel {
     fn update_modal(&mut self, ctx: &egui::Context, version: Version, width: f32) {
         let p = theme::palette();
         let android = self.android_update_ui();
+        #[cfg(not(target_os = "android"))]
+        if !android {
+            if self.desktop_update.show(ctx,&version,width) {self.available=None;self.update_progress=None;}
+            return;
+        }
         let progress = self.update_progress.clone().unwrap_or(Value::Null);
         let phase = progress["state"].as_str().unwrap_or("available");
         let showing_progress = !matches!(phase, "available" | "error" | "cancelled" | "complete");

@@ -1,3 +1,5 @@
+#[cfg(not(target_os = "android"))]
+pub mod desktop_delta;
 #[cfg(target_os = "android")]
 mod android;
 mod animation;

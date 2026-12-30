@@ -414,6 +414,7 @@ Read the scene3d skill first. Use media_upload with the original filenames. Subs
 {"name":"model_preflight","arguments":{"upload_ids":["MODEL","BIN"]}}
 {"name":"model_import","arguments":{"project_id":"PROJECT","upload_ids":["MODEL","BIN"]}}
 {"name":"scene3d_create","arguments":{"project_id":"PROJECT","seed":"character","name":"Actor"}}
+{"name":"scene3d_build","arguments":{"project_id":"PROJECT","preset":"courtyard","name":"Neighborhood","asset_name":"Daylight courtyard","palette":{"primary":[236,218,190],"accent":[174,79,53]},"start_frame":0}}
 {"name":"scene3d_list","arguments":{"project_id":"PROJECT"}}
 {"name":"scene3d_get","arguments":{"project_id":"PROJECT","layer_id":"SCENE","part":0,"frame":0}}
 {"name":"scene3d_edit","arguments":{"project_id":"PROJECT","layer_id":"SCENE","revision":"REV","actions":[{"op":"transform","part":0,"rotation":[0,30,0],"frame":12},{"op":"camera","rotation":[0,15,0],"frame":12}]}}

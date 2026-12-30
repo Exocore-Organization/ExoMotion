@@ -10,6 +10,19 @@ Use this guide to create editable meshes and animate individual parts and the ca
 4. Use `scene3d_get` with project and layer IDs. Each row has a zero-based `part`, a group owner, a transform parent, a local pose and a world pivot. Include `part` for its keys and source bounds. Include `frame` to sample the animation without seeking the UI. Re-read indices after every group, split, append or delete.
 5. Submit one ordered `scene3d_edit` with up to 128 actions and 128 KiB of action JSON. Use `validate_only:true` for a disposable trial. To commit, send the same actions without that flag and with the same revision. A failed action discards the whole batch. Success includes `committed:true`. Do not retry a timed-out write blindly. Inspect the revision and scene first.
 
+## Build native worlds, houses, characters and props
+
+Use `scene3d_build` for real low-poly, individually editable starter geometry. Presets: `house` (pitched roof, separate windows/trim and hinged door), `person` (rounded limbs, face and rigid parent-joints), `courtyard` (house, garden, walkway, road and props), `park` (two trees, fountain, bench and lamp), `tree`, `bench`, `lamp` and `crate`. Set a distinctive asset_name and palette, then append or create another scene. Each asset has a group with named child mesh parts and a root transform. The optional palette keys primary, secondary, accent and skin accept RGB byte triples; individual objects can be recolored later. Position XYZ is -1..1 and uniform scale is 0.05..2. Build geometry is normalized to native project archive bounds. Use `layer_id` to append an asset to the existing scene, or omit it to create a native 3D layer. For new layers, set timing explicitly. Do **not** start a new project when continuing an existing one.
+
+```json
+  {"name":"scene3d_build","arguments":{"project_id":"$PROJECT","revision":"$REV","preset":"courtyard","name":"Residential street","asset_name":"Warm neighborhood","palette":{"primary":[217,201,170],"accent":[143,83,61]},"start_frame":0,"end_frame":48}}
+  {"name":"scene3d_build","arguments":{"project_id":"$PROJECT","layer_id":"$SCENE","revision":"$REV","preset":"person","asset_name":"New traveler","palette":{"secondary":[39,105,120],"skin":[194,143,107]},"position":[0.11,0.20,0.24],"scale":0.36,"validate_only":true}}
+```
+
+For a trial, use validate_only:true, inspect the result and then send the same request with the latest revision and validate_only:false to commit. Use scene3d_get, choose the returned group and part names, and key actual rigid joints or camera (do not guess indices). Use an original story and vary locations, architecture, objects, body colors and camera angles. These are starter meshes with RGB surfaces, not photorealistic PBR, weighted bones, physics or an infinite open world.
+
+For arbitrary geometry, make your own indexed triangle mesh or extruded outline using the existing mesh/extrude actions; split different materials into distinct named parts, keep vertices in ±0.45 for archive compatibility, and arrange parts using transform/parent/group. Import custom models when appropriate. Preview a real frame and orbit the native camera for a second angle; do not substitute a rendered flat image. Save a reusable group using model_library_save and inspect its independent copy after opening it in another project.
+
 ## Import a GLB or a multi-file model
 
 Call `import_capabilities_get` for current limits. Use `media_upload` for each original file. Name the file with its real extension and preserve the exact case. Send the decoded file size and first block at offset 0. Encode each block separately in base64. Continue with just upload_id, next_offset as offset, and data_base64. Blocks are at most 393216 decoded bytes.
@@ -51,7 +64,7 @@ Use `frame` to insert or update a key. Without a frame, transform or camera chan
 | text | text of 1–32 characters and depth 0.01–0.5. Optional font Inter, Mono or Lora, or one font_upload_id from a TTF/OTF upload per batch. Include part to update existing text. |
 | split_letters | part of editable 3D text. Alternatively set split true on text creation. Animate each resulting mesh separately. Keep a copy if the wording may change. |
 | extrude | name, depth 0.01–0.5 and points, a closed outline of 3–128 XY pairs in −1 to 1. |
-| mesh | name, vertices as XYZ points in −1 to 1, triangles as zero-based index triples, and rgb. Include part to replace a mesh while preserving its track. |
+| mesh | name, vertices as XYZ points in −0.45 to 0.45 for saved-project compatibility, triangles as zero-based index triples, and rgb. Include part to replace a mesh while preserving its track. |
 | media_start | part and frame to set the start of a scene image, GIF or silent video. |
 
 For a rigid character, inspect parent links and rotate the relevant limb parts about their pivots. Save a pose as the returned local position, rotation and scale arrays. Reapply them together at a new frame using transform actions. This workflow uses rigid joints. Weighted bones and IK are unavailable.

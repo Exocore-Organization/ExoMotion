@@ -1,6 +1,8 @@
 //! Headless access to the native Studio draft. No independent camera or animation format.
 use super::*;
+mod builder;
 use crate::animation::Curve;
+pub(crate) use builder::{build, PRESETS};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 

@@ -15,6 +15,15 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     let frame = json!({"type":"integer","minimum":0,"maximum":u32::MAX});
     let ids = json!({"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":text});
     let mut create = json!({"project_id":text,"revision":text,"name":text,"start_frame":frame,"end_frame":frame});
+    let mut build = create.clone();
+    build["preset"] = json!({"type":"string","enum":bridge::PRESETS});
+    build["asset_name"] = text.clone();
+    build["layer_id"] = text.clone();
+    build["position"] = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-1,"maximum":1}});
+    build["scale"] = json!({"type":"number","minimum":0.05,"maximum":2});
+    let rgb = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0,"maximum":255}});
+    build["palette"] = json!({"type":"object","additionalProperties":false,"properties":{"primary":rgb,"secondary":rgb,"accent":rgb,"skin":rgb}});
+    build["validate_only"] = json!({"type":"boolean"});
     let mut import = create.clone();
     let mut library = create.clone();
     library["model"] = text.clone();
@@ -23,7 +32,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     import["background"] = json!({"type":"boolean"});
     import["layer_id"] = text.clone();
     create["seed"] = json!({"type":"string","enum":["cube","character","actions"]});
-    for params in [&mut create, &mut import] {
+    for params in [&mut create, &mut import, &mut build] {
         params["actions"] = actions();
     }
     let part = json!({"type":"integer","minimum":0,"maximum":255});
@@ -39,6 +48,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool("model_import_status","Poll a background import or preflight. Request cancellation before commit using cancel=true. Only the finished result confirms insertion.",&["job_id"],json!({"job_id":text,"cancel":{"type":"boolean"}})),
         tool("model_preflight","Decode selected media_upload IDs with the native model loader, including BIN/MTL companions. Returns geometry and compatibility notes. Does not edit.",&["upload_ids"],json!({"upload_ids":ids,"background":{"type":"boolean"}})),
         tool("model_import","Insert model uploads as a new native 3D layer, or append objects to layer_id. Optional actions run in the same commit. First read skill_read scene3d.",&["project_id","upload_ids"],import),
+        tool("scene3d_build","Build native editable procedural mesh groups: a house with hinged door, rigid person with independent joints, courtyard, park, tree, bench, lamp or crate. Customize RGB palette, transform and name. Omit layer_id for a new 3D layer, or append to an existing scene in the same project. Optional actions use native Studio operations. validate_only checks without saving. This is stylized RGB geometry, not photorealistic/PBR/weighted skinning. For any other shape use scene3d_create/scene3d_edit mesh or extrusion actions.",&["project_id","preset"],build),
         tool("scene3d_create","Create a native Studio layer with a cube (default), character, or seed=actions to start directly with text, extrusion or mesh. Optionally apply actions. end_frame is exclusive.",&["project_id"],create),
         tool("scene3d_list","List nested 3D layers and geometry counts, plus revision for conditional writes.",&["project_id"],query),
         tool("scene3d_get","Read evaluated transforms and camera at an absolute project frame. Include part index to get its keys and source bounds. Refresh indices after structural edits.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"frame":frame,"part":{"type":"integer","minimum":0,"maximum":255}})),
@@ -327,7 +337,7 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
                 json!({"formats":["glb","gltf","obj","fbx","blend","rbxl","rbxlx","rbxm","rbxmx","rblx","zip (Roblox)","exomodel"],
             "supported_material_extensions":["KHR_materials_pbrSpecularGlossiness"],"accepted_visual_extensions":["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_unlit","KHR_materials_transmission","KHR_materials_ior","KHR_texture_basisu","EXT_texture_webp","MSFT_texture_dds"],"supported_geometry_extensions":["KHR_mesh_quantization"],"gltf_primitives":["triangles","triangle_strip","triangle_fan"],"gltf_sparse_accessors":true,"materials":"Base RGB or diffuse factor only. Known appearance-only extensions are accepted with explicit import notes; no PBR, textures or rig import.",
             "upload":"media_upload","process_rss_bytes":memory.resident,"process_peak_bytes":memory.peak,"chunk_bytes":transfer::CHUNK,"stage_bytes":spatial::import::MODEL_BYTES,"source_bytes":spatial::import::STANDARD_BYTES,
-            "triangles_per_standard_model":spatial::import::STANDARD_TRIANGLES,"roblox_companion_bytes":spatial::import::MAX_BYTES,"roblox_companion_triangles":spatial::MAX_TRIANGLES,"gltf_source_bytes":spatial::import::GLTF_BYTES,"gltf_triangles_scene_capacity":spatial::import::GLTF_TRIANGLES,"gltf_memory_budget":"Adaptive available-RAM guard; native scene and transfer bounds still apply.","scene_tracks":256,"files":16,"available_disk_bytes":exports::available(),"available_memory_bytes":memory.available,"actions":actions()["items"]["properties"]["op"]["enum"],"platform":std::env::consts::OS}),
+            "triangles_per_standard_model":spatial::import::STANDARD_TRIANGLES,"roblox_companion_bytes":spatial::import::MAX_BYTES,"roblox_companion_triangles":spatial::MAX_TRIANGLES,"gltf_source_bytes":spatial::import::GLTF_BYTES,"gltf_triangles_scene_capacity":spatial::import::GLTF_TRIANGLES,"gltf_memory_budget":"Adaptive available-RAM guard; native scene and transfer bounds still apply.","scene_tracks":256,"files":16,"available_disk_bytes":exports::available(),"available_memory_bytes":memory.available,"actions":actions()["items"]["properties"]["op"]["enum"],"procedural_presets":bridge::PRESETS,"platform":std::env::consts::OS}),
             );
         }
         "model_upload_status" => {
@@ -432,6 +442,26 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
             "3D Scene",
             bridge::seed(a["seed"].as_str().unwrap_or("cube"))?,
         )?,
+        "scene3d_build" => {
+            let model = bridge::build(a)?;
+            report = bridge::stats(&model);
+            if layer.is_some() {
+                if ["name", "start_frame", "end_frame"]
+                    .iter()
+                    .any(|k| a.get(*k).is_some())
+                {
+                    return Err("Layer timing and name only apply to a new scene".into());
+                }
+                appended = Some(model);
+            } else {
+                insert(
+                    &mut s,
+                    a,
+                    a["preset"].as_str().unwrap_or("Procedural scene"),
+                    model,
+                )?;
+            }
+        }
         "model_import" | "model_library_open" => {
             let (label, m) = if name == "model_library_open" {
                 spatial::import::load_with(&[library_path(a)?], true)?
@@ -489,7 +519,11 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
     result["revision"] = json!(revision);
     result["committed"] = json!(false);
     if !report.is_null() {
-        result["import"] = report;
+        result[if name == "scene3d_build" {
+            "build"
+        } else {
+            "import"
+        }] = report;
     }
     if let Some(undo) = undo {
         let _guard = session_lock()?;
@@ -521,4 +555,97 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
     }
     result["elapsed_ms"] = json!(start.elapsed().as_millis());
     Ok(result)
+}
+
+#[cfg(test)]
+mod procedural_tests {
+    use super::*;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    #[test]
+    fn procedural_build_real_native_scene_trial_reopen_and_preview() {
+        crate::server::with_temporary_library(|| {
+            let call = |name, a| {
+                let mut response = crate::server::test_mcp(name, a);
+                assert_eq!(response["isError"], false, "{name}: {response}");
+                response["structuredContent"].take()
+            };
+            let project = call(
+                "project_create",
+                json!({"title":"Native courtyard trial","width":320,"height":240,"fps":24}),
+            )["id"]
+                .clone();
+            let empty = call("scene3d_list", json!({"project_id":project}));
+            let q = json!({"project_id":project,"revision":empty["revision"],"preset":"courtyard","start_frame":0,"end_frame":48,"name":"Neighborhood","validate_only":true});
+            let trial = call("scene3d_build", q.clone());
+            assert_eq!(trial["committed"], false);
+            assert!(trial["stats"]["triangles"].as_u64().unwrap() > 300);
+            assert!(
+                call("scene3d_list", json!({"project_id":project}))["scenes"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty()
+            );
+            let mut commit = q;
+            commit["validate_only"] = json!(false);
+            let built = call("scene3d_build", commit);
+            assert_eq!(built["committed"], true);
+            let layer = built["layer_id"].clone();
+            let before = built["stats"]["triangles"].as_u64().unwrap();
+            let actor = call(
+                "scene3d_build",
+                json!({"project_id":project,"revision":built["revision"],"layer_id":layer,"preset":"person","asset_name":"Traveler","position":[0.0,0.14,0.23],"scale":0.4,"palette":{"skin":[200,145,110],"secondary":[35,113,123]}}),
+            );
+            assert!(actor["stats"]["triangles"].as_u64().unwrap() > before);
+            let parts = actor["parts"].as_array().unwrap();
+            let arm = parts.iter().find(|p| p["name"] == "Upper arm L").unwrap()["part"].clone();
+            let traveler = parts.iter().find(|p| p["name"] == "Traveler").unwrap()["part"].clone();
+            let edited = call(
+                "scene3d_edit",
+                json!({"project_id":project,"layer_id":layer,"revision":actor["revision"],"actions":[{"op":"camera","frame":0,"rotation":[-18,25,0],"lens":8},{"op":"camera","frame":24,"rotation":[-16,-23,0],"lens":8},{"op":"transform","part":arm,"frame":0,"rotation":[0,0,0]},{"op":"transform","part":arm,"frame":24,"rotation":[15,0,-15]},{"op":"transform","part":traveler,"frame":0,"position":[-0.04,0.14,0.23]},{"op":"transform","part":traveler,"frame":24,"position":[0.16,0.14,0.23]}]}),
+            );
+            assert_eq!(edited["committed"], true);
+            let capture = |frame| {
+                let response = crate::server::test_mcp(
+                    "project_preview",
+                    json!({"project_id":project,"frame":frame,"max_size":320}),
+                );
+                assert_eq!(response["isError"], false, "{response}");
+                STANDARD
+                    .decode(response["content"][1]["data"].as_str().unwrap())
+                    .unwrap()
+            };
+            let front = capture(0);
+            let alternate = capture(24);
+            let decoded = image::load_from_memory(&front).unwrap().to_rgb8();
+            let colors: std::collections::BTreeSet<_> = decoded.pixels().map(|p| p.0).collect();
+            assert!(colors.len() > 10, "preview has no rendered geometry");
+            assert_ne!(
+                front, alternate,
+                "native camera/joints did not change the image"
+            );
+            call(
+                "project_create",
+                json!({"title":"Other project","width":320,"height":240,"fps":24}),
+            );
+            call("project_open", json!({"id":project}));
+            let saved = call(
+                "scene3d_get",
+                json!({"project_id":project,"layer_id":layer,"part":arm,"frame":24}),
+            );
+            assert_eq!(saved["parts"][0]["keys"].as_array().unwrap().len(), 2);
+            assert_eq!(saved["stats"], edited["stats"]);
+            assert_eq!(
+                capture(24),
+                alternate,
+                "native asset did not survive opening saved project"
+            );
+            if let Some(dir) = std::env::var_os("EXO_PROCEDURAL_PROOF_DIR") {
+                let dir = PathBuf::from(dir);
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(dir.join("courtyard-front.png"), front).unwrap();
+                fs::write(dir.join("courtyard-alternate.png"), alternate).unwrap();
+            }
+        });
+    }
 }

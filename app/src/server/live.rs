@@ -143,8 +143,8 @@ thread_local! {
 pub(super) fn run(name: &str, args: &Value) -> Result<Value, String> {
     let label = match name {
         "home_navigate" | "editor_view" => return call_tool(name, args),
-        "scene3d_edit" | "scene3d_create" | "scene3d_history" | "model_library_open"
-        | "model_import" | "media3d_import" => "3D scene updated",
+        "scene3d_edit" | "scene3d_create" | "scene3d_build" | "scene3d_history"
+        | "model_library_open" | "model_import" | "media3d_import" => "3D scene updated",
         "layer_add" => "Layer added",
         "layer_delete" => "Layer removed",
         "layer_move" => "Layers reordered",

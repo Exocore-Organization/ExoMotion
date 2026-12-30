@@ -511,6 +511,12 @@ fn mcp_all_tools_over_http() {
     assert_eq!(after["fonts"], json!(["Sample"]));
     assert_eq!(after["audio_tracks"].as_array().unwrap().len(), 4);
     assert!(tool("template_list", json!({}))["templates"].is_array());
+    let starter = tool(
+        "scene3d_build",
+        json!({"project_id":restored["id"],"preset":"house","name":"Native house test","start_frame":0,"end_frame":12,"validate_only":true}),
+    );
+    assert_eq!(starter["committed"], false);
+    assert!(starter["stats"]["triangles"].as_u64().unwrap() > 40);
     studio_workflow(&mut tool);
     let expected: BTreeSet<_> = catalog
         .as_array()

@@ -1812,6 +1812,35 @@ fn task_skills_execute_against_isolated_mcp_projects() {
                 );
                 reply["result"]["structuredContent"].clone()
             };
+            // Catalog/continuity guides are user-selection workflows, not one
+            // sequential tutorial. Their examples name external repository
+            // entries or existing private assets and must never fetch network
+            // packages during offline regression tests. Validate every exact
+            // documented tool schema; exercise safe discovery here. Dedicated
+            // template and story tests cover the actual install/open/restore
+            // and immutable series workflows with isolated real fixtures.
+            if matches!(skill.topic, "templates" | "story_assets") {
+                let catalog = tool_catalog();
+                for line in skill.body.lines().filter(|line| line.starts_with('{')) {
+                    let example: Value = serde_json::from_str(line).unwrap();
+                    let name = example["name"].as_str().unwrap();
+                    let schema = &catalog
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|t| t["name"] == name)
+                        .unwrap_or_else(|| panic!("{} documents unknown tool {name}", skill.topic))
+                        ["inputSchema"];
+                    catalog::validate(schema, &example["arguments"], name).unwrap();
+                }
+                if skill.topic == "templates" {
+                    assert_eq!(call("template_list", json!({}))["templates"], json!([]));
+                } else {
+                    assert_eq!(call("story_asset_list", json!({}))["assets"], json!([]));
+                    assert_eq!(call("story_series_list", json!({}))["series"], json!([]));
+                }
+                continue;
+            }
             let mut ids = BTreeMap::new();
             let project = call(
                 "project_create",

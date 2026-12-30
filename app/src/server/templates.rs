@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::{Cursor, Read, Write},
+    io::{Cursor, Read},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -923,6 +923,7 @@ mod tests {
     use super::*;
     use crate::state::{Layer, LayerKind};
     use eframe::egui::Color32;
+    use std::io::Write;
 
     fn fixture(project: &[u8], guide: &[u8], version: &str) -> (Record, Vec<u8>) {
         let mut thumbnail = Cursor::new(Vec::new());

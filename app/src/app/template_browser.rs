@@ -339,8 +339,8 @@ impl Browser {
                     let (rect, _) = ui.allocate_exact_size(vec2(thumb_w, thumb_w * 0.66), Sense::hover());
                     ui.painter().rect_filled(rect, 8, p.surface);
                     if let Some((_, tex)) = self.thumbnails.get(id) {
-                        let scale = (rect.width()/tex.size_vec2().x).min(rect.height()/tex.size_vec2().y);
-                        let image_rect = Rect::from_center_size(rect.center(), tex.size_vec2() * scale);
+                        let scale = (rect.width()/tex.resolution_vec2().x).min(rect.height()/tex.resolution_vec2().y);
+                        let image_rect = Rect::from_center_size(rect.center(), tex.resolution_vec2() * scale);
                         ui.painter().image(tex.id(), image_rect, Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)), Color32::WHITE);
                     } else {
                         widgets::paint_icon(ui.painter(), widgets::Icon::Media, Rect::from_center_size(rect.center(), Vec2::splat(24.)), p.text_muted);
@@ -403,10 +403,10 @@ impl Browser {
         }
         if let Some((id, name)) = self.confirm_delete.take() {
             let mut keep = true;
-            let result = egui::Modal::new(egui::Id::new("delete-community-template")).show(&ctx,|ui| {
+            let result = egui::Modal::new(egui::Id::unique("delete-community-template")).show(&ctx,|ui| {
                 ui.set_width((ctx.content_rect().width()-60.).clamp(180.,360.));
                 ui.heading("Remove downloaded template?");
-                ui.label(name);
+                ui.label(&name);
                 ui.label("This removes the downloaded copy only. Existing editable projects will not be deleted.");
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {keep=false;}

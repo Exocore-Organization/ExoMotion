@@ -327,7 +327,6 @@ pub(crate) fn ping(url: &str) -> Result<String, String> {
         .map_err(|_| "Cannot set WebSocket timeout")?;
     // The application uses no other TLS provider. Trust only the bundled
     // WebPKI roots and validate the actual WSS host, without insecure flags.
-    let _ = rustls::crypto::ring::default_provider().install_default();
     let (mut socket, _) =
         tungstenite::client_tls_with_config(request, stream, Some(config()), None).map_err(
             |_| "WebSocket handshake failed. Check your tunnel and client compatibility.",

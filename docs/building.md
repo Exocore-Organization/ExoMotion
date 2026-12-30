@@ -362,7 +362,10 @@ native APK library before staging in Android PackageInstaller.
 
 If no compatible delta is published, the installed version/hash or ABI/variant
 differs, the installed app uses split APKs, or the delta fails verification, the
-updater downloads the verified full matching APK. The updater must itself
+updater offers the verified full matching APK with its transfer size and waits
+for explicit approval before downloading it. A failed delta also shows bytes
+already spent, allowing the user to wait for Wi-Fi or cancel. The updater must
+itself
 already support EXODLT01; upgrading older builds to the first delta-aware build
 requires a full APK. New users always install a full APK.
 

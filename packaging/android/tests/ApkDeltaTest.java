@@ -28,6 +28,26 @@ public final class ApkDeltaTest {
             } finally { out.delete(); root.delete(); }
             return;
         }
+        // Simulate both automatic paths. An absent exact patch or a failed
+        // delta can only offer a full APK; no downloader receives it until
+        // an explicit confirmation, and repeated confirmation is a no-op.
+        ApkDelta.FullDownloadGate<String> gate = new ApkDelta.FullDownloadGate<>();
+        require(gate.confirm() == null);
+        ApkDelta.FullDownloadGate.Offer<String> noPatch = gate.offer("official.apk", 46843817L, 0L, false);
+        require(noPatch.fullSize == 46843817L && noPatch.deltaBytes == 0L && !noPatch.failed);
+        gate.cancel();
+        require(gate.confirm() == null);
+        ApkDelta.FullDownloadGate.Offer<String> failedPatch = gate.offer("official.apk", 46843817L, 11546673L, true);
+        require(failedPatch.failed && failedPatch.deltaBytes == 11546673L);
+        // Cancellation after a failed patch also leaves no authorized full download.
+        gate.cancel();
+        require(gate.confirm() == null);
+        gate.offer("verified-target.apk", 46843817L, 4000000L, true);
+        require(gate.confirm().asset.equals("verified-target.apk"));
+        require(gate.confirm() == null);
+        gate.offer("verified-target.apk", 46843817L, 0L, false);
+        require(gate.confirm().fullSize == 46843817L);
+        require(gate.confirm() == null);
         Path root = Files.createTempDirectory("exodelta-test-");
         File base = root.resolve("old.apk").toFile(), patch = root.resolve("test.exodelta").toFile(),
                 out = root.resolve("new.apk").toFile();
@@ -74,7 +94,7 @@ public final class ApkDeltaTest {
             require(Files.readAllBytes(out.toPath())[0] == 42);
             try { ApkDelta.name("ExoMotion-64bit-release.apk", "../v1.1.2","v1.1.3",baseHash); throw new AssertionError(); }
             catch (IOException expected) {}
-            System.out.println("APK delta bounds, cancellation, identity, corruption and naming checks passed");
+            System.out.println("APK delta bounds, cancellation, identity, corruption, naming and consent-only full fallback checks passed");
         } finally { out.delete(); patch.delete(); base.delete(); root.toFile().delete(); }
     }
 }

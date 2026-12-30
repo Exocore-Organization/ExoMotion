@@ -35,7 +35,8 @@ final class ApkUpdater {
     private static volatile ApkUpdater active;
     private final EditorActivity activity;
     private volatile String state = "idle", message = "";
-    private volatile long downloaded, total, fullSize;
+    private volatile long downloaded, total, fullSize, discardedDeltaBytes;
+    private final ApkDelta.FullDownloadGate<Asset> fullGate = new ApkDelta.FullDownloadGate<>();
     private volatile String transfer = "full";
     private volatile boolean cancelled;
     private volatile File candidate;
@@ -58,12 +59,14 @@ final class ApkUpdater {
         try {
             return new JSONObject().put("state", state).put("message", message)
                     .put("downloaded", downloaded).put("total", total)
-                    .put("transfer", transfer).put("fullSize", fullSize).toString();
+                    .put("transfer", transfer).put("fullSize", fullSize)
+                    .put("discardedDeltaBytes", discardedDeltaBytes).toString();
         } catch (Exception e) { return "{\"state\":\"error\",\"message\":\"Update status unavailable\"}"; }
     }
     synchronized void start(String tag, String abi) {
         if ("downloading".equals(state) || "verifying".equals(state) ||
-                "installing".equals(state) || "confirmation".equals(state) || "permission".equals(state) || "ready".equals(state)) return;
+                "installing".equals(state) || "confirmation".equals(state) || "permission".equals(state)
+                || "ready".equals(state) || "full_confirmation".equals(state)) return;
         int previous = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("session", -1);
         if (previous >= 0 && activity.getPackageManager().getPackageInstaller().getSessionInfo(previous) != null) {
             set("error", "An Android installation is already pending. Complete or cancel it first."); return;
@@ -73,25 +76,29 @@ final class ApkUpdater {
             set("error", "Unsupported update version or architecture."); return;
         }
         active = this;
-        cancelled = false; downloaded = total = fullSize = 0; transfer = "full"; candidate = null;
+        cancelled = false; downloaded = total = fullSize = discardedDeltaBytes = 0;
+        transfer = "full"; candidate = null; fullGate.cancel();
         expectedTag = tag; expectedAbi = abi;
         set("downloading", "Finding your official APK…");
         new Thread(() -> {
             try {
-                download(tag, abi);
-                if (cancelled) throw new InterruptedIOException("Cancelled");
-                set("ready", "Verified. Ready for Android installation.");
-                activity.runOnUiThread(() -> { if (activity.updateUiResumed()) requestInstall(); });
-            } catch (Exception e) {
-                cache(activity).delete(); deltaCache(activity).delete(); candidate = null;
-                set(cancelled ? "cancelled" : "error", cancelled ? "Update cancelled." :
-                        (e instanceof IOException ? e.getMessage() : "APK could not be verified or downloaded."));
-            }
+                if (download(tag, abi)) ready();
+            } catch (Exception e) { downloadFailed(e); }
         }, "ExoMotion update download").start();
+    }
+    private synchronized void ready() throws InterruptedIOException {
+        if (cancelled) throw new InterruptedIOException("Cancelled");
+        set("ready", "Verified. Ready for Android installation.");
+        activity.runOnUiThread(() -> { if (activity.updateUiResumed()) requestInstall(); });
+    }
+    private synchronized void downloadFailed(Exception e) {
+        cache(activity).delete(); deltaCache(activity).delete(); candidate = null; fullGate.cancel();
+        set(cancelled ? "cancelled" : "error", cancelled ? "Update cancelled." :
+                (e instanceof IOException ? e.getMessage() : "APK could not be verified or downloaded."));
     }
     synchronized void cancel() {
         if ("installing".equals(state) || "confirmation".equals(state)) return;
-        cancelled = true;
+        cancelled = true; fullGate.cancel();
         // The download thread owns its file until it stops.
         if (!"downloading".equals(state) && !"verifying".equals(state)) {
             cache(activity).delete(); deltaCache(activity).delete(); candidate = null; set("cancelled", "Update cancelled.");
@@ -195,8 +202,10 @@ final class ApkUpdater {
             for (int n; (n = in.read(buf)) != -1;) {
                 if (cancelled) throw new InterruptedIOException("Cancelled");
                 count += n;
+                // Count received bytes even if writing or validation then fails.
+                downloaded = count;
                 if (count > a.size) throw new IOException("Update exceeded the published size.");
-                hash.update(buf, 0, n); out.write(buf, 0, n); downloaded = count;
+                hash.update(buf, 0, n); out.write(buf, 0, n);
             }
             out.getFD().sync();
         } finally { c.disconnect(); }
@@ -244,7 +253,7 @@ final class ApkUpdater {
             clearFile(patch);
         }
     }
-    private void download(String tag, String abi) throws Exception {
+    private boolean download(String tag, String abi) throws Exception {
         String pkg = activity.getPackageName(), name = assetName(abi, pkg);
         JSONObject release = metadata(tag);
         if (release.optBoolean("draft") || release.optBoolean("prerelease") || !tag.equals(release.optString("tag_name")))
@@ -255,25 +264,61 @@ final class ApkUpdater {
         fullSize = full.size;
         File file = cache(activity);
         clearFile(file); clearFile(deltaCache(activity));
-        // The old APK stays installed. At most a candidate full APK plus a
-        // smaller delta OR a full PackageInstaller staging copy is present.
+        checkDiskSpace(full);
+        boolean failed = false;
+        long spent = 0;
+        try {
+            if (tryDelta(assets, tag, full, file, abi)) { candidate = file; return true; }
+        } catch (Exception failure) {
+            // A bad, unavailable or mismatched delta never reaches the installer.
+            spent = "delta".equals(transfer) ? downloaded : 0;
+            failed = true;
+            clearFile(file); clearFile(deltaCache(activity));
+        }
+        // Full downloads require fresh consent on every network, even when
+        // the user previously authorized a much smaller delta.
+        offerFull(full, spent, failed);
+        return false;
+    }
+    private void checkDiskSpace(Asset full) throws IOException {
+        // At most a full candidate plus a smaller delta OR a full installer
+        // staging copy is present. The old APK stays installed.
         if (activity.getCacheDir().getUsableSpace() < 2 * full.size + 32L * 1024 * 1024)
             throw new IOException("Not enough space to reconstruct and stage the update.");
-        try {
-            if (tryDelta(assets, tag, full, file, abi)) { candidate = file; return; }
-        } catch (Exception failure) {
-            clearFile(file); clearFile(deltaCache(activity));
-            if (cancelled) throw new InterruptedIOException("Cancelled");
-            // A bad, unavailable or mismatched delta never reaches the installer.
-            transfer = "fallback";
-        }
+    }
+    private synchronized void offerFull(Asset full, long spent, boolean failed) throws InterruptedIOException {
         if (cancelled) throw new InterruptedIOException("Cancelled");
-        downloadAsset(full, file, "fallback".equals(transfer)
-                ? "Smaller update unavailable. Downloading the full APK…"
-                : "Downloading the full APK…");
-        set("verifying", "Checking APK integrity and signing identity…");
-        verify(file, tag, abi);
-        candidate = file;
+        ApkDelta.FullDownloadGate.Offer<Asset> offer = fullGate.offer(full, full.size, spent, failed);
+        discardedDeltaBytes = offer.deltaBytes;
+        transfer = failed ? "fallback" : "full";
+        downloaded = 0; total = offer.fullSize;
+        set("full_confirmation", offer.failed
+                ? "The smaller update could not be verified or downloaded. No full APK has been downloaded."
+                : "No exact smaller update is available for this installation. A full APK is needed.");
+    }
+    /** Called only by the explicit Full APK button, never by requestInstall().
+     * This separate path prevents queued installer callbacks from authorizing
+     * a larger transfer without a new user decision. */
+    synchronized void confirmFullDownload() {
+        if (!"full_confirmation".equals(state) || cancelled || !activity.updateUiResumed()) return;
+        ApkDelta.FullDownloadGate.Offer<Asset> offer = fullGate.confirm();
+        if (offer == null) return;
+        final Asset full = offer.asset;
+        final String tag = expectedTag, abi = expectedAbi;
+        final File file = cache(activity);
+        // Claim the single-use confirmation before starting the worker;
+        // repeated button clicks cannot start another download.
+        set("downloading", "Starting the approved full APK download…");
+        new Thread(() -> {
+            try {
+                checkDiskSpace(full);
+                downloadAsset(full, file, "Downloading the approved full APK…");
+                set("verifying", "Checking APK integrity and signing identity…");
+                verify(file, tag, abi);
+                candidate = file;
+                ready();
+            } catch (Exception e) { downloadFailed(e); }
+        }, "ExoMotion confirmed full APK download").start();
     }
     private static Set<String> signerHashes(PackageInfo info) throws Exception {
         if (info == null || info.signingInfo == null) throw new IOException("Missing APK signing information.");

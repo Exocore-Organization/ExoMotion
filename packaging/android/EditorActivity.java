@@ -45,6 +45,7 @@ public final class EditorActivity extends NativeActivity {
     public String appUpdateStatus() { return updater.status(); }
     public void cancelAppUpdate() { updater.cancel(); }
     public void installAppUpdate() { updater.requestInstall(); }
+    public void confirmFullAppUpdate() { updater.confirmFullDownload(); }
     private final ExportFiles exports = new ExportFiles(this);
     private final EffectFiles effectFiles = new EffectFiles(this);
     public String effectsScan() { return effectFiles.scan(); }

@@ -217,6 +217,16 @@ pub(crate) fn app_update_action(install: bool) -> Result<(), String> {
     })
 }
 
+pub(crate) fn confirm_full_app_update() -> Result<(), String> {
+    with_activity(
+        "Could not confirm the full APK download",
+        |env, activity| {
+            env.call_method(activity, "confirmFullAppUpdate", "()V", &[])?;
+            Ok(())
+        },
+    )
+}
+
 pub(crate) fn latest_release() -> Result<String, String> {
     with_activity("Could not check for updates", |env, activity| {
         let body = env

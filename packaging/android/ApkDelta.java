@@ -14,6 +14,33 @@ final class ApkDelta {
     interface Cancellation { boolean cancelled(); }
 
     private ApkDelta() {}
+
+    /** A full APK may be offered but cannot start until an explicit, one-shot
+     * user confirmation. Neither an unavailable delta nor a failed delta
+     * returns a full download directly to the automatic updater. */
+    static final class FullDownloadGate<T> {
+        static final class Offer<T> {
+            final T asset;
+            final long fullSize, deltaBytes;
+            final boolean failed;
+            Offer(T asset, long fullSize, long deltaBytes, boolean failed) {
+                this.asset = asset; this.fullSize = fullSize;
+                this.deltaBytes = deltaBytes; this.failed = failed;
+            }
+        }
+        private Offer<T> pending;
+        synchronized Offer<T> offer(T asset, long fullSize, long deltaBytes, boolean failed) {
+            if (asset == null || fullSize <= 0 || fullSize > MAX_APK
+                    || deltaBytes < 0 || deltaBytes > MAX_APK)
+                throw new IllegalArgumentException("Invalid full update offer.");
+            pending = new Offer<>(asset, fullSize, deltaBytes, failed);
+            return pending;
+        }
+        synchronized Offer<T> confirm() {
+            Offer<T> value = pending; pending = null; return value;
+        }
+        synchronized void cancel() { pending = null; }
+    }
     private static MessageDigest hash() {
         try { return MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException e) { throw new AssertionError(e); }

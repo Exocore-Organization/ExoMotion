@@ -12,8 +12,12 @@ because the older installed app does not know this protocol.
 
 All four installed ABIs (ARMv7, ARM64, x86, x86_64) and the separate release/debug
 package identities are distinguished. Split installations, missing/insufficient
-deltas, unknown installed hashes, verification failure and network errors fall
-back to the regular full APK. The progress bar reflects actual downloaded
+deltas, unknown installed hashes, verification failure and network errors
+offer the regular full APK as an alternative. The updater always pauses and
+shows the exact full download size, plus any bytes already spent on a failed
+delta. The user must explicitly approve the full APK download, or wait for
+Wi-Fi/cancel. No full APK download starts automatically on any network.
+The progress bar reflects actual downloaded
 bytes, and shows the smaller transfer size and savings when delta mode is
 active. Cancel stops download or reconstruction without installing anything.
 The existing installer asks the user to confirm and preserves projects/settings.

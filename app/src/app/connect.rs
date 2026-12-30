@@ -784,7 +784,7 @@ impl Panel {
                     });
                 });
                 ui.add_space(3.);
-                ui.label(RichText::new(if phase == "available" {"A new version is ready"} else if phase == "error" {"Update interrupted"} else if phase == "complete" {"You're up to date"} else {"Updating ExoMotion"}).font(theme::font_extrabold(21.)).color(p.text));
+                ui.label(RichText::new(if phase == "available" {"A new version is ready"} else if phase == "full_confirmation" {"Full APK needed"} else if phase == "error" {"Update interrupted"} else if phase == "complete" {"You're up to date"} else {"Updating ExoMotion"}).font(theme::font_extrabold(21.)).color(p.text));
                 egui::Frame::new().fill(p.surface).corner_radius(10).inner_margin(12).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -800,7 +800,7 @@ impl Panel {
                     });
                 });
                 if phase == "available" {
-                    hint(ui,if android {"Download only changed APK bytes when an exact compatible delta is available; otherwise download the full APK here. Android will ask you to confirm installation. Your projects and settings stay intact."} else {"Get the official installer for your device. Your projects and settings stay intact."});
+                    hint(ui,if android {"Check for a smaller compatible update. If a full APK is needed, you’ll see its size and approve the download first. Android asks you to confirm installation. Your projects stay intact."} else {"Get the official installer for your device. Your projects and settings stay intact."});
                     if primary(ui,"Update now",false) { self.start_update(ctx,&version); }
                     if ui.add_sized([ui.available_width(),36.],egui::Button::new("Later").corner_radius(9)).clicked() { self.available=None; }
                 } else {
@@ -818,6 +818,21 @@ impl Panel {
                             let full = progress["fullSize"].as_u64().unwrap_or(0);
                             if full > total && total > 0 {
                                 ui.label(RichText::new(format!("Delta update · {:.1} MB less to download", (full-total) as f64/1_000_000.)).size(12.).color(p.accent));
+                            }
+                        }
+                    }
+                    if phase == "full_confirmation" {
+                        let full = progress["fullSize"].as_u64().unwrap_or(0);
+                        let spent = progress["discardedDeltaBytes"].as_u64().unwrap_or(0);
+                        if spent > 0 {
+                            ui.label(RichText::new(format!("{:.1} MB already downloaded for the unsuccessful delta.",spent as f64/1_000_000.)).size(12.).color(p.text_muted));
+                        }
+                        hint(ui,"Wait for Wi-Fi or cancel if you do not want to use more data.");
+                        if full > 0 {
+                            let label = format!("Download full APK · {:.1} MB",full as f64/1_000_000.);
+                            if primary(ui,&label,false) {
+                                #[cfg(target_os="android")]
+                                if let Err(e)=crate::android::confirm_full_app_update() {self.update_progress=Some(json!({"state":"error","message":e}));}
                             }
                         }
                     }
@@ -852,6 +867,7 @@ impl Panel {
                 v["state"].as_str().unwrap_or(""),
                 "downloading"
                     | "verifying"
+                    | "full_confirmation"
                     | "ready"
                     | "permission"
                     | "installing"
@@ -1115,6 +1131,76 @@ mod tests {
                     } else {
                         "4.0 / 46.8 MB"
                     })),
+                    "{labels:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn delta_full_download_requires_explicit_size_confirmation() {
+        for w in [360., 1280.] {
+            for spent in [0, 11_546_673] {
+                let size = Vec2::new(w, 780.);
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let current = Version::parse(CURRENT).unwrap();
+                let next = Version::new(current.major, current.minor, current.patch + 1);
+                let mut panel = Panel {
+                    update_progress: Some(json!({
+                        "state":"full_confirmation","transfer":if spent > 0 {"fallback"} else {"full"},
+                        "downloaded":0,"total":46_843_817,"fullSize":46_843_817,
+                        "discardedDeltaBytes":spent,
+                        "message":if spent>0 {"The smaller update failed. No full APK has been downloaded."} else {"No exact smaller update is available."}
+                    })),
+                    capture_android_update: true,
+                    ..Default::default()
+                };
+                let mut labels = Vec::new();
+                for n in 0..5 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            time: Some(n as f64 * 0.15),
+                            ..Default::default()
+                        },
+                        |_ui| panel.update_modal(&ctx, next.clone(), (w - 40.).min(382.)),
+                    );
+                    if n == 4 {
+                        for s in &out.shapes {
+                            if let egui::Shape::Text(t) = &s.shape {
+                                labels.push(t.galley.text().to_string());
+                            }
+                        }
+                    }
+                    out.drop_without_applying_deltas();
+                }
+                assert!(
+                    labels.iter().any(|s| s.contains("Full APK needed")),
+                    "{labels:?}"
+                );
+                assert!(
+                    labels
+                        .iter()
+                        .any(|s| s.contains("Download full APK · 46.8 MB")),
+                    "{labels:?}"
+                );
+                assert!(labels.iter().any(|s| s.contains("Cancel")), "{labels:?}");
+                assert!(
+                    labels.iter().any(|s| s.contains("Wait for Wi-Fi")),
+                    "{labels:?}"
+                );
+                assert_eq!(
+                    labels
+                        .iter()
+                        .any(|s| s.contains("11.5 MB already downloaded")),
+                    spent > 0,
+                    "{labels:?}"
+                );
+                assert!(
+                    !labels
+                        .iter()
+                        .any(|s| s.contains("Install update") || s.contains("0.0 / 46.8 MB")),
                     "{labels:?}"
                 );
             }

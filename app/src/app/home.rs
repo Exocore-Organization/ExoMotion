@@ -937,27 +937,26 @@ pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
         .filter(|p| p["template"] == true)
         .collect();
     if templates.is_empty() {
-        card().corner_radius(13).inner_margin(20).show(ui, |ui| {
+        card().corner_radius(12).inner_margin(14).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.vertical_centered(|ui| {
-                ui.add_space(12.);
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(50.), Sense::hover());
+            ui.spacing_mut().item_spacing.x = 12.;
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(42.), Sense::hover());
                 let pen = ui.painter_at(r);
-                pen.rect_filled(r, 13, p.surface);
-                widgets::paint_icon(&pen, widgets::Icon::Media, r.shrink(12.), p.text_muted);
-                ui.add_space(8.);
-                ui.label(
-                    RichText::new("No templates yet")
-                        .font(theme::font_semibold(17.))
-                        .color(ink()),
-                );
-                ui.add_space(5.);
-                ui.label(
-                    RichText::new("Projects you save as templates will appear here.")
-                        .size(13.)
-                        .color(p.text_muted),
-                );
-                ui.add_space(12.);
+                pen.rect_filled(r, 10, p.surface);
+                widgets::paint_icon(&pen, widgets::Icon::Media, r.shrink(10.), p.text_muted);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("No saved templates")
+                            .font(theme::font_semibold(15.))
+                            .color(ink()),
+                    );
+                    ui.label(
+                        RichText::new("Saved project templates will appear here.")
+                            .size(12.)
+                            .color(p.text_muted),
+                    );
+                });
             });
         });
     }
@@ -1246,7 +1245,7 @@ mod tests {
                 .iter()
                 .any(|shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==name))
         };
-        assert!(has("No templates yet"));
+        assert!(has("No saved templates"));
         assert!(!has("Card flip"));
         assert!(has("Upload"));
         out.drop_without_applying_deltas();
@@ -1255,7 +1254,7 @@ mod tests {
         assert!(out.shapes.iter().any(
             |shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="First motion")
         ));
-        assert!(!out.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="No templates yet")));
+        assert!(!out.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="No saved templates")));
         out.drop_without_applying_deltas();
     }
 

@@ -253,13 +253,19 @@ impl Browser {
         }
         ui.add_space(24.);
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.;
             ui.label(
                 RichText::new("Community templates")
                     .font(theme::font_semibold(18.))
                     .color(p.text),
             );
             if ui
-                .add_enabled(self.task.is_none(), egui::Button::new("Check updates"))
+                .add_enabled(
+                    self.task.is_none(),
+                    egui::Button::new("Check updates")
+                        .min_size(vec2(108., 32.))
+                        .corner_radius(8.),
+                )
                 .clicked()
             {
                 self.failed_images.clear();
@@ -334,9 +340,25 @@ impl Browser {
             };
             egui::Frame::new().fill(p.panel).stroke(Stroke::new(1., p.border)).corner_radius(12).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let thumb_w = (ui.available_width() * 0.31).clamp(64., 154.);
+                ui.spacing_mut().item_spacing = vec2(10., 5.);
+                let width = ui.available_width();
+                let title_rect = ui.allocate_exact_size(vec2(width, 32.), Sense::hover()).0;
+                let icon_rect = Rect::from_min_size(pos2(title_rect.right()-40., title_rect.top()), vec2(40.,32.));
+                let title = super::truncate_project_title(ui, name, (width-48.).max(25.), theme::font_semibold(16.), p.text);
+                ui.painter().text(title_rect.left_center(), egui::Align2::LEFT_CENTER, title, theme::font_semibold(16.), p.text);
+                let menu = ui.place(icon_rect,egui::Button::new("").min_size(vec2(40.,32.)).frame(false)).on_hover_text("Template actions");
+                let center=menu.rect.center();
+                if menu.hovered(){ui.painter().rect_filled(menu.rect,7,p.surface);}
+                for y in [-5.,0.,5.] {ui.painter().circle_filled(center+vec2(0.,y),1.7,p.text_muted);}
+                egui::Popup::menu(&menu).width(168.).show(|ui| {
+                    if ui.button("Details").clicked() { details = true; ui.close(); }
+                    if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Delete download")).clicked() { delete = true; ui.close(); }
+                });
+                ui.add_space(3.);
+                let thumb_w = (width * 0.34).clamp(64., 168.);
                 ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(thumb_w, thumb_w * 0.66), Sense::hover());
+                    ui.spacing_mut().item_spacing.x=12.;
+                    let (rect, _) = ui.allocate_exact_size(vec2(thumb_w, thumb_w * 0.64), Sense::hover());
                     ui.painter().rect_filled(rect, 8, p.surface);
                     if let Some((_, tex)) = self.thumbnails.get(id) {
                         let scale = (rect.width()/tex.resolution_vec2().x).min(rect.height()/tex.resolution_vec2().y);
@@ -347,38 +369,33 @@ impl Browser {
                         if ui.is_rect_visible(rect) { self.request_thumb(&ctx,id,version); }
                     }
                     ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(RichText::new(name).font(theme::font_semibold(16.)).color(p.text));
-                            ui.menu_button("⋮", |ui| {
-                                if ui.button("Details").clicked() { details = true; ui.close(); }
-                                if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Delete download")).clicked() {
-                                    delete = true; ui.close();
-                                }
-                            }).response.on_hover_text("Template actions");
-                        });
+                        ui.set_max_width((width-thumb_w-12.).max(60.));
                         ui.label(RichText::new(row["description"].as_str().unwrap_or("")).size(13.).color(p.text_muted));
                         ui.label(RichText::new(format!("Made by: {}",row["author"].as_str().unwrap_or("Unknown"))).size(12.).color(p.text_muted));
                         ui.label(RichText::new(format!("v{version}  ·  {label}")).size(12.).color(if installed { p.accent_dark } else {p.text_muted}));
+                        ui.label(RichText::new(row["templateId"].as_str().unwrap_or(id)).size(11.).monospace().color(p.text_dim));
                     });
                 });
-                ui.add_space(7.);
+                ui.add_space(9.);
+                ui.separator();
+                ui.add_space(3.);
                 ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.;
                     let btn = match status {
                         "installed" => ("Use template","template_open"),
                         "update_available" => ("Update","template_download"),
                         _ => ("Download","template_download"),
                     };
-                    if ui.add_enabled(self.task.is_none(),egui::Button::new(RichText::new(btn.0).color(p.upload_fg)).fill(p.upload_bg).min_size(vec2(110.,36.)).corner_radius(8)).clicked() {action=Some(btn.1);}
-                    if status == "update_available" && ui.add_enabled(self.task.is_none(),egui::Button::new("Use installed")).clicked() {
+                    if ui.add_enabled(self.task.is_none(),egui::Button::new(RichText::new(btn.0).color(p.upload_fg)).fill(p.upload_bg).min_size(vec2(114.,38.)).corner_radius(8)).clicked() {action=Some(btn.1);}
+                    if status == "update_available" && ui.add_enabled(self.task.is_none(),egui::Button::new("Use installed").min_size(vec2(102.,38.))).clicked() {
                         action=Some("template_open");
                     }
                     if let Some(bytes)=row["sizeBytes"].as_u64() {
-                        ui.label(RichText::new(format!("{:.1} MB",bytes as f64 / 1_000_000.)).size(12.).color(p.text_muted));
+                        ui.label(RichText::new(format!("{:.2} MB",bytes as f64 / 1_000_000.)).size(12.).color(p.text_muted));
                     }
                 });
                 if self.expanded.as_deref() == Some(id) {
                     ui.separator();
-                    ui.label(RichText::new(format!("ID: {}", row["templateId"].as_str().unwrap_or(id))).size(12.).color(p.text_muted));
                     ui.label(RichText::new(format!("Source: {}",row["source"].as_str().unwrap_or("Unknown"))).size(12.).color(p.text_muted));
                     if let Some(installed) = row["installedVersion"].as_str() {
                         ui.label(RichText::new(format!("Installed version: {installed}")).size(12.).color(p.text_muted));

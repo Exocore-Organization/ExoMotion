@@ -219,6 +219,9 @@ if [[ "${EXOMOTION_INCLUDE_DESKTOP_DELTAS:-0}" == 1 ]]; then
     while IFS= read -r asset; do
         [[ -n "$asset" ]] || continue
         [[ "$asset" =~ ^[a-zA-Z0-9._-]+$ && -f "$asset" && ! -L "$asset" ]] || die "Unsafe desktop delta asset"
+        if [[ "$asset" == Desktop-windows-x64-* && -z "${EXOMOTION_WINDOWS_SHA256:-}" ]]; then
+            die "Desktop Windows delta requires the current verified Windows executable."
+        fi
         files+=("$asset")
     done <<<"$desktop_assets"
 fi

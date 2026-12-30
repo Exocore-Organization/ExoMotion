@@ -114,6 +114,14 @@ impl DesktopUpdate {
                     if ui.button("Choose another file / folder").clicked(){self.state=None;}
                     if ui.button("Later").clicked(){close=true;}
                 }else if phase=="ready"{
+                    if ui.button("Open download folder").clicked() {
+                        if let Some((_,_,path))=&self.selected {
+                            if let Some(folder)=path.parent() {
+                                let opener=if cfg!(target_os="windows"){"explorer.exe"}else{"xdg-open"};
+                                let _=std::process::Command::new(opener).arg(folder).spawn();
+                            }
+                        }
+                    }
                     if ui.button("Done").clicked(){close=true;}
                 }else if phase!="verifying" && ui.button("Cancel").clicked(){self.cancel.store(true,Ordering::Relaxed);}
             }else{
@@ -122,8 +130,9 @@ impl DesktopUpdate {
                 if ui.button(if deb_installed{"Select old .deb & download folder"}else{"Select download folder"}).clicked(){
                     let kind=if cfg!(target_os="windows"){"windows-x64".into()}else{format!("{}-{arch}",if deb_installed{"deb"}else{"linux"})};
                     let base=if deb_installed{rfd::FileDialog::new().add_filter("Debian package",&["deb"]).pick_file().unwrap_or_default()}else{exe.clone()};
-                    if let Ok(filename)=crate::desktop_delta::file_name(&kind,version){
-                        if let Some(folder)=rfd::FileDialog::new().pick_folder(){self.selected=Some((kind,base,folder.join(filename)));self.start(ctx,version.clone(),None);}
+                    match crate::desktop_delta::file_name(&kind,version) {
+                        Ok(filename)=>if let Some(folder)=rfd::FileDialog::new().pick_folder(){self.selected=Some((kind,base,folder.join(filename)));self.start(ctx,version.clone(),None);},
+                        Err(e)=>self.state=Some(Arc::new(Mutex::new(State {phase:"error".into(),message:e.to_string(),..Default::default()})))
                     }
                 }
                 if ui.button("Open release page instead").clicked(){ctx.open_url(egui::OpenUrl::new_tab(format!("https://github.com/Exocore-Organization/ExoMotion/releases/tag/v{version}")));close=true;}

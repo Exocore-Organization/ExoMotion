@@ -121,6 +121,7 @@ enum Tool {
     Scale,
     Material,
     Light,
+    Sky,
     Text,
 }
 pub(crate) struct Studio {
@@ -206,6 +207,35 @@ pub(crate) fn open_import(s: &mut EditorState, name: String, m: Model) {
 pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
     ui.spacing_mut().item_spacing.y = 5.;
     let w = ui.available_width();
+    ui.horizontal(|ui| {
+        let size = [(w - ui.spacing().item_spacing.x) / 2., 34.];
+        if ui.add_sized(size, egui::Button::new("3D Text")).clicked() {
+            if let Ok(m) = lettering::make("ExoMotion", 0.16) {
+                open_import(s, "3D Text".into(), m);
+            }
+        }
+        if ui.add_sized(size, egui::Button::new("3D Scene")).clicked() {
+            let mut st = Studio::new("3D Scene".into(), Model::default());
+            st.initialize(s);
+            s.studio = Some(Box::new(st));
+            s.playing = false;
+        }
+    });
+    if ui
+        .add_sized([w, 32.], egui::Button::new("3D Character"))
+        .clicked()
+    {
+        open_import(s, "Character".into(), Model::figure());
+    }
+    if ui
+        .add_sized([w, 32.], egui::Button::new("3D Character as group"))
+        .clicked()
+    {
+        match Model::figure().as_group("Character") {
+            Ok(model) => open_import(s, "Character".into(), model),
+            Err(error) => s.status = Some(error),
+        }
+    }
     if ui
         .add_sized(
             [w, 34.],
@@ -236,35 +266,6 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
         st.kit.page = "Template Packs";
         s.studio = Some(Box::new(st));
         s.playing = false;
-    }
-    ui.horizontal(|ui| {
-        let size = [(w - ui.spacing().item_spacing.x) / 2., 34.];
-        if ui.add_sized(size, egui::Button::new("3D Text")).clicked() {
-            if let Ok(m) = lettering::make("ExoMotion", 0.16) {
-                open_import(s, "3D Text".into(), m);
-            }
-        }
-        if ui.add_sized(size, egui::Button::new("3D Scene")).clicked() {
-            let mut st = Studio::new("3D Scene".into(), Model::default());
-            st.initialize(s);
-            s.studio = Some(Box::new(st));
-            s.playing = false;
-        }
-    });
-    if ui
-        .add_sized([w, 32.], egui::Button::new("3D Character"))
-        .clicked()
-    {
-        open_import(s, "Character".into(), Model::figure());
-    }
-    if ui
-        .add_sized([w, 32.], egui::Button::new("3D Character as group"))
-        .clicked()
-    {
-        match Model::figure().as_group("Character") {
-            Ok(model) => open_import(s, "Character".into(), model),
-            Err(error) => s.status = Some(error),
-        }
     }
     if ui
         .add_sized([w, 34.], egui::Button::new("Media in 3D"))
@@ -1222,18 +1223,29 @@ impl Studio {
             self.select(pick);
             return;
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 3.;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.;
+            ui.spacing_mut().button_padding.x = 2.;
+            let text = self.model.parts[i].text.is_some();
+            let count = if text { 7. } else { 6. };
+            let w = ((ui.available_width() - (count - 1.)) / count).max(25.);
             for (tool, name) in [
                 (Tool::Move, "Move"),
                 (Tool::Rotate, "Rotate"),
                 (Tool::Scale, "Scale"),
                 (Tool::Material, "Color"),
                 (Tool::Light, "Light"),
+                (Tool::Sky, "Sky"),
                 (Tool::Text, "Text"),
             ] {
-                if tool != Tool::Text || self.model.parts[i].text.is_some() {
-                    ui.selectable_value(&mut self.tool, tool, name);
+                if tool != Tool::Text || text {
+                    let label = egui::RichText::new(name).size(if w < 42. { 10.5 } else { 12. });
+                    if ui
+                        .add_sized([w, 30.], egui::Button::selectable(self.tool == tool, label))
+                        .clicked()
+                    {
+                        self.tool = tool;
+                    }
                 }
             }
         });
@@ -1259,6 +1271,20 @@ impl Studio {
             }
             if ui.button("Split letters").clicked() {
                 self.split_letters();
+            }
+        } else if self.tool == Tool::Sky {
+            if self.model.shot.is_some() {
+                ui.strong("Sky environment");
+                ui.small("Sky is unavailable for imported sampled-shot cameras. Use a native editable mesh scene instead.");
+            } else {
+                self.dirty |= super::environment::controls(ui, &mut self.model.sky);
+                if self.model.sky.is_some() && self.model.camera_frame != Some(self.views.project) {
+                    if ui.button("Fit sky to project frame").clicked() {
+                        self.model.camera_frame = Some(self.views.project);
+                        self.views.custom = self.views.project;
+                        self.dirty = true;
+                    }
+                }
             }
         } else if self.tool == Tool::Light {
             let mut light = self.model.light.unwrap_or([-0.4, -0.6, 1.]);
@@ -2273,12 +2299,14 @@ mod metric_import_tests {
         assert_eq!(scene.model.parts.len(), 2);
         let [a, b] = bounds(&scene.model, 1..2);
         assert!(((b[1] - a[1]) / (hi[1] - lo[1]) - 10.).abs() < 1e-4);
-        assert!(scene
-            .model
-            .faces
-            .iter()
-            .flat_map(|(f, _)| f.iter().flatten())
-            .all(|x| x.abs() <= MAX_AUTHORED_VERTEX));
+        assert!(
+            scene
+                .model
+                .faces
+                .iter()
+                .flat_map(|(f, _)| f.iter().flatten())
+                .all(|x| x.abs() <= MAX_AUTHORED_VERTEX)
+        );
         let restored = kit::decode(&serde_json::to_vec(&scene.model).unwrap()).unwrap();
         assert_eq!(bounds(&restored, 1..2), [a, b]);
         scene.fit_objects();
@@ -2326,7 +2354,9 @@ mod metric_import_tests {
             unrelated > 2.0,
             "independently normalized old ratio {unrelated}"
         );
-        eprintln!("Actual classroom/student: old normalized ratio {unrelated:.4}; authored metric height ratio {corrected:.4}; room {actual_room:?}, actor {actual_actor:?}");
+        eprintln!(
+            "Actual classroom/student: old normalized ratio {unrelated:.4}; authored metric height ratio {corrected:.4}; room {actual_room:?}, actor {actual_actor:?}"
+        );
         let image = restored.render([-16., 28., 20.], 768);
         let pixels: Vec<_> = image
             .pixels()
@@ -2500,7 +2530,15 @@ mod public_pack_glb_audit {
                 (last / after - 1.).abs() < 2e-4,
                 "after Fit new prop {last} expected {after}"
             );
-            eprintln!("PASS metric {} first: meter unit factor {:.6} -> {:.6} after Fit; new prop {:.6}, {} tracks; source heights {:?}",paths[order[0]],before,after,last,scene.model.parts.len(),meters);
+            eprintln!(
+                "PASS metric {} first: meter unit factor {:.6} -> {:.6} after Fit; new prop {:.6}, {} tracks; source heights {:?}",
+                paths[order[0]],
+                before,
+                after,
+                last,
+                scene.model.parts.len(),
+                meters
+            );
         }
     }
 }

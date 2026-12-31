@@ -35,7 +35,7 @@ final class TemplateFetch {
             if (conn.getResponseCode()!=200 || conn.getContentLengthLong()>limit) {
                 throw new IOException("Template service unavailable or oversized");
             }
-            long timeout=(endpoint.endsWith("/exo.json") || endpoint.endsWith("/exo-folder.json") || endpoint.endsWith("/commits/HEAD") || "drive.usercontent.google.com".equals(host)) ? 15000L : 90000L;
+            long timeout=(endpoint.endsWith("/exo.json") || endpoint.endsWith("/exo-folder.json") || endpoint.endsWith("/exo-skills.json") || endpoint.endsWith("/commits/HEAD") || "drive.usercontent.google.com".equals(host)) ? 15000L : 90000L;
             long deadline=android.os.SystemClock.elapsedRealtime()+timeout, total=0L;
             try (InputStream in=conn.getInputStream(); FileOutputStream out=new FileOutputStream(destination)) {
                 byte[] block=new byte[32768];

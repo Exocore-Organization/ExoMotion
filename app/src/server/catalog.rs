@@ -49,9 +49,9 @@ pub(super) fn extra() -> Vec<Value> {
         tool("project_settings","Patch the active composition. Changing fps preserves duration in seconds unless duration_frames is given.",&[],settings),
         tool("editor_get","Read the active composition, markers in seconds, camera, presets, nested layer summaries and requested/observed UI.",&[],json!({})),
         tool("editor_view","Open the active project and control the editor UI. Use one layer_id or a sibling layer_ids selection. For Browser use tab=browser and optional effect_type.",&[],json!({
-            "layer_id":string,"layer_ids":ids,"tab":{"type":"string","enum":["layer_actions","color_fill","border_shadow","blending","edit_shape","speed","audio","presets","effects","camera","transform","drawing","browser","info","add"]},
+            "layer_id":string,"layer_ids":ids,"tab":{"type":"string","enum":["layer_actions","color_fill","border_shadow","blending","edit_shape","speed","audio","presets","effects","camera","transform","drawing","browser","info","add","portrait","image_studio","sky_replacement"]},
             "open_studio":flag,"add_tab":{"type":"string","enum":["shape","object","scene","audio","media","template","packs"]},
-            "inspector_open":flag,"zoom_pct":{"type":"integer","minimum":10,"maximum":800},"show_grid":flag,"stage_tools":flag,
+            "inspector_open":flag,"zoom_pct":{"type":"integer","minimum":10,"maximum":800},"canvas_locked":flag,"show_grid":flag,"stage_tools":flag,
             "camera_view":flag,"null_preview":flag,"null_solo":flag,"preview_mode":{"type":"string","enum":["Auto","Full","Half","Quarter"]},"preview_3d_mode":{"type":"string","enum":["Auto","Full","Half","Quarter"]},"playing":flag,"looping":flag,"effect_id":string,"effect_type":string,"category":string,"search":string,"favorites_only":flag
         })),
         tool("layer_list","Return the nested timeline in display order, with layer IDs and effects.",&[],json!({})),

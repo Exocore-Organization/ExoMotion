@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "templates": [
+    {
+      "id": "org.example.skill.sky",
+      "name": "Sky workflow example",
+      "description": "Small guide-only example, with no media or project.",
+      "author": "Exocore Organization",
+      "version": "1.0.0",
+      "folder": "skills-example",
+      "skills": "SKILL.md",
+      "kind": "skills",
+      "tags": [
+        "skills",
+        "2d",
+        "3d"
+      ],
+      "format": "folder",
+      "sizeBytes": 181,
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sizeBytes": 181,
+          "sha256": "028bef78ae8691aa7489ea25dc591a6b04e8234f84722805eb67511da0b6155e"
+        }
+      ]
+    }
+  ]
+}

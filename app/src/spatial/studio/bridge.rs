@@ -66,6 +66,9 @@ pub(crate) enum Action {
     Look {
         settings: Option<crate::spatial::look::Look>,
     },
+    Sky {
+        settings: Option<crate::spatial::environment::Environment>,
+    },
     PracticalLight {
         settings: Option<crate::spatial::practical::Settings>,
         frame: Option<i64>,
@@ -273,7 +276,7 @@ pub(crate) fn inspect(
         row
     }).collect::<Vec<_>>();
     Ok(
-        json!({"layer_id":st.target,"stats":stats(&st.model),"parts":tracks,"light":st.model.light,"look":st.model.look,"finish":st.model.finish,"finish_last_render":crate::spatial::shader_finish::last_report(),"look_supported":st.model.shot.is_none(),"practical_light":st.model.practical.as_ref().map(|l|json!({"settings":l.settings,"power":l.sample(st.seq.time()),"keys":l.keys.iter().map(|k|json!({"frame":st.seq.at(k.time),"power":k.power})).collect::<Vec<_>>()})),
+        json!({"layer_id":st.target,"stats":stats(&st.model),"parts":tracks,"light":st.model.light,"look":st.model.look,"sky":st.model.sky,"sky_supported":st.model.shot.is_none(),"finish":st.model.finish,"finish_last_render":crate::spatial::shader_finish::last_report(),"look_supported":st.model.shot.is_none(),"practical_light":st.model.practical.as_ref().map(|l|json!({"settings":l.settings,"power":l.sample(st.seq.time()),"keys":l.keys.iter().map(|k|json!({"frame":st.seq.at(k.time),"power":k.power})).collect::<Vec<_>>()})),
         "frame":st.seq.frame,"first_frame":st.seq.first,"last_frame":st.seq.last,"fps":st.seq.fps,
         "markers":s.markers.iter().map(|t|s.frame(*t)).collect::<Vec<_>>(),
         "camera":{"frame_size":st.views.project,"position":st.seq.position,"eye":st.seq.eye,"rotation":[st.pose[0],st.pose[1],st.seq.roll],"lens":st.pose[2],"keys":st.track(&st.seq.camera_keys)}}),
@@ -634,6 +637,14 @@ impl Studio {
                 }
                 self.model.look = settings
                     .map(crate::spatial::look::Look::validate)
+                    .transpose()?;
+            }
+            Sky { settings } => {
+                if settings.is_some() && self.model.shot.is_some() {
+                    return Err("Sky environment requires a native editable mesh scene; imported sampled-shot cameras are unsupported".into());
+                }
+                self.model.sky = settings
+                    .map(crate::spatial::environment::Environment::validate)
                     .transpose()?;
             }
             PracticalLight {

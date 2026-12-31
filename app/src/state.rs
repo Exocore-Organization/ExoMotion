@@ -94,6 +94,12 @@ pub struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) rig2d: Option<crate::rig::JointLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) portrait: Option<crate::portrait::PortraitRig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sky_replacement: Option<crate::sky::replace::Settings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cutout_origin_media: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<std::sync::Arc<crate::spatial::Model>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model_origin_sec: Option<f32>,
@@ -1118,6 +1124,9 @@ impl Layer {
             binding: None,
             pivot: None,
             rig2d: None,
+            portrait: None,
+            sky_replacement: None,
+            cutout_origin_media: None,
             model: None,
             model_origin_sec: None,
             group_mode: GroupMode::Normal,
@@ -1270,6 +1279,9 @@ pub enum InspectorTab {
     Info,
     Add,
     Rig,
+    Portrait,
+    ImageStudio,
+    SkyReplacement,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -1369,6 +1381,10 @@ pub struct EditorState {
     pub null_solo: bool,
     pub(crate) warm_audio: Option<(String, std::sync::Arc<str>, crate::audio::Pcm)>,
     pub zoom_pct: u16,
+    /// View-only lock and normalized pan; never affects project layer transforms.
+    pub canvas_locked: bool,
+    pub canvas_pan: [f32; 2],
+    pub(crate) canvas_hud_pressed: Option<usize>,
     pub inspector_open: bool,
     pub tab: InspectorTab,
     pub add_tab: AddSubTab,
@@ -1595,6 +1611,9 @@ impl EditorState {
             null_solo: false,
             warm_audio: None,
             zoom_pct: 100,
+            canvas_locked: false,
+            canvas_pan: [0., 0.],
+            canvas_hud_pressed: None,
             inspector_open: false,
             tab: InspectorTab::LayerActions,
             add_tab: AddSubTab::Shape,
@@ -1697,6 +1716,8 @@ impl EditorState {
             next.project_path = self.project_path.take();
         }
         next.zoom_pct = self.zoom_pct;
+        next.canvas_locked = self.canvas_locked;
+        next.canvas_pan = self.canvas_pan;
         next.show_grid = self.show_grid;
         next.stage_tools = self.stage_tools;
         next.camera_view = self.camera_view;
@@ -2866,6 +2887,17 @@ impl EditorState {
         crate::rig::remap(std::slice::from_mut(&mut right), &mappings);
         right.name.push_str(" 2");
         let elapsed = crate::audio::source_elapsed(&right, self.playhead_sec) as f32;
+        if let Some(r) = &mut right.portrait {
+            r.offset_sec += self.playhead_sec - start;
+        }
+        let cut_frame = self.frame(self.playhead_sec - start);
+        if let Some(cfg) = &mut right.sky_replacement {
+            crate::sky::brush::rebase(&mut cfg.strokes, cut_frame, None);
+        }
+        if let Some(cfg) = &mut self.active_layers_mut()[index].sky_replacement {
+            crate::sky::brush::rebase(&mut cfg.strokes, 0, Some(cut_frame.saturating_sub(1)));
+        }
+
         right.start_sec = self.playhead_sec;
         self.active_layers_mut()[index].end_sec = self.playhead_sec;
         self.copy_resources(std::slice::from_ref(&right), &mappings);

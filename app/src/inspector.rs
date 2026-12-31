@@ -1,7 +1,12 @@
 pub(crate) mod compact;
 pub(crate) mod effect_browser;
 pub(crate) mod effect_panel;
+pub(crate) mod image_studio_ui;
+pub(crate) mod insert_menu;
+pub(crate) mod portrait_ui;
 mod rig_controls;
+pub(crate) mod sky_refine_ui;
+pub(crate) mod sky_ui;
 use crate::state::{
     fill_preview_key, AddSubTab, BlendMode, BorderPosition, BorderShadowKeyframe, BorderShadowTab,
     DrawTool, EditorState, FillMediaFit, FillMode, GradientStop, GradientType, InspectorTab, Layer,
@@ -34,7 +39,11 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
     );
     let mobile = crate::mobile::stacked(ui.ctx().content_rect().size());
     if !mobile {
-        let title = panel_title(state);
+        let title = if insert_menu::active(ui.ctx(), state).is_some() {
+            "Insert tools"
+        } else {
+            panel_title(state)
+        };
         let back_visible = matches!(
             state.tab,
             InspectorTab::ColorFill
@@ -48,6 +57,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                 | InspectorTab::Transform
                 | InspectorTab::Info
                 | InspectorTab::Rig
+                | InspectorTab::Portrait
+                | InspectorTab::ImageStudio
+                | InspectorTab::SkyReplacement
                 | InspectorTab::Camera
                 | InspectorTab::Drawing
                 | InspectorTab::Presets
@@ -154,6 +166,18 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
         crate::animation::graph(ui, state);
         return;
     }
+    if state.tab == InspectorTab::Portrait {
+        portrait_ui::draw(ui, state);
+        return;
+    }
+    if state.tab == InspectorTab::ImageStudio {
+        image_studio_ui::draw(ui, state);
+        return;
+    }
+    if state.tab == InspectorTab::SkyReplacement {
+        sky_ui::draw(ui, state);
+        return;
+    }
     if mobile && compact::draw(ui, state) {
         return;
     }
@@ -169,6 +193,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
             state.editing_keys(),
             state.expanded_effect.as_deref(),
             state.add_tab as u8,
+            insert_menu::active(ui.ctx(), state).map(|group| group as u8),
             state.tab as u8,
             state.effect_browser_category.as_deref(),
             state.effect_favorites_only,
@@ -202,6 +227,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                         InspectorTab::Browser => browser(ui, state),
                         InspectorTab::Info => layer_info(ui, state),
                         InspectorTab::Rig => rig_controls::draw(ui, state),
+                        InspectorTab::Portrait => portrait_ui::draw(ui, state),
+                        InspectorTab::ImageStudio => image_studio_ui::draw(ui, state),
+                        InspectorTab::SkyReplacement => sky_ui::draw(ui, state),
                         InspectorTab::Add => add_layer(ui, state),
                         InspectorTab::Drawing => drawing(ui, state),
                         InspectorTab::Transform => transform(ui, state),
@@ -257,6 +285,9 @@ fn title(tab: InspectorTab) -> &'static str {
     match tab {
         InspectorTab::Info => "Layer Info",
         InspectorTab::Rig => "2D Character Rig",
+        InspectorTab::Portrait => "Portrait Rig",
+        InspectorTab::ImageStudio => "Image Studio",
+        InspectorTab::SkyReplacement => "Sky Replacement",
         InspectorTab::LayerActions => "Layer Actions",
         InspectorTab::ColorFill => "Color & Fill",
         InspectorTab::BorderShadow => "Border & Shadow",
@@ -491,6 +522,18 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     let mobile = crate::mobile::stacked(ui.ctx().content_rect().size());
     let camera = layer.kind == LayerKind::Camera;
     let muted = layer.muted_audio;
+    if crate::portrait::usable(layer) && ui.button("Portrait Rig").clicked() {
+        state.tab = InspectorTab::Portrait;
+        return;
+    }
+    if image_studio_ui::usable(layer) && ui.button("Image Studio").clicked() {
+        state.tab = InspectorTab::ImageStudio;
+        return;
+    }
+    if crate::sky::usable(layer) && ui.button("Sky Replacement").clicked() {
+        state.tab = InspectorTab::SkyReplacement;
+        return;
+    }
     if rig_controls::available(state) && ui.button("2D Character Rig").clicked() {
         state.tab = InspectorTab::Rig;
         return;
@@ -5314,6 +5357,9 @@ fn add_timed_layer(
 
 fn add_layer(ui: &mut egui::Ui, state: &mut EditorState) {
     let mobile = crate::mobile::stacked(ui.ctx().content_rect().size());
+    if insert_menu::content(ui, state) {
+        return;
+    }
     match state.add_tab {
         AddSubTab::Shape => {
             let width = ui.available_width();

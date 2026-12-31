@@ -204,7 +204,7 @@ impl MotionApp {
                 "layer_ids":s.selected_ids.iter().take(128).filter(|id|id.len()<=128).collect::<Vec<_>>(),
                 "group_path":s.group_path.iter().take(32).filter(|id|id.len()<=128).collect::<Vec<_>>(),
                 "studio_open":s.studio.is_some(),"tab":s.tab, "add_tab":s.add_tab, "inspector_open":s.inspector_open,
-                "zoom_pct":s.zoom_pct, "show_grid":s.show_grid, "playing":s.playing, "looping":s.looping,
+                "zoom_pct":s.zoom_pct,"canvas_locked":s.canvas_locked,"canvas_pan":s.canvas_pan, "show_grid":s.show_grid, "playing":s.playing, "looping":s.looping,
                 "camera_view":s.camera_view,"null_preview":s.null_preview,"null_solo":s.null_solo,"audio_pending":self.sound.loading(), "stage_tools":s.stage_tools,
                 "frame":(s.playhead_sec*s.fps()).round() as u64, "effect_id":s.expanded_effect,
                 "effect_type":s.effect_detail, "category":s.effect_browser_category,
@@ -422,6 +422,10 @@ impl MotionApp {
             }
             set!(s.inspector_open, "inspector_open");
             set!(s.zoom_pct, "zoom_pct");
+            if v.get("zoom_pct").is_some() && s.zoom_pct <= 100 {
+                s.canvas_pan = [0., 0.];
+            }
+            set!(s.canvas_locked, "canvas_locked");
             set!(s.show_grid, "show_grid");
             set!(s.stage_tools, "stage_tools");
             set!(s.camera_view, "camera_view");

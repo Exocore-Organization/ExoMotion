@@ -419,7 +419,7 @@ pub fn rail(ui: &mut egui::Ui, state: &mut EditorState, side: Rect) {
                         res.on_hover_text(label).clicked()
                     };
                     if tool(0, Icon::Mask, false, "Fit composition") {
-                        state.zoom_pct = 100;
+                        crate::viewport::reset_canvas(state);
                     }
                     if tool(1, Icon::Grid, state.show_grid, "Grid") {
                         state.show_grid = !state.show_grid;
@@ -469,12 +469,15 @@ pub fn rail(ui: &mut egui::Ui, state: &mut EditorState, side: Rect) {
                             theme::font_regular(if i == 1 { 10. } else { 17. }),
                             if res.hovered() { p.accent } else { p.text },
                         );
-                        if res.on_hover_text(title).clicked() {
+                        if res.on_hover_text(title).clicked() && !state.canvas_locked {
                             state.zoom_pct = match i {
-                                0 => (state.zoom_pct + 10).min(300),
+                                0 => (state.zoom_pct + 10).min(800),
                                 1 => 100,
                                 _ => state.zoom_pct.saturating_sub(10).max(40),
                             };
+                            if state.zoom_pct <= 100 {
+                                state.canvas_pan = [0., 0.];
+                            }
                         }
                     }
                 });

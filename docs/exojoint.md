@@ -57,3 +57,6 @@ See [machine-readable manifest schema](exojoint.schema.json). Actual runtime val
 6. Read `rig2d_get` and `project_preview` at meaningful frames to inspect results. Change actual named joints using `rig2d_pose`; use `rig2d_save` and `rig2d_add` for native saved elements in compatible projects, or recompile a private saved .exojoint in another canvas. The portable original remains unchanged.
 
 Keep the established character face and authored appearance. Before a new story read the private character and series libraries; save every newly approved creation. Never publish unapproved art.
+
+### Native motion presets
+In the editor, expand the Insert Tools Rig header, select a part of an existing rigid character, and open **2D character animation → Motion presets**. Choose the target joint, frame span and strength. The preset authors real local transform keys. The matching MCP endpoint is `rig2d_motion` (see `mcp/skills/rig2d.md`). It rejects conflicting existing keys and intervals bracketed by authored keys on the affected channel. The human panel uses frame-rate-scaled auto durations (0.2 seconds for blink; one second for other presets) or a custom frame span. It does not automatically segment a portrait or infer facial anatomy. Use separately authored eye/lid and mouth artwork for expressive face animation.

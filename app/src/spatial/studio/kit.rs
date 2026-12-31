@@ -49,6 +49,7 @@ impl Snapshot {
             || self.model.parts != s.model.parts
             || self.model.camera_frame != s.model.camera_frame
             || self.model.light != s.model.light
+            || self.model.sky != s.model.sky
             || self.model.faces != s.model.faces
             || self.keys != s.seq.camera_keys
             || self.marks != s.seq.marks
@@ -949,6 +950,7 @@ impl Model {
         let mut result = Model {
             light: self.light,
             look: self.look,
+            sky: self.sky.clone(),
             practical: self.practical.clone(),
             finish: self.finish.clone(),
             import_normalization: self.import_normalization.clone(),

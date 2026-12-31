@@ -24,8 +24,6 @@
           "author",
           "version",
           "folder",
-          "thumbnail",
-          "project",
           "skills",
           "sizeBytes"
         ],
@@ -93,7 +91,7 @@
           },
           "files": {
             "type": "array",
-            "minItems": 3,
+            "minItems": 1,
             "maxItems": 515,
             "items": {
               "$ref": "#/$defs/fileDescriptor"
@@ -101,26 +99,78 @@
           },
           "assetIndex": {
             "$ref": "#/$defs/fileDescriptor"
+          },
+          "kind": {
+            "enum": [
+              "resources",
+              "skills"
+            ],
+            "default": "resources"
+          },
+          "tags": {
+            "type": "array",
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "enum": [
+                "animation",
+                "skills",
+                "2d",
+                "3d"
+              ]
+            }
           }
         },
         "allOf": [
           {
             "if": {
               "required": [
-                "format"
+                "kind"
               ],
               "properties": {
-                "format": {
-                  "const": "folder"
+                "kind": {
+                  "const": "skills"
                 }
               }
             },
             "then": {
               "required": [
-                "files"
+                "format",
+                "files",
+                "tags"
               ],
+              "properties": {
+                "format": {
+                  "const": "folder"
+                },
+                "files": {
+                  "minItems": 1,
+                  "maxItems": 1
+                },
+                "sizeBytes": {
+                  "maximum": 131072
+                },
+                "skills": {
+                  "pattern": "\\.md$"
+                },
+                "tags": {
+                  "contains": {
+                    "const": "skills"
+                  }
+                }
+              },
               "not": {
                 "anyOf": [
+                  {
+                    "required": [
+                      "thumbnail"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "project"
+                    ]
+                  },
                   {
                     "required": [
                       "archive"
@@ -130,32 +180,6 @@
                     "required": [
                       "sha256"
                     ]
-                  }
-                ]
-              },
-              "properties": {
-                "project": {
-                  "pattern": "(^|/)project\\.xml$"
-                },
-                "thumbnail": {
-                  "pattern": "\\.(png|jpg|jpeg|webp)$"
-                },
-                "skills": {
-                  "pattern": "\\.md$"
-                }
-              }
-            },
-            "else": {
-              "required": [
-                "archive",
-                "sha256"
-              ],
-              "not": {
-                "anyOf": [
-                  {
-                    "required": [
-                      "files"
-                    ]
                   },
                   {
                     "required": [
@@ -163,39 +187,114 @@
                     ]
                   }
                 ]
-              },
-              "properties": {
-                "project": {
-                  "allOf": [
-                    {
-                      "$ref": "#/$defs/component"
-                    },
-                    {
-                      "pattern": "\\.zip$"
-                    }
-                  ]
-                },
-                "thumbnail": {
-                  "allOf": [
-                    {
-                      "$ref": "#/$defs/component"
-                    },
-                    {
-                      "pattern": "\\.(png|jpg|jpeg|webp)$"
-                    }
-                  ]
-                },
-                "skills": {
-                  "allOf": [
-                    {
-                      "$ref": "#/$defs/component"
-                    },
-                    {
-                      "pattern": "\\.md$"
-                    }
-                  ]
-                }
               }
+            },
+            "else": {
+              "required": [
+                "thumbnail",
+                "project"
+              ],
+              "properties": {
+                "files": {
+                  "minItems": 3
+                }
+              },
+              "allOf": [
+                {
+                  "if": {
+                    "required": [
+                      "format"
+                    ],
+                    "properties": {
+                      "format": {
+                        "const": "folder"
+                      }
+                    }
+                  },
+                  "then": {
+                    "required": [
+                      "files"
+                    ],
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "archive"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "sha256"
+                          ]
+                        }
+                      ]
+                    },
+                    "properties": {
+                      "project": {
+                        "pattern": "(^|/)project\\.xml$"
+                      },
+                      "thumbnail": {
+                        "pattern": "\\.(png|jpg|jpeg|webp)$"
+                      },
+                      "skills": {
+                        "pattern": "\\.md$"
+                      }
+                    }
+                  },
+                  "else": {
+                    "required": [
+                      "archive",
+                      "sha256"
+                    ],
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "files"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "assetIndex"
+                          ]
+                        }
+                      ]
+                    },
+                    "properties": {
+                      "project": {
+                        "allOf": [
+                          {
+                            "$ref": "#/$defs/component"
+                          },
+                          {
+                            "pattern": "\\.zip$"
+                          }
+                        ]
+                      },
+                      "thumbnail": {
+                        "allOf": [
+                          {
+                            "$ref": "#/$defs/component"
+                          },
+                          {
+                            "pattern": "\\.(png|jpg|jpeg|webp)$"
+                          }
+                        ]
+                      },
+                      "skills": {
+                        "allOf": [
+                          {
+                            "$ref": "#/$defs/component"
+                          },
+                          {
+                            "pattern": "\\.md$"
+                          }
+                        ]
+                      }
+                    }
+                  }
+                }
+              ]
             }
           }
         ]

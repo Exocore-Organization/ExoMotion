@@ -71,16 +71,30 @@ fn layout(area: Rect, state: &EditorState) -> (Rect, Rect, Rect) {
     let h = area.height();
     let dock = state.inspector_open && !state.is_multi();
     let add = dock && state.tab == InspectorTab::Add;
+    let portrait = dock && state.tab == InspectorTab::Portrait;
+    let image_studio = dock
+        && matches!(
+            state.tab,
+            InspectorTab::ImageStudio | InspectorTab::SkyReplacement
+        );
     let compact =
         matches!(state.tab, InspectorTab::Transform) || crate::animation::graph_open(state);
-    let min_tools = if add {
+    let min_tools = if image_studio {
+        270.
+    } else if portrait {
+        245.
+    } else if add {
         181.
     } else if compact {
         211.
     } else {
         156.
     };
-    let desired = if add {
+    let desired = if image_studio {
+        0.43
+    } else if portrait {
+        0.39
+    } else if add {
         0.373
     } else if compact {
         0.365
@@ -89,13 +103,28 @@ fn layout(area: Rect, state: &EditorState) -> (Rect, Rect, Rect) {
     };
     let panel = if dock {
         (h * desired)
-            .clamp(min_tools, if add || compact { 320. } else { 286. })
+            .clamp(
+                min_tools,
+                if image_studio {
+                    390.
+                } else if portrait {
+                    355.
+                } else if add || compact {
+                    320.
+                } else {
+                    286.
+                },
+            )
             .min(h * 0.48)
     } else {
         0.
     };
     let tracks_height = if dock {
-        if add {
+        if image_studio {
+            (h * 0.135).clamp(84., 122.)
+        } else if portrait {
+            (h * 0.18).clamp(124., 150.)
+        } else if add {
             (h * 0.113).max(72.)
         } else {
             (h * 0.186).clamp(100., 144.)

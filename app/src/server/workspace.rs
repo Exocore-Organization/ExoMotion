@@ -327,6 +327,8 @@ fn inspect_layers(
                 "has_media":l.source.is_some()||l.fill_media_source.is_some(),"media_name":l.fill_media_name,"muted_audio":l.muted_audio,"volume":l.volume,"speed":l.speed,
                 "keyframes":{"transform":l.transform_keyframes.len(),"opacity":l.opacity_keyframes.len(),"color":l.color_keyframes.len(),"border_shadow":l.border_shadow_keyframes.len(),"speed":l.speed_keyframes.len(),"volume":l.volume_keyframes.len()},
                 "effects":effects,"native_3d":l.model.as_ref().map(|m|crate::spatial::bridge::stats(m)),
+                "sky_replacement":l.sky_replacement,
+                "portrait_rig":l.portrait.as_ref().map(|r|json!({"points":r.points,"keyframe_count":r.keys.len(),"idle":r.idle})),
                 "child_count":l.children.len()}));
         }
         path.push(l.id.clone());

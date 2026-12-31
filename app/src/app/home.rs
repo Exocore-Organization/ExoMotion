@@ -890,8 +890,8 @@ fn info(ctx: &egui::Context, app: &mut MotionApp, page: &str) {
 pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
     let ctx = ui.ctx().clone();
     let p = theme::palette();
-    ui.add_space(20.);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 86.), Sense::hover());
+    ui.add_space(8.);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.), Sense::hover());
     let paint = ui.painter_at(r);
     paint.rect_filled(r, 13, p.panel);
     let icon = Rect::from_center_size(r.left_center() + vec2(30., 0.), Vec2::splat(25.));
@@ -903,7 +903,7 @@ pub(super) fn templates(ui: &mut Ui, app: &mut MotionApp) {
         theme::font_semibold(if r.width() < 300. { 12. } else { 15. }),
         ink(),
     );
-    let btn = Rect::from_center_size(r.right_center() - vec2(51., 0.), vec2(76., 40.));
+    let btn = Rect::from_center_size(r.right_center() - vec2(51., 0.), vec2(76., 36.));
     if ui
         .place(
             btn,
@@ -1457,6 +1457,7 @@ mod tests {
                 "update-available",
                 "update-progress",
             ] {
+                if std::env::var_os("EXOMOTION_SKILLS_CAPTURE_ONLY").is_some() && (!matches!(w,360|1280) || name!="templates") {continue;}
                 if std::env::var_os("EXOMOTION_HOME_REFRESH_CAPTURE").is_some()
                     && (!matches!(w, 360 | 1280)
                         || !matches!(

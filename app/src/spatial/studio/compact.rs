@@ -10,12 +10,13 @@ use crate::{
 // the height of the closed fields back to the timeline.
 const PHONE_HEADER: f32 = 52.;
 const PHONE_TRANSFORM: f32 = PHONE_HEADER + 4. + 39. + 4. + 40.;
-const TOOLS: [(Tool, &str); 6] = [
+const TOOLS: [(Tool, &str); 7] = [
     (Tool::Move, "Move"),
     (Tool::Rotate, "Rotate"),
     (Tool::Scale, "Scale"),
     (Tool::Material, "Color"),
     (Tool::Light, "Light"),
+    (Tool::Sky, "Sky"),
     (Tool::Text, "Text"),
 ];
 
@@ -47,6 +48,8 @@ impl Studio {
             } else {
                 (area.height() * 0.38).clamp(200., 264.)
             }
+        } else if self.tool == Tool::Sky {
+            258.
         } else if matches!(self.tool, Tool::Text | Tool::Light | Tool::Material) {
             207.
         } else {
@@ -90,6 +93,7 @@ impl Studio {
         }
         if self.phone && self.panel && !self.seq.camera {
             let open = match self.tool {
+                Tool::Sky => 225.,
                 Tool::Light | Tool::Text => 167.,
                 Tool::Material => 167.,
                 _ => PHONE_TRANSFORM,
@@ -620,7 +624,7 @@ impl Studio {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
                 ui.spacing_mut().button_padding.x = 2.;
-                let w = ui.available_width() / if text { 6. } else { 5. };
+                let w = ui.available_width() / if text { 7. } else { 6. };
                 for (tool, name) in TOOLS {
                     if tool == Tool::Text && !text {
                         continue;
@@ -663,6 +667,161 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_sky_phone_toolbar_and_picker_are_real_actions() {
+        let mut st = Studio::new("Sky picker".into(), Model::cube());
+        st.compact = true;
+        st.phone = true;
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let size = Vec2::new(390., 740.);
+        let bounds = Rect::from_min_size(Pos2::ZERO, size);
+        let run = |s: &mut Studio, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(bounds),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    s.begin_input(&ctx);
+                    s.phone_toolbar(ui);
+                    if !s.folded {
+                        s.properties(ui, true);
+                    }
+                    s.end_input(&ctx);
+                },
+            )
+        };
+        fn label(out: &egui::FullOutput, text: &str) -> Pos2 {
+            out.shapes
+                .iter()
+                .find_map(|shape| {
+                    if let egui::Shape::Text(t) = &shape.shape {
+                        if t.galley.text() == text {
+                            return Some(Rect::from_min_size(t.pos, t.galley.size()).center());
+                        }
+                    }
+                    None
+                })
+                .unwrap_or_else(|| panic!("Missing UI text {text}"))
+        }
+        let tap = |s: &mut Studio, point: Pos2| {
+            run(
+                s,
+                vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            )
+            .drop_without_applying_deltas();
+            run(
+                s,
+                vec![egui::Event::PointerButton {
+                    pos: point,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            )
+            .drop_without_applying_deltas();
+        };
+        let screen = run(&mut st, vec![]);
+        let tool = label(&screen, "Move");
+        screen.drop_without_applying_deltas();
+        tap(&mut st, tool);
+        let screen = run(&mut st, vec![]);
+        let sky = label(&screen, "Sky");
+        screen.drop_without_applying_deltas();
+        tap(&mut st, sky);
+        assert!(st.tool == Tool::Sky);
+        let screen = run(&mut st, vec![]);
+        let preset = label(&screen, "Cloud banks");
+        screen.drop_without_applying_deltas();
+        tap(&mut st, preset);
+        assert_eq!(st.model.sky.as_ref().unwrap().preset, "essential-cloud");
+        st.restore(false);
+        assert!(
+            st.model.sky.is_none(),
+            "Sky edits participate in native undo"
+        );
+    }
+
+    #[test]
+    #[ignore = "Set EXO_SKY_3D_PROOF_DIR to capture actual native Studio UI"]
+    fn scene_sky_studio_mobile_desktop_capture() {
+        use std::{collections::HashMap, sync::Arc};
+        let folder = std::path::PathBuf::from(std::env::var_os("EXO_SKY_3D_PROOF_DIR").unwrap());
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [Vec2::new(390., 844.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            if size.x < 500. {
+                ctx.set_os(egui::os::OperatingSystem::Android);
+            }
+            crate::theme::apply(&ctx);
+            let mut state = crate::export::effect_checks::fixture(400, 260, None);
+            state.layers.clear();
+            state.project.tracks.clear();
+            let mut model = bridge::build(&serde_json::json!({"preset":"park"})).unwrap();
+            model.sky = Some(crate::spatial::environment::Environment {
+                preset: "supreme-cumulus".to_owned(),
+                rotation: 0.,
+                ambient: 0.24,
+            });
+            crate::spatial::insert(&mut state, "Sky environment", model);
+            crate::spatial::edit(&mut state);
+            let st = state.studio.as_mut().unwrap();
+            st.tool = Tool::Sky;
+            st.folded = false;
+            st.view = [-8., -10., 55.];
+            let mut controls = FlyControls::default();
+            let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+            for i in 0..4 {
+                let frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        time: Some(i as f64 * 0.1),
+                        ..Default::default()
+                    },
+                    |ui| workspace(ui, &mut state, &mut controls),
+                );
+                for (&id, deltas) in &frame.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(im) = &delta.image;
+                        if let Some([x, y]) = delta.pos {
+                            if let Some(dst) = textures.get_mut(&id) {
+                                let dst = Arc::make_mut(dst);
+                                for j in 0..im.height() {
+                                    for k in 0..im.width() {
+                                        dst[(x + k, y + j)] = im[(k, j)];
+                                    }
+                                }
+                            }
+                        } else {
+                            textures.insert(id, im.clone());
+                        }
+                    }
+                }
+                if i == 3 {
+                    let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                    let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                    exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                        .unwrap();
+                    image::DynamicImage::ImageRgba8(pixels)
+                        .to_rgb8()
+                        .save(folder.join(format!("3D-sky-studio-{}.jpg", size.x as u32)))
+                        .unwrap();
+                }
+                frame.drop_without_applying_deltas();
+            }
+        }
+    }
 
     #[test]
     fn compact_layout_preserves_the_view_tools_and_tracks() {

@@ -304,3 +304,107 @@ fn shader_presets_are_exact_native_editable_settings() {
         assert_eq!(read["look"], look);
     });
 }
+
+#[test]
+fn native_scene_sky_mcp_render_camera_and_reopen() {
+    crate::server::with_temporary_library(|| {
+        let call = |name, args| {
+            let mut response = crate::server::test_mcp(name, args);
+            assert_eq!(response["isError"], false, "{name}: {response}");
+            response["structuredContent"].take()
+        };
+        let presets = call("scene_shader_presets", json!({}));
+        assert_eq!(
+            presets["skies"].as_array().unwrap().len(),
+            crate::sky::PRESETS.len()
+        );
+        let project = call(
+            "project_create",
+            json!({"title":"Native sky environment QA","width":400,"height":260,"fps":24}),
+        )["id"]
+            .clone();
+        let scene = call(
+            "scene3d_build",
+            json!({"project_id":project,"preset":"park","name":"Sky and geometry","end_frame":48,"actions":[{"op":"aspect","size":[400,260]},{"op":"camera","frame":0,"rotation":[-9.,0.,0.],"lens":55.},{"op":"camera","frame":24,"rotation":[-20.,65.,0.],"lens":55.}]}),
+        );
+        let layer = scene["layer_id"].clone();
+        let capture = |frame| {
+            let r = crate::server::test_mcp(
+                "project_preview",
+                json!({"project_id":project,"frame":frame,"max_size":400}),
+            );
+            assert_eq!(r["isError"], false, "{r}");
+            STANDARD
+                .decode(r["content"][1]["data"].as_str().unwrap())
+                .unwrap()
+        };
+        let before = capture(0);
+        let first = call(
+            "scene3d_edit",
+            json!({"project_id":project,"layer_id":layer,"revision":scene["revision"],"actions":[
+                {"op":"aspect","size":[400,260]},
+                {"op":"sky","settings":{"preset":"supreme-cumulus","rotation":0.0,"ambient":0.22}},
+                {"op":"camera","frame":0,"rotation":[-9.,0.,0.]},
+                {"op":"camera","frame":24,"rotation":[-20.,65.,0.]}
+            ]}),
+        );
+        assert_eq!(first["committed"], true);
+        let sunny = capture(0);
+        let turn = capture(24);
+        assert_ne!(before, sunny);
+        assert_ne!(sunny, turn);
+        let saved = call(
+            "scene3d_get",
+            json!({"project_id":project,"layer_id":layer}),
+        );
+        assert_eq!(saved["sky_supported"], true);
+        assert_eq!(saved["sky"]["preset"], "supreme-cumulus");
+        let second = call(
+            "scene3d_edit",
+            json!({"project_id":project,"layer_id":layer,"revision":first["revision"],"actions":[
+                {"op":"sky","settings":{"preset":"dusk-flame","rotation":-27.0,"ambient":0.36}}
+            ]}),
+        );
+        let dusk = capture(0);
+        assert_ne!(sunny, dusk);
+        let invalid = crate::server::test_mcp(
+            "scene3d_edit",
+            json!({"project_id":project,"layer_id":layer,"revision":second["revision"],"actions":[{"op":"sky","settings":{"preset":"unknown.invalid"}}]}),
+        );
+        assert_eq!(invalid["isError"], true);
+        assert_eq!(capture(0), dusk);
+        call(
+            "project_create",
+            json!({"title":"Other","width":192,"height":192,"fps":24}),
+        );
+        call("project_open", json!({"id":project}));
+        let saved = call(
+            "scene3d_get",
+            json!({"project_id":project,"layer_id":layer}),
+        );
+        assert_eq!(saved["sky"]["preset"], "dusk-flame");
+        assert_eq!(capture(0), dusk);
+        let clear = call(
+            "scene3d_edit",
+            json!({"project_id":project,"layer_id":layer,"revision":saved["revision"],"actions":[{"op":"sky","settings":null}]}),
+        );
+        assert_eq!(clear["committed"], true);
+        assert_ne!(capture(0), dusk);
+        if let Some(dir) = std::env::var_os("EXO_SKY_3D_PROOF_DIR") {
+            let dir = PathBuf::from(dir);
+            fs::create_dir_all(&dir).unwrap();
+            for (name, bytes) in [
+                ("3D-sky-before", before),
+                ("3D-sky-sunny", sunny),
+                ("3D-sky-turn", turn),
+                ("3D-sky-dusk", dusk),
+            ] {
+                image::load_from_memory(&bytes)
+                    .unwrap()
+                    .to_rgb8()
+                    .save(dir.join(format!("{name}.jpg")))
+                    .unwrap();
+            }
+        }
+    });
+}

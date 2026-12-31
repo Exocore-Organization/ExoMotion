@@ -147,7 +147,17 @@ pub(super) fn run(name: &str, args: &Value) -> Result<Value, String> {
         | "model_library_open" | "model_import" | "media3d_import" | "story_asset_open" => {
             "3D scene updated"
         }
-        "rig2d_create" | "rig2d_pose" | "rig2d_pose_sequence" | "rig2d_add" => {
+        "portrait_create"
+        | "portrait_points_set"
+        | "portrait_pose_set"
+        | "portrait_motion"
+        | "portrait_settings" => "Portrait rig updated",
+        "sky_replacement_set" | "sky_mask_refine" => "Sky replacement updated",
+        "image_remove_background"
+        | "image_remove_character"
+        | "image_enhance"
+        | "image_mask_refine" => "Image Studio updated",
+        "rig2d_create" | "rig2d_pose" | "rig2d_pose_sequence" | "rig2d_motion" | "rig2d_add" => {
             "2D character rig updated"
         }
         "exojoint_compile" => "2D rig compiled",

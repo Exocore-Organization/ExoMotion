@@ -47,6 +47,7 @@ fn draw_inner(
     state: &mut EditorState,
     videos: Option<&mut crate::media::Videos>,
 ) {
+    crate::inspector::sky_refine_ui::prune(ui.ctx(), state);
     let area = ui.available_rect_before_wrap();
     let palette = theme::palette();
     let p_area = ui.painter_at(area);
@@ -69,7 +70,11 @@ fn draw_inner(
         before = crate::preview::null_bar(ui, state, bar);
         bounds.min.y = bar.bottom();
     }
-    let stage = editor_stage(bounds, aspect, phone, state.zoom_pct);
+    let hud = canvas_hud_rect(bounds, tools);
+    let over_hud = canvas_hud_input(ui, state, bounds, hud);
+    let navigating = canvas_gesture(ui, state, bounds, hud);
+    let stage =
+        editor_stage(bounds, aspect, phone, state.zoom_pct).translate(canvas_offset(state, bounds));
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("transform-stage"), stage));
     let clip = ui.clip_rect();
     ui.set_clip_rect(clip.intersect(bounds).intersect(stage));
@@ -90,7 +95,33 @@ fn draw_inner(
 
     let rig = crate::preview::null_frame(state, before);
     if let Some(videos) = videos {
-        if before {
+        let sky_source_view = state.tab == crate::state::InspectorTab::SkyReplacement
+            && state.selected().is_some_and(crate::sky::is_motion_media);
+        if sky_source_view {
+            // A cached composition can display an old texture while the
+            // editable source decoder is on another frame. Only enable a
+            // source-space video brush after this requested frame is ready.
+            let ready = videos.update(ui.ctx(), state);
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    egui::Id::unique("sky-brush-decoded-ready"),
+                    (
+                        state.project.id.clone(),
+                        state.frame(state.playhead_sec),
+                        ready,
+                    ),
+                )
+            });
+            draw_layer_tree(
+                &p,
+                stage,
+                &state.layers,
+                state.playhead_sec,
+                false,
+                &state.image_previews,
+                &rig,
+            );
+        } else if before {
             // Never read or store a comparison under the real frame's cache key.
             videos.update(ui.ctx(), state);
             draw_layer_tree(
@@ -117,13 +148,56 @@ fn draw_inner(
         );
     }
 
+    if navigating || over_hud {
+        ui.set_clip_rect(clip.intersect(bounds));
+        if state.tab == crate::state::InspectorTab::ImageStudio {
+            crate::inspector::image_studio_ui::refinement_stage(ui, state, bounds, false);
+        }
+        if state.tab == crate::state::InspectorTab::SkyReplacement {
+            crate::inspector::sky_refine_ui::stage(ui, state, bounds, false);
+        }
+        ui.set_clip_rect(clip);
+        if tools {
+            crate::preview::rail(ui, state, side);
+        }
+        paint_canvas_hud(ui, state, hud);
+        return;
+    }
     if state.null_preview {
         ui.set_clip_rect(clip);
         crate::playback::overlay(&p_area, bounds.min + Vec2::splat(8.));
         if tools {
             crate::preview::rail(ui, state, side);
         }
+        paint_canvas_hud(ui, state, hud);
         return;
+    }
+    if state.tab == crate::state::InspectorTab::ImageStudio {
+        ui.set_clip_rect(clip.intersect(bounds));
+        if crate::inspector::image_studio_ui::refinement_stage(ui, state, bounds, true) {
+            ui.set_clip_rect(clip);
+            paint_canvas_hud(ui, state, hud);
+            return;
+        }
+        ui.set_clip_rect(clip.intersect(bounds).intersect(stage));
+    }
+    if state.tab == crate::state::InspectorTab::SkyReplacement {
+        ui.set_clip_rect(clip.intersect(bounds));
+        if crate::inspector::sky_refine_ui::stage(ui, state, bounds, true) {
+            ui.set_clip_rect(clip);
+            paint_canvas_hud(ui, state, hud);
+            return;
+        }
+        ui.set_clip_rect(clip.intersect(bounds).intersect(stage));
+    }
+    if state.tab == crate::state::InspectorTab::Portrait {
+        ui.set_clip_rect(clip.intersect(bounds));
+        if crate::inspector::portrait_ui::stage(ui, state, stage, bounds, &rig) {
+            ui.set_clip_rect(clip);
+            paint_canvas_hud(ui, state, hud);
+            return;
+        }
+        ui.set_clip_rect(clip.intersect(bounds).intersect(stage));
     }
     let drawing_mode = state.tab == crate::state::InspectorTab::Drawing;
     let drawing_target = drawing_mode
@@ -151,13 +225,6 @@ fn draw_inner(
         ui.make_persistent_id("stage"),
         Sense::click_and_drag(),
     );
-    if pinch_layer(ui, state, stage, stage_response.rect, &rig, drawing_mode) {
-        ui.set_clip_rect(clip);
-        if tools {
-            crate::preview::rail(ui, state, side);
-        }
-        return;
-    }
     if state.sample_color
         && ((!drawing_target
             && !crate::text_tool::editing(state)
@@ -372,6 +439,7 @@ fn draw_inner(
     if tools {
         crate::preview::rail(ui, state, side);
     }
+    paint_canvas_hud(ui, state, hud);
 }
 
 fn draw_art(
@@ -1633,105 +1701,267 @@ fn point_in_polygon(point: Pos2, polygon: &[Pos2]) -> bool {
 /// pointer must not hit-test a different layer or start a one-finger drag.
 #[derive(Clone, Debug)]
 pub(crate) struct Pinch {
-    target: Option<String>,
-    recorded: bool,
+    zoom: f32,
 }
 
-fn pinch_layer(
-    ui: &egui::Ui,
+/// Canvas navigation is separate from layer transforms and also applies to
+/// drawing/portrait/refinement tools. A lock consumes gestures without edits.
+pub(crate) fn canvas_offset(state: &EditorState, bounds: Rect) -> Vec2 {
+    egui::vec2(
+        state.canvas_pan[0] * bounds.width(),
+        state.canvas_pan[1] * bounds.height(),
+    )
+}
+pub(crate) fn zoom_canvas(
     state: &mut EditorState,
-    stage: Rect,
-    hit: Rect,
-    rig: &crate::rig::Frame,
-    drawing: bool,
-) -> bool {
+    new: u16,
+    bounds: Rect,
+    anchor: Pos2,
+    delta: Vec2,
+) {
+    if state.canvas_locked {
+        return;
+    }
+    let old = state.zoom_pct.max(1) as f32;
+    let new = new.clamp(40, 800);
+    let center = bounds.center() + canvas_offset(state, bounds);
+    let new_center = anchor + (center - (anchor - delta)) * (new as f32 / old);
+    state.zoom_pct = new;
+    state.canvas_pan = if new <= 100 {
+        [0., 0.]
+    } else {
+        let v = (new_center - bounds.center()) / bounds.size().max(Vec2::splat(1.));
+        let limit = (new as f32 / 100. + 0.25).clamp(1., 8.);
+        [v.x.clamp(-limit, limit), v.y.clamp(-limit, limit)]
+    };
+}
+pub(crate) fn reset_canvas(state: &mut EditorState) {
+    if !state.canvas_locked {
+        state.zoom_pct = 100;
+        state.canvas_pan = [0., 0.];
+    }
+}
+fn canvas_gesture(ui: &egui::Ui, state: &mut EditorState, bounds: Rect, hud: Rect) -> bool {
     let Some(touch) = ui.input(|i| i.multi_touch()) else {
-        if state.pinch.is_none() {
-            return false;
+        if state.pinch.is_some() {
+            if ui.input(|i| !i.any_touches() || !i.focused) {
+                state.pinch = None;
+            }
+            return true;
         }
-        if ui.input(|i| !i.any_touches() || !i.focused) {
-            state.pinch = None;
+        // Desktop trackpad/ctrl-scroll uses the same zoom anchor.
+        if let Some(at) = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| bounds.contains(*p) && !hud.contains(*p))
+        {
+            let factor = ui.input(|i| i.zoom_delta());
+            if !state.canvas_locked
+                && factor.is_finite()
+                && (factor - 1.).abs() > 0.001
+                && !egui::Popup::is_any_open(ui.ctx())
+            {
+                let next = (state.zoom_pct as f32 * factor).round().clamp(40., 800.) as u16;
+                zoom_canvas(state, next, bounds, at, Vec2::ZERO);
+                return true;
+            }
         }
-        return true;
+        return false;
     };
     if state.pinch.is_none() {
-        if !hit.contains(touch.center_pos) || egui::Popup::is_any_open(ui.ctx()) {
+        if !bounds.contains(touch.center_pos)
+            || hud.contains(touch.center_pos)
+            || egui::Popup::is_any_open(ui.ctx())
+        {
             return false;
         }
-        let target = if state.null_preview
-            || state.is_multi()
-            || state.sample_color
-            || drawing
-            || crate::text_tool::editing(state)
-            || crate::vector::editing(state)
-            || state.playing
-        {
-            None
-        } else {
-            let eligible = |l: &Layer| {
-                l.visible
-                    && !crate::audio::is_audio(l)
-                    && l.kind != LayerKind::Camera
-                    && !rig.behind_camera(l)
-                    && (l.start_sec..l.end_sec).contains(&state.playhead_sec)
-            };
-            let selected = state.selected().filter(|l| eligible(l));
-            let target = selected.or_else(|| {
-                state.active_layers().iter().find(|l| {
-                    eligible(l)
-                        && layer_contains_point(
-                            l,
-                            stage,
-                            touch.center_pos,
-                            rig,
-                            state.playhead_sec,
-                            false,
-                        )
-                })
-            });
-            target.map(|l| l.id.clone())
-        };
-        let recorded = state
-            .viewport_drag
-            .take()
-            .is_some_and(|d| Some(d.layer_id) == target);
-        if target.is_some() && target != state.selected_layer {
-            state.select_layer(target.clone());
-        }
-        state.pinch = Some(Pinch { target, recorded });
+        state.viewport_drag = None;
+        state.pinch = Some(Pinch {
+            zoom: state.zoom_pct as f32,
+        });
+        crate::inspector::image_studio_ui::end_brush_gesture(ui.ctx());
+        // First two-finger frame just acquires the gesture, no initial jump.
+        return true;
     }
-    let pinch = state.pinch.as_ref().unwrap();
-    let factor = touch.zoom_delta;
-    if pinch.target.is_none()
-        || pinch.target != state.selected_layer
+    if state.canvas_locked
         || touch.num_touches != 2
-        || !factor.is_finite()
-        || factor <= 0.
-        || factor == 1.
-        || state.playing
-        || state.null_preview
+        || !touch.zoom_delta.is_finite()
+        || touch.zoom_delta <= 0.
     {
         return true;
     }
-    let Some(l) = state.selected() else {
-        return true;
+    let p = state.pinch.as_mut().unwrap();
+    p.zoom = (p.zoom * touch.zoom_delta).clamp(40., 800.);
+    let next = p.zoom.round() as u16;
+    let delta = if touch.translation_delta.is_finite() {
+        touch.translation_delta
+    } else {
+        Vec2::ZERO
     };
-    let scale = l.scale.map(|v| (v * factor).clamp(0.02, 4.));
-    if scale == l.scale {
-        return true;
-    }
-    if !pinch.recorded {
-        state.record_history();
-        state.pinch.as_mut().unwrap().recorded = true;
-    }
-    let (time, tol) = (state.playhead_sec, 0.5 / state.fps());
-    let layer = state.selected_mut().unwrap();
-    let before = layer.pose();
-    layer.scale = scale;
-    layer.update_pose_keys(time, tol);
-    layer.transform_contents(before, stage.width() / stage.height().max(1.));
-    state.dirty = true;
+    zoom_canvas(state, next, bounds, touch.center_pos, delta);
+    ui.ctx().request_repaint();
     true
+}
+const HUD_W: f32 = 167.;
+const HUD_H: f32 = 30.;
+fn canvas_hud_rect(bounds: Rect, rail: bool) -> Rect {
+    let right = bounds.right() - if rail { 56. } else { 6. };
+    let width = HUD_W.min((right - bounds.left() - 6.).max(94.));
+    Rect::from_min_size(
+        Pos2::new(right - width, bounds.top() + 6.),
+        Vec2::new(width, HUD_H),
+    )
+}
+fn hud_cells(rect: Rect) -> [Rect; 4] {
+    let widths = [0.29, 0.19, 0.33, 0.19];
+    let mut cursor = rect.left();
+    std::array::from_fn(|i| {
+        let w = rect.width() * widths[i];
+        let x = cursor;
+        cursor += w;
+        Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(w, rect.height()))
+    })
+}
+fn canvas_hud_input(ui: &mut egui::Ui, state: &mut EditorState, bounds: Rect, hud: Rect) -> bool {
+    let cells = hud_cells(hud);
+    // The HUD overlays the canvas. Capture its press/release explicitly so
+    // a previous frame's full-stage response cannot steal a button click.
+    let (pos, pressed, released, down, multi) = ui.input(|i| {
+        (
+            i.pointer.interact_pos().or(i.pointer.hover_pos()),
+            i.pointer.button_pressed(egui::PointerButton::Primary),
+            i.pointer.button_released(egui::PointerButton::Primary),
+            i.pointer.primary_down(),
+            i.multi_touch().is_some(),
+        )
+    });
+    let hit = pos.and_then(|p| cells.iter().position(|r| r.contains(p)));
+    let was = state.canvas_hud_pressed.is_some();
+    if multi {
+        state.canvas_hud_pressed = None;
+    } else {
+        if pressed {
+            state.canvas_hud_pressed = hit;
+        }
+        if released {
+            if let Some(i) = state.canvas_hud_pressed.take().filter(|i| Some(*i) == hit) {
+                match i {
+                    0 => {
+                        state.canvas_locked = !state.canvas_locked;
+                        state.viewport_drag = None;
+                        state.status = Some(if state.canvas_locked {
+                            "Canvas view locked".into()
+                        } else {
+                            "Canvas zoom unlocked".into()
+                        });
+                    }
+                    1 => zoom_canvas(
+                        state,
+                        state.zoom_pct.saturating_sub(10),
+                        bounds,
+                        bounds.center(),
+                        Vec2::ZERO,
+                    ),
+                    2 => reset_canvas(state),
+                    _ => zoom_canvas(
+                        state,
+                        state.zoom_pct.saturating_add(10),
+                        bounds,
+                        bounds.center(),
+                        Vec2::ZERO,
+                    ),
+                }
+            }
+        } else if !down {
+            state.canvas_hud_pressed = None;
+        }
+    }
+    for (i, r) in cells.into_iter().enumerate() {
+        let tips = [
+            "Lock / unlock canvas zoom and pan",
+            "Zoom out",
+            "Reset canvas to fit",
+            "Zoom in",
+        ];
+        ui.interact(r, egui::Id::unique(("canvas-nav-hover", i)), Sense::hover())
+            .on_hover_text(tips[i]);
+    }
+    hit.is_some() || was || state.canvas_hud_pressed.is_some()
+}
+fn paint_canvas_hud(ui: &egui::Ui, state: &EditorState, hud: Rect) {
+    let p = theme::palette();
+    let paint = ui.painter_at(hud);
+    paint.rect_filled(hud, 8., Color32::from_rgba_unmultiplied(17, 22, 34, 226));
+    paint.rect_stroke(
+        hud,
+        8.,
+        Stroke::new(1., Color32::from_white_alpha(42)),
+        egui::StrokeKind::Inside,
+    );
+    let cells = hud_cells(hud);
+    let c = if state.canvas_locked {
+        p.accent
+    } else {
+        p.text
+    };
+    let lock = cells[0];
+    let x = lock.left() + 11.;
+    let y = lock.center().y;
+    let pad = Rect::from_center_size(Pos2::new(x, y + 2.), Vec2::new(10., 8.));
+    paint.rect_stroke(pad, 2., Stroke::new(1.2, c), egui::StrokeKind::Inside);
+    let top = y - 6.;
+    paint.add(Shape::line(
+        if state.canvas_locked {
+            vec![
+                Pos2::new(x - 3.5, y - 2.),
+                Pos2::new(x - 3.5, top + 2.),
+                Pos2::new(x - 1.5, top),
+                Pos2::new(x + 1.5, top),
+                Pos2::new(x + 3.5, top + 2.),
+                Pos2::new(x + 3.5, y - 2.),
+            ]
+        } else {
+            vec![
+                Pos2::new(x - 3.5, y - 2.),
+                Pos2::new(x - 3.5, top + 2.),
+                Pos2::new(x - 1.5, top),
+                Pos2::new(x + 2., top),
+                Pos2::new(x + 4., top + 2.),
+            ]
+        },
+        Stroke::new(1.2, c),
+    ));
+    paint.text(
+        Pos2::new(lock.left() + 20., y),
+        Align2::LEFT_CENTER,
+        if state.canvas_locked { "Lock" } else { "Free" },
+        theme::font_medium(9.5),
+        c,
+    );
+    let text = if state.canvas_locked {
+        p.text_dim
+    } else {
+        p.text
+    };
+    for (i, label) in [
+        (1, "−".to_owned()),
+        (2, format!("{}%", state.zoom_pct)),
+        (3, "+".to_owned()),
+    ] {
+        paint.line_segment(
+            [
+                cells[i].left_top() + Vec2::Y * 5.,
+                cells[i].left_bottom() - Vec2::Y * 5.,
+            ],
+            Stroke::new(0.7, Color32::from_white_alpha(25)),
+        );
+        paint.text(
+            cells[i].center(),
+            Align2::CENTER_CENTER,
+            label,
+            theme::font_medium(if i == 2 { 11. } else { 18. }),
+            text,
+        );
+    }
 }
 
 fn viewport_drag(
@@ -2555,6 +2785,22 @@ fn draw_layer(
         LayerKind::Group => {}
         LayerKind::Media => {
             if let Some((texture, dimensions)) = previews.get(texture_key) {
+                // Sky replacement uses the original decoded source, before
+                // portrait deformation and the rest of the native effects.
+                if layer.sky_replacement.is_none() {
+                    crate::sky::replace::release_texture(painter.ctx(), texture_key);
+                }
+                let sky_texture = layer.sky_replacement.as_ref().and_then(|settings| {
+                    crate::sky::replace::texture(
+                        painter.ctx(),
+                        layer,
+                        texture_key,
+                        texture,
+                        settings,
+                        frame.round() as i64,
+                    )
+                });
+                let texture = sky_texture.as_ref().unwrap_or(texture);
                 let view = &layer.media_display;
                 let mut uv = if view.fit == FillMediaFit::Cover {
                     cover_uv(size, dimensions)
@@ -2567,22 +2813,57 @@ fn draw_layer(
                 if view.flip_y {
                     std::mem::swap(&mut uv.min.y, &mut uv.max.y);
                 }
-                draw_textured_shape(
-                    painter,
-                    center,
-                    if view.fit == FillMediaFit::Contain {
+                if let Some(portrait) = &layer.portrait {
+                    let actual_size = if view.fit == FillMediaFit::Contain {
                         fit_image_size(size, dimensions)
                     } else {
                         size
-                    },
-                    media_rotation,
-                    "Rectangle",
-                    MediaStyle {
-                        texture_id: texture.id(),
+                    };
+                    let time = frame / metrics.0.max(1.);
+                    let mesh = crate::portrait::mesh(
+                        portrait,
+                        texture.id(),
+                        center,
+                        actual_size,
+                        media_rotation,
                         uv,
-                        opacity: layer.opacity,
-                    },
-                );
+                        layer.opacity,
+                        time,
+                    );
+                    let refined = crate::portrait::expressions::meshes(
+                        painter,
+                        portrait,
+                        &layer.id,
+                        &mesh,
+                        center,
+                        actual_size,
+                        media_rotation,
+                        uv,
+                        layer.opacity,
+                        time,
+                    );
+                    painter.add(Shape::mesh(mesh));
+                    for patch in refined {
+                        painter.add(Shape::mesh(patch));
+                    }
+                } else {
+                    draw_textured_shape(
+                        painter,
+                        center,
+                        if view.fit == FillMediaFit::Contain {
+                            fit_image_size(size, dimensions)
+                        } else {
+                            size
+                        },
+                        media_rotation,
+                        "Rectangle",
+                        MediaStyle {
+                            texture_id: texture.id(),
+                            uv,
+                            opacity: layer.opacity,
+                        },
+                    );
+                }
             }
         }
     }

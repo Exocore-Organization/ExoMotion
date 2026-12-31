@@ -1593,6 +1593,11 @@ pub(crate) fn draw_layers(
                             ));
                         }
                     };
+                    if let Some(r) = &layer.portrait {
+                        for k in &r.keys {
+                            ghost(layer.start_sec + k.time - r.offset_sec);
+                        }
+                    }
                     for k in &layer.transform_keyframes {
                         if state.tab != InspectorTab::Transform
                             || k.channel != state.transform_channel
@@ -1719,6 +1724,13 @@ pub(crate) fn draw_layers(
                             .iter()
                             .filter(|k| k.tab == state.border_shadow_tab)
                             .for_each(|k| mark(k.time_sec)),
+                        InspectorTab::Portrait => {
+                            if let Some(r) = &layer.portrait {
+                                for k in &r.keys {
+                                    mark(layer.start_sec + k.time - r.offset_sec);
+                                }
+                            }
+                        }
                         InspectorTab::Effects => {
                             if let Some(e) = layer
                                 .effects

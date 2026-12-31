@@ -1,6 +1,6 @@
 //! Project files store seconds and media offsets in ms. Keep editing decisions
 //! in composition frames, converting only at the layer and decoder boundaries.
-use super::{find_layer_mut, EditorSnapshot, EditorState, Layer, LayerKind};
+use super::{find_layer, find_layer_mut, EditorSnapshot, EditorState, Layer, LayerKind};
 use crate::audio::SourceClock;
 use exomotion_shared::project::{MediaKind, Project};
 
@@ -261,6 +261,25 @@ impl EditorState {
                             *t = (*original as f64 + seconds) as f32;
                         }
                     });
+                }
+                if drag.edge == Edge::Start {
+                    if let (Some(r), Some(original)) = (
+                        &mut layer.portrait,
+                        find_layer(&drag.before.layers, &drag.id).and_then(|l| l.portrait.as_ref()),
+                    ) {
+                        r.offset_sec = original.offset_sec + start - drag.original[0] as f32 / fps;
+                    }
+                    if let Some(original) = find_layer(&drag.before.layers, &drag.id)
+                        .and_then(|l| l.sky_replacement.as_ref())
+                    {
+                        let mut cfg = original.clone();
+                        crate::sky::brush::rebase(
+                            &mut cfg.strokes,
+                            range[0] - drag.original[0],
+                            None,
+                        );
+                        layer.sky_replacement = Some(cfg);
+                    }
                 }
                 layer.start_sec = start;
                 layer.end_sec = end;

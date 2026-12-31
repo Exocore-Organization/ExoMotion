@@ -201,6 +201,9 @@ fn allowed(tool: &str) -> bool {
         || super::transfer::handles(tool)
         || super::scene::handles(tool)
         || super::rig2d::handles(tool)
+        || super::portrait::handles(tool)
+        || super::sky::handles(tool)
+        || super::image_studio::handles(tool)
         || super::exojoint::handles(tool)
         || (super::templates::handles(tool) && tool != "template_delete")
         || matches!(
@@ -394,6 +397,15 @@ mod tests {
             "media_list",
             "media_upload",
             "marker_add",
+            "portrait_create",
+            "portrait_get",
+            "sky_presets_list",
+            "sky_replacement_set",
+            "sky_mask_refine",
+            "image_enhance",
+            "image_remove_background",
+            "image_remove_character",
+            "image_mask_refine",
         ] {
             assert!(names.iter().any(|t| t["name"] == name), "{name}");
         }

@@ -519,6 +519,9 @@ fn mcp_all_tools_over_http() {
     assert!(starter["stats"]["triangles"].as_u64().unwrap() > 40);
     studio_workflow(&mut tool);
     super::rig2d::exercise(&mut tool);
+    super::portrait::exercise(&mut tool);
+    super::image_studio::exercise(&mut tool);
+    super::sky::exercise(&mut tool);
     let expected: BTreeSet<_> = catalog
         .as_array()
         .unwrap()
@@ -1868,6 +1871,21 @@ fn task_skills_execute_against_isolated_mcp_projects() {
             );
             ids.insert("$B", b["layer"]["id"].clone());
             let a = match skill.topic {
+                "portrait" | "sky" | "image_studio" => {
+                    // Independent synthetic RGBA fixture; no private media or network access.
+                    let image = image::RgbaImage::from_fn(96, 96, |x, y| {
+                        if (28..68).contains(&x) && (18..86).contains(&y) {
+                            image::Rgba([190, 115, 75, 255])
+                        } else if y < 56 {
+                            image::Rgba([92, 172, 227, 255])
+                        } else {
+                            image::Rgba([68, 115, 56, 255])
+                        }
+                    });
+                    let mut png = std::io::Cursor::new(Vec::new());
+                    image::DynamicImage::ImageRgba8(image).write_to(&mut png, image::ImageFormat::Png).unwrap();
+                    call("image_add", json!({"name":"Synthetic guide fixture","data_url":format!("data:image/png;base64,{}",STANDARD.encode(png.into_inner()))}))["layer_id"].clone()
+                }
                 "audio" | "video" => {
                     let data = STANDARD.encode(include_bytes!("silent.mp4"));
                     let clip = call(
@@ -1920,8 +1938,17 @@ fn task_skills_execute_against_isolated_mcp_projects() {
                 }
                 let result = call(name, args.take());
                 match name {
+                    "portrait_create" => {
+                        ids.insert("$RIG", result["layer_id"].clone());
+                    }
+                    "image_remove_background" => {
+                        ids.insert("$CUTOUT", result["layer_id"].clone());
+                    }
                     "scene3d_create" => {
                         ids.insert("$SCENE", result["layer_id"].clone());
+                        ids.insert("$REV", result["revision"].clone());
+                    }
+                    "scene3d_edit" if result["committed"] == true => {
                         ids.insert("$REV", result["revision"].clone());
                     }
                     "layer_add" => {

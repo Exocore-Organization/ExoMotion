@@ -172,11 +172,7 @@ fn draw_desktop_navigation(
     let nav_gap = if compact { 8.0 } else { 16.0 };
     let settings_height = if compact { 40.0 } else { 42.0 };
     let profile_height = if collapsed {
-        if compact {
-            42.0
-        } else {
-            48.0
-        }
+        if compact { 42.0 } else { 48.0 }
     } else if compact {
         54.0
     } else {
@@ -2361,7 +2357,7 @@ fn responsive_editor_widths(editor_width: f32) -> EditorPanelWidths {
 
 fn selection_header(ui: &mut egui::Ui, state: &mut EditorState) -> bool {
     use state::{GroupMode::*, LayerAlignment::*};
-    use widgets::{header_button as action, Icon};
+    use widgets::{Icon, header_button as action};
     let p = theme::palette();
     if state.is_multi() {
         let w = ui.available_width();
@@ -2525,6 +2521,10 @@ fn update_inspector_selection(
                 | InspectorTab::Audio
                 | InspectorTab::Add
                 | InspectorTab::Transform
+                | InspectorTab::Rig
+                | InspectorTab::Portrait
+                | InspectorTab::ImageStudio
+                | InspectorTab::SkyReplacement
         ) {
             *tab = InspectorTab::LayerActions;
         }
@@ -2978,6 +2978,10 @@ impl MotionApp {
             return;
         };
         crate::media::poll(ctx, state);
+        inspector::image_studio_ui::poll(ctx, state);
+        if state.tab != InspectorTab::Add || !state.inspector_open {
+            inspector::insert_menu::clear(ctx, state);
+        }
         let mut voice = std::mem::take(&mut state.voice_panel);
         voice.poll_editor(ctx, state);
         if voice.is_open() {
@@ -3221,11 +3225,14 @@ impl MotionApp {
                             ui.allocate_exact_size(Vec2::new(34., 30.), egui::Sense::hover());
                         crate::preview::view_modes(ui, state, null, quality);
                         let (zoom_in, zoom_out) = widgets::zoom_pill(ui, state.zoom_pct);
-                        if zoom_in {
-                            state.zoom_pct = state.zoom_pct.saturating_add(10).min(300);
+                        if zoom_in && !state.canvas_locked {
+                            state.zoom_pct = state.zoom_pct.saturating_add(10).min(800);
                         }
-                        if zoom_out {
+                        if zoom_out && !state.canvas_locked {
                             state.zoom_pct = state.zoom_pct.saturating_sub(10).max(40);
+                            if state.zoom_pct <= 100 {
+                                state.canvas_pan = [0., 0.];
+                            }
                         }
                         ui.add_space(11.0);
                         let can_undo = !state.undo_stack.is_empty();
@@ -3347,38 +3354,41 @@ impl MotionApp {
                         use widgets::Icon;
                         if state.tab == InspectorTab::Add && state.inspector_open {
                             use state::AddSubTab;
-                            egui::ScrollArea::vertical().show(ui, |ui| {
-                                for (tab, icon, label) in [
-                                    (AddSubTab::Shape, Icon::EditShape, "Shape"),
-                                    (AddSubTab::Media, Icon::Media, "Media"),
-                                    (AddSubTab::Audio, Icon::Music, "Audio"),
-                                    (AddSubTab::Object, Icon::Null, "Object"),
-                                    (AddSubTab::Scene, Icon::Polygon, "3D"),
-                                    (AddSubTab::Template, Icon::Template, "Template"),
-                                    (AddSubTab::Packs, Icon::Layers, "Packs"),
-                                ] {
-                                    if widgets::tab_button(ui, icon, label, state.add_tab == tab)
+                            egui::ScrollArea::vertical()
+                                .id_salt("desktop-insert-tool-rail")
+                                .show(ui, |ui| {
+                                    for (tab, icon, label) in [
+                                        (AddSubTab::Shape, Icon::EditShape, "Shape"),
+                                        (AddSubTab::Media, Icon::Media, "Media"),
+                                        (AddSubTab::Audio, Icon::Music, "Audio"),
+                                        (AddSubTab::Object, Icon::Null, "Object"),
+                                        (AddSubTab::Scene, Icon::Polygon, "3D"),
+                                        (AddSubTab::Template, Icon::Template, "Text FX"),
+                                        (AddSubTab::Packs, Icon::Layers, "Packs"),
+                                    ] {
+                                        if widgets::tab_button(
+                                            ui,
+                                            icon,
+                                            label,
+                                            state.add_tab == tab
+                                                && inspector::insert_menu::active(ui.ctx(), state)
+                                                    .is_none(),
+                                        )
                                         .clicked()
-                                    {
-                                        if tab == AddSubTab::Packs {
-                                            state.media_browser.reset_template_packs();
+                                        {
+                                            inspector::insert_menu::select_tab(
+                                                ui.ctx(),
+                                                state,
+                                                tab,
+                                            );
                                         }
-                                        state.add_tab = tab;
                                     }
-                                }
-                                ui.add_space(
-                                    (ui.clip_rect().bottom() - ui.cursor().top() - 220.).max(0.),
-                                );
-                                for (icon, label) in [
-                                    (Icon::Drawing, "Draw"),
-                                    (Icon::Polygon, "Vector"),
-                                    (Icon::Text, "Text"),
-                                ] {
-                                    if widgets::tab_button(ui, icon, label, false).clicked() {
-                                        inspector::insert_tool(state, icon);
+                                    ui.separator();
+                                    ui.spacing_mut().item_spacing.y = 3.;
+                                    for group in inspector::insert_menu::Group::ALL {
+                                        inspector::insert_menu::rail_header(ui, state, group, 43.);
                                     }
-                                }
-                            });
+                                });
                             return;
                         }
                         let kind = state.selected().map(|l| l.kind);
@@ -4094,10 +4104,10 @@ pub(crate) use startup::run as run_native;
 #[cfg(test)]
 mod responsive_layout_tests {
     use super::{
-        content_layout_widths, content_side_padding, desktop_header_control_rects,
-        draw_settings_drawer, is_mobile_layout, project_grid_layout, responsive_editor_widths,
-        sidebar_collapsed_for_width, started_grid_layout, update_inspector_selection, MotionApp,
-        CONTENT_SIDE_PADDING,
+        CONTENT_SIDE_PADDING, MotionApp, content_layout_widths, content_side_padding,
+        desktop_header_control_rects, draw_settings_drawer, is_mobile_layout, project_grid_layout,
+        responsive_editor_widths, sidebar_collapsed_for_width, started_grid_layout,
+        update_inspector_selection,
     };
     use crate::state::InspectorTab;
     use crate::theme::ThemeMode;
@@ -4544,7 +4554,7 @@ mod editor_checks {
     }
 
     #[test]
-    fn phone_pinch_resizes_picked_art_once_without_changing_view_or_time() {
+    fn phone_canvas_pinch_zooms_unlocked_and_never_resizes_art() {
         use egui::{Event, TouchPhase};
         let ctx = egui::Context::default();
         theme::apply(&ctx);
@@ -4618,19 +4628,72 @@ mod editor_checks {
             size,
             vec![touch(1, TouchPhase::End, -40.), press(false)],
         );
-        let s = app.editor.as_mut().unwrap();
-        assert!(s.pinch.is_none());
-        assert_eq!(s.selected_layer.as_ref(), Some(&id));
-        let layer = s.selected().unwrap();
-        assert_eq!((layer.start_sec, layer.end_sec), range);
-        assert_eq!(s.zoom_pct, 100);
-        assert!(!s.stage_tools);
-        assert_eq!(s.undo_stack.len(), history + 1);
-        for (v, b) in layer.scale.iter().zip(original) {
-            assert!((v - 2. * b).abs() < 0.001, "{v} {b}");
+        {
+            let s = app.editor.as_ref().unwrap();
+            assert!(s.pinch.is_none());
+            assert_eq!(s.selected_layer.as_ref(), Some(&id));
+            assert_eq!(s.selected().unwrap().scale, original);
+            assert_eq!(
+                (
+                    s.selected().unwrap().start_sec,
+                    s.selected().unwrap().end_sec
+                ),
+                range
+            );
+            assert_eq!(s.zoom_pct, 200);
+            assert_eq!(s.undo_stack.len(), history);
+            assert!(!s.stage_tools);
         }
-        s.undo();
-        assert_eq!(s.layers[0].scale, original);
+        let lock = phone_label(&ctx, &mut app, size, "Free");
+        phone_gesture(&ctx, &mut app, size, lock, lock);
+        assert!(app.editor.as_ref().unwrap().canvas_locked);
+        let at = center();
+        let touch = |id, phase, x: f32| Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos: at + Vec2::X * x,
+            force: None,
+        };
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                touch(1, TouchPhase::Start, -20.),
+                touch(2, TouchPhase::Start, 20.),
+            ],
+        );
+        for dist in [25., 35., 45.] {
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    touch(1, TouchPhase::Move, -dist),
+                    touch(2, TouchPhase::Move, dist),
+                ],
+            );
+        }
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                touch(1, TouchPhase::End, -45.),
+                touch(2, TouchPhase::End, 45.),
+            ],
+        );
+        let state = app.editor.as_ref().unwrap();
+        assert_eq!(state.zoom_pct, 200);
+        assert_eq!(state.selected().unwrap().scale, original);
+        assert_eq!(state.undo_stack.len(), history);
+        let lock = phone_label(&ctx, &mut app, size, "Lock");
+        phone_gesture(&ctx, &mut app, size, lock, lock);
+        assert!(!app.editor.as_ref().unwrap().canvas_locked);
+        let reset = phone_label(&ctx, &mut app, size, "200%");
+        phone_gesture(&ctx, &mut app, size, reset, reset);
+        assert_eq!(app.editor.as_ref().unwrap().zoom_pct, 100);
     }
 
     #[test]
@@ -5603,6 +5666,7 @@ mod editor_checks {
                 let pos = phone_label(&ctx, app, size, label);
                 phone_gesture(&ctx, app, size, pos, pos);
             };
+            tap_label(&mut app, "Type");
             tap_label(&mut app, "Text");
             assert!(crate::text_tool::editing(app.editor.as_ref().unwrap()));
             render_size(
@@ -5676,12 +5740,9 @@ mod editor_checks {
             for _ in 0..2 {
                 render_size(&ctx, &mut app, size, vec![]);
             }
-            let label = if w == 360. {
-                "Vector\nDrawing"
-            } else {
-                "Vector"
-            };
-            let pos = phone_label(&ctx, &mut app, size, label);
+            let group = phone_label(&ctx, &mut app, size, "Draw");
+            phone_gesture(&ctx, &mut app, size, group, group);
+            let pos = phone_label(&ctx, &mut app, size, "Vector Drawing");
             phone_gesture(&ctx, &mut app, size, pos, pos);
             let st = app.editor.as_ref().unwrap();
             assert!(crate::vector::editing(st), "{size:?}");
@@ -5760,9 +5821,11 @@ mod editor_checks {
             labels.iter().filter(|(text, _)| text == "Strength").count(),
             1
         );
-        assert!(!labels
-            .iter()
-            .any(|(text, _)| matches!(text.as_str(), "Iterations" | "Scale" | "Style")));
+        assert!(
+            !labels
+                .iter()
+                .any(|(text, _)| matches!(text.as_str(), "Iterations" | "Scale" | "Style"))
+        );
         // The parameter key now occupies the first of three rail cells.
         let pos = egui::pos2(21., 444.);
         phone_gesture(&ctx, &mut app, size, pos, pos);
@@ -6121,14 +6184,15 @@ mod editor_checks {
             }
             tap(&mut app, "Before");
             tap(&mut app, "After");
-            assert!(app
-                .editor
-                .as_ref()
-                .unwrap()
-                .selected()
-                .unwrap()
-                .effects
-                .is_empty());
+            assert!(
+                app.editor
+                    .as_ref()
+                    .unwrap()
+                    .selected()
+                    .unwrap()
+                    .effects
+                    .is_empty()
+            );
             tap(&mut app, action);
             let state = app.editor.as_ref().unwrap();
             assert!(state.effect_trial.is_none());
@@ -6463,15 +6527,17 @@ mod editor_checks {
             let s = app.editor.as_ref().unwrap();
             assert!(!s.playing && s.null_preview && s.playhead_sec == 1.);
             let frame = crate::rig::Frame::preview(s);
-            assert!(s
-                .layers
-                .iter()
-                .any(|l| frame.includes(l) && l.kind == LayerKind::Text));
-            assert!(s
-                .layers
-                .iter()
-                .filter(|l| l.binding.is_none())
-                .all(|l| !frame.includes(l)));
+            assert!(
+                s.layers
+                    .iter()
+                    .any(|l| frame.includes(l) && l.kind == LayerKind::Text)
+            );
+            assert!(
+                s.layers
+                    .iter()
+                    .filter(|l| l.binding.is_none())
+                    .all(|l| !frame.includes(l))
+            );
             let mut capture = |app: &mut MotionApp, name: &str, down: Option<bool>| {
                 step(app, compare, down, Some(name)).1.unwrap()
             };
@@ -6614,9 +6680,10 @@ mod editor_checks {
             }
             let a = render(&mut app, 0.15, "effects");
             let b = render(&mut app, 0.65, "effects-later");
-            assert!(a
-                .iter()
-                .any(|(id, uv)| b.iter().any(|(id2, uv2)| id == id2 && uv != uv2)));
+            assert!(
+                a.iter()
+                    .any(|(id, uv)| b.iter().any(|(id2, uv2)| id == id2 && uv != uv2))
+            );
             if private {
                 // Inspect the same Color & Light grid as on the phone. A
                 // search for a native-only effect must not draw a stock icon.
@@ -6631,9 +6698,11 @@ mod editor_checks {
                 }
                 let tiles = render(&mut app, 0.85, "color");
                 let later = render(&mut app, 1.35, "color-later");
-                assert!(tiles
-                    .iter()
-                    .any(|(id, uv)| later.iter().any(|(other, rect)| id == other && uv != rect)));
+                assert!(
+                    tiles.iter().any(|(id, uv)| later
+                        .iter()
+                        .any(|(other, rect)| id == other && uv != rect))
+                );
                 let s = app.editor.as_mut().unwrap();
                 s.effect_browser_category = None;
                 s.effect_search = "sepia".into();
@@ -6652,14 +6721,15 @@ mod editor_checks {
                     assert_eq!(end[i].0, start[0].0);
                     assert_ne!(start[i].1, end[i].1);
                 }
-                assert!(app
-                    .editor
-                    .as_ref()
-                    .unwrap()
-                    .selected()
-                    .unwrap()
-                    .effects
-                    .is_empty());
+                assert!(
+                    app.editor
+                        .as_ref()
+                        .unwrap()
+                        .selected()
+                        .unwrap()
+                        .effects
+                        .is_empty()
+                );
             }
         }
     }
@@ -6782,16 +6852,21 @@ mod editor_checks {
             let stacked = crate::mobile::stacked(size);
             let labels = render_size(&ctx, &mut app, size, vec![]);
             assert_eq!(hint(&labels), stacked, "hint {size:?}");
+            assert!(
+                labels.iter().any(|(t, _)| t == "100%"),
+                "permanent canvas zoom {size:?}"
+            );
             if !stacked {
-                // Simulate rotating with the preview panel open. Only the
-                // existing left desktop rail may expose zoom controls.
+                // Simulate rotating with the preview panel open. The permanent
+                // canvas HUD and the existing desktop rail both remain available.
                 app.editor.as_mut().unwrap().stage_tools = true;
                 let labels = render_size(&ctx, &mut app, size, vec![]);
                 let zoom: Vec<_> = labels.iter().filter(|(t, _)| t == "100%").collect();
                 assert!(!zoom.is_empty() && zoom.iter().any(|(_, r)| r.center().x < 50.));
-                assert!(!zoom
-                    .iter()
-                    .any(|(_, r)| r.center().x > w * 0.5 && r.center().x < w - 430.));
+                assert!(
+                    zoom.iter().any(|(_, r)| r.center().x > 50.),
+                    "canvas HUD {size:?}"
+                );
                 let plus = labels
                     .iter()
                     .find(|(t, r)| t == "+" && r.center().x < 50.)
@@ -6815,7 +6890,8 @@ mod editor_checks {
             assert!(!hint(&labels));
             let plus = labels
                 .iter()
-                .find(|(t, r)| t == "+" && r.center().x > w * 0.5)
+                .filter(|(t, r)| t == "+" && r.center().x > w * 0.5)
+                .max_by(|a, b| a.1.center().x.total_cmp(&b.1.center().x))
                 .unwrap()
                 .1
                 .center();
@@ -7215,9 +7291,11 @@ mod editor_checks {
             .to_vec();
         s.seek(0.4);
         let labels = render_size(&ctx, &mut app, size, vec![]);
-        assert!(!labels
-            .iter()
-            .any(|(t, _)| matches!(t.as_str(), "All" | "Rot" | "Skew" | "Volume Curve")));
+        assert!(
+            !labels
+                .iter()
+                .any(|(t, _)| matches!(t.as_str(), "All" | "Rot" | "Skew" | "Volume Curve"))
+        );
         for (y, name, mode) in [
             (610., "Bounce", Motion::Bounce),
             (700., "Steps · 4", Motion::Steps),
@@ -7286,7 +7364,7 @@ mod editor_checks {
                     }
                     s.selected_mut().unwrap().transform_keyframes[0].curve = Some(curve);
                 } else {
-                    use base64::{engine::general_purpose::STANDARD, Engine};
+                    use base64::{Engine, engine::general_purpose::STANDARD};
                     let url = format!(
                         "data:video/mp4;base64,{}",
                         STANDARD.encode(include_bytes!("server/tests/silent.mp4"))
@@ -7546,11 +7624,13 @@ mod editor_checks {
                 "four starter files, index and every indexed resource"
             );
             assert!(crate::server::template_cached_media_open(&id, "../outside.png").is_err());
-            assert!(crate::server::template_cached_media_open(
-                &id,
-                "characters/previews/neutral_bases.jpg"
-            )
-            .is_ok());
+            assert!(
+                crate::server::template_cached_media_open(
+                    &id,
+                    "characters/previews/neutral_bases.jpg"
+                )
+                .is_ok()
+            );
             let (name, bytes) = crate::server::template_cached_media_open(
                 &id,
                 "worlds/textures/Cafe_Cream_Plaster_base.png",
@@ -7686,9 +7766,11 @@ mod editor_checks {
             tap(&mut app, "Grid");
             search(&mut app, "Cafe_Cream_Plaster_base");
             wait_label(&mut app, "Add media");
-            assert!(!render_size(&ctx, &mut app, size, vec![])
-                .iter()
-                .any(|(s, _)| s.contains("Download & add")));
+            assert!(
+                !render_size(&ctx, &mut app, size, vec![])
+                    .iter()
+                    .any(|(s, _)| s.contains("Download & add"))
+            );
             tap(&mut app, "Add media");
             for _ in 0..240 {
                 render_size(&ctx, &mut app, size, vec![]);
@@ -7699,10 +7781,11 @@ mod editor_checks {
             }
             let st = app.editor.as_mut().unwrap();
             assert_eq!(st.layers.len(), count + 1);
-            assert!(st
-                .layers
-                .iter()
-                .any(|l| l.name == "Cafe_Cream_Plaster_base.png"));
+            assert!(
+                st.layers
+                    .iter()
+                    .any(|l| l.name == "Cafe_Cream_Plaster_base.png")
+            );
             let count = st.layers.len();
             crate::spatial::open_import(st, "New scene".into(), crate::spatial::Model::default());
             tap(&mut app, "+ Add");
@@ -7837,9 +7920,11 @@ mod editor_checks {
                 before.y - folded.y >= 40.,
                 "fold on {size:?} {before:?} {folded:?}"
             );
-            assert!(!render_size(&ctx, &mut app, size, vec![])
-                .iter()
-                .any(|(t, _)| t == "Type"));
+            assert!(
+                !render_size(&ctx, &mut app, size, vec![])
+                    .iter()
+                    .any(|(t, _)| t == "Type")
+            );
             phone_gesture(&ctx, &mut app, size, pos, pos);
             phone_label(&ctx, &mut app, size, "45.00°");
             let more = pos - Vec2::X * 44.;
@@ -8007,11 +8092,37 @@ mod editor_checks {
             "Fly",
             "Controls",
             "Discard flight pose",
-            "Right",
         ] {
             tap(&mut app, label);
         }
-        phone_label(&ctx, &mut app, size, "X +0.025      Y +0.000");
+        let current = app.editor.as_ref().unwrap().studio.as_ref().unwrap();
+        if current.test_fly_eye().is_none() {
+            tap(&mut app, "Fly");
+        }
+        let eye = |app: &MotionApp| {
+            app.editor
+                .as_ref()
+                .unwrap()
+                .studio
+                .as_ref()
+                .unwrap()
+                .test_fly_eye()
+                .unwrap()
+        };
+        // If egui still has a menu open, dismiss it with the same outside tap
+        // a phone user makes before using the directional pads.
+        if egui::Popup::is_any_open(&ctx) {
+            let outside = egui::pos2(size.x * 0.5, size.y * 0.5);
+            phone_gesture(&ctx, &mut app, size, outside, outside);
+        }
+        let before = eye(&app);
+        let pos = phone_label(&ctx, &mut app, size, "D");
+        phone_gesture_after_hold(&ctx, &mut app, size, pos, pos, 0.25);
+        assert_ne!(
+            eye(&app),
+            before,
+            "the right travel pad must move the native camera eye"
+        );
     }
 
     #[test]
@@ -8150,17 +8261,22 @@ mod editor_checks {
         tap(&mut app, "Group");
         phone_label(&ctx, &mut app, size, "Group 1");
         let outside = render_size(&ctx, &mut app, size, vec![]);
-        assert!(!outside
-            .iter()
-            .any(|(t, _)| matches!(t.as_str(), "Head" | "Arm L")));
+        assert!(
+            !outside
+                .iter()
+                .any(|(t, _)| matches!(t.as_str(), "Head" | "Arm L"))
+        );
         phone_label(&ctx, &mut app, size, "Visor");
         tap(&mut app, "Edit Group");
         phone_label(&ctx, &mut app, size, "Head");
         phone_label(&ctx, &mut app, size, "Arm L");
         let inside = render_size(&ctx, &mut app, size, vec![]);
-        assert!(!inside
-            .iter()
-            .any(|(t, _)| matches!(t.as_str(), "Visor" | "Body" | "Camera" | "Arm R" | "Leg L")));
+        assert!(
+            !inside.iter().any(|(t, _)| matches!(
+                t.as_str(),
+                "Visor" | "Body" | "Camera" | "Arm R" | "Leg L"
+            ))
+        );
         tap(&mut app, "Back");
         phone_label(&ctx, &mut app, size, "Group 1");
         tap(&mut app, "Tools");
@@ -8188,9 +8304,11 @@ mod editor_checks {
         let s = app.editor.as_mut().unwrap();
         assert_eq!(s.selected().unwrap().opacity, opacity);
         crate::spatial::edit(s);
-        assert!(!render_size(&ctx, &mut app, size, vec![])
-            .iter()
-            .any(|(name, _)| name == "Group 2"));
+        assert!(
+            !render_size(&ctx, &mut app, size, vec![])
+                .iter()
+                .any(|(name, _)| name == "Group 2")
+        );
     }
 
     #[test]
@@ -8214,9 +8332,11 @@ mod editor_checks {
         let body = phone_label(&ctx, &mut app, size, "Body");
         let p = egui::pos2(285., body.y);
         phone_gesture(&ctx, &mut app, size, p, p - Vec2::X * 75.);
-        assert!(!render_size(&ctx, &mut app, size, vec![])
-            .iter()
-            .any(|(t, _)| t == "00:00:00"));
+        assert!(
+            !render_size(&ctx, &mut app, size, vec![])
+                .iter()
+                .any(|(t, _)| t == "00:00:00")
+        );
         let timeline = |app: &MotionApp| {
             app.editor
                 .as_ref()
@@ -8329,9 +8449,11 @@ mod editor_checks {
         let diamond = egui::pos2(137., phone_label(&ctx, &mut app, size, "Body").y);
         phone_gesture(&ctx, &mut app, size, diamond, diamond + Vec2::new(55., 1.));
         let labels = render_size(&ctx, &mut app, size, vec![]);
-        assert!(labels
-            .iter()
-            .any(|(t, _)| t.len() == 8 && t.starts_with("00:") && t != "00:00:00"));
+        assert!(
+            labels
+                .iter()
+                .any(|(t, _)| t.len() == 8 && t.starts_with("00:") && t != "00:00:00")
+        );
     }
 
     #[test]
@@ -8450,9 +8572,11 @@ mod editor_checks {
         let filter = phone_label(&ctx, &mut app, size, "Motion");
         let plus = egui::pos2(113., filter.y);
         phone_gesture(&ctx, &mut app, size, plus, plus);
-        assert!(render_size(&ctx, &mut app, size, vec![])
-            .iter()
-            .any(|(text, _)| text == "2s"));
+        assert!(
+            render_size(&ctx, &mut app, size, vec![])
+                .iter()
+                .any(|(text, _)| text == "2s")
+        );
         tap(&mut app, "Motion");
         tap(&mut app, "Restore timeline");
         tap(&mut app, "Move");
@@ -8804,9 +8928,11 @@ mod editor_checks {
                 phone_label(&ctx, &mut app, size, "4   Arm L");
                 tap(&mut app, "Focus");
                 let labels = render_size(&ctx, &mut app, size, vec![]);
-                assert!(labels
-                    .iter()
-                    .any(|(text, _)| text.ends_with('%') && text != "100%"));
+                assert!(
+                    labels
+                        .iter()
+                        .any(|(text, _)| text.ends_with('%') && text != "100%")
+                );
                 open_phone_object_settings(&ctx, &mut app, size);
                 phone_label(&ctx, &mut app, size, "Rotation pivot");
                 tap(&mut app, "Reset transform");
@@ -9338,8 +9464,1614 @@ mod editor_checks {
             .1
             .center();
         click(&ctx, &mut app, draw);
+        let labels = render(&ctx, &mut app, 1280.0, vec![]);
+        let freehand = labels
+            .iter()
+            .find(|(s, _)| s == "Freehand Drawing")
+            .unwrap()
+            .1
+            .center();
+        click(&ctx, &mut app, freehand);
         assert_eq!(app.editor.as_ref().unwrap().tab, InspectorTab::Drawing);
     }
+    #[test]
+    fn grouped_insert_tools_open_collapse_switch_and_dispatch() {
+        use inspector::insert_menu::Group;
+        for size in [
+            Vec2::new(258., 574.),
+            Vec2::new(360., 780.),
+            Vec2::new(1280., 800.),
+        ] {
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let mut app = editor();
+            {
+                let s = app.editor.as_mut().unwrap();
+                s.tab = InspectorTab::Add;
+                s.inspector_open = true;
+                app.inspector_selection = s.selected_layer.clone();
+            }
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            let tap = |app: &mut MotionApp, label: &str| {
+                let p = phone_label(&ctx, app, size, label);
+                phone_gesture(&ctx, app, size, p, p);
+            };
+            let labels = render_size(&ctx, &mut app, size, vec![]);
+            assert!(labels.iter().any(|(name, _)| name == "Draw"));
+            assert!(!labels.iter().any(|(name, _)| name == "Freehand Drawing"));
+            let n = app.editor.as_ref().unwrap().layers.len();
+            tap(&mut app, "Draw");
+            assert_eq!(
+                inspector::insert_menu::active(&ctx, app.editor.as_ref().unwrap()),
+                Some(Group::Draw)
+            );
+            phone_label(&ctx, &mut app, size, "Freehand Drawing");
+            assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
+            tap(&mut app, "Draw");
+            assert_eq!(
+                inspector::insert_menu::active(&ctx, app.editor.as_ref().unwrap()),
+                None
+            );
+            tap(&mut app, "Draw");
+            tap(&mut app, "Type");
+            assert_eq!(
+                inspector::insert_menu::active(&ctx, app.editor.as_ref().unwrap()),
+                Some(Group::Type)
+            );
+            // Switching the primary category closes the expanded tool group.
+            tap(&mut app, "Object");
+            assert_eq!(
+                inspector::insert_menu::active(&ctx, app.editor.as_ref().unwrap()),
+                None
+            );
+            assert_eq!(app.editor.as_ref().unwrap().add_tab, AddSubTab::Object);
+            tap(&mut app, "Draw");
+            tap(&mut app, "Freehand Drawing");
+            let state = app.editor.as_ref().unwrap();
+            assert_eq!(state.tab, InspectorTab::Drawing);
+            assert_eq!(state.layers.len(), n + 1);
+            assert_eq!(state.selected().unwrap().kind, LayerKind::Drawing);
+        }
+    }
+
+    #[test]
+    fn grouped_insert_object_and_rig_use_real_editor_actions() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let size = Vec2::new(390., 910.);
+        let mut app = editor();
+        let first = app.editor.as_ref().unwrap().layers[0].id.clone();
+        {
+            let s = app.editor.as_mut().unwrap();
+            s.select_layer(None);
+            s.tab = InspectorTab::Add;
+            s.inspector_open = true;
+            app.inspector_selection = None;
+        }
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        let tap = |app: &mut MotionApp, label: &str| {
+            let p = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, p, p);
+        };
+        tap(&mut app, "Rig");
+        phone_label(&ctx, &mut app, size, "2D joints");
+        // Add view hides timeline rows, so the part name selects an existing
+        // sibling layer rather than inserting an unrelated new placeholder.
+        tap(&mut app, "Rectangle 1");
+        let s = app.editor.as_ref().unwrap();
+        assert_eq!(s.tab, InspectorTab::Rig);
+        assert_eq!(s.selected_layer.as_deref(), Some(first.as_str()));
+        assert_eq!(s.layers.len(), 2);
+        {
+            let s = app.editor.as_mut().unwrap();
+            s.tab = InspectorTab::Add;
+            s.inspector_open = true;
+        }
+        render_size(&ctx, &mut app, size, vec![]);
+        tap(&mut app, "Objects");
+        tap(&mut app, "Null");
+        let s = app.editor.as_ref().unwrap();
+        assert_eq!(s.tab, InspectorTab::Transform);
+        assert_eq!(s.selected().unwrap().kind, LayerKind::Null);
+        assert_eq!(s.layers.len(), 3);
+    }
+
+    #[test]
+    fn image_studio_native_three_tools_and_outline() {
+        use base64::Engine;
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let size = Vec2::new(390., 844.);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.layers.clear();
+        state.project.tracks.clear();
+        state.project.width = 64;
+        state.project.height = 64;
+        state.add_layer(LayerKind::Media, "Test image", "media", Color32::WHITE);
+        let source_id = state.selected_layer.clone().unwrap();
+        let img = image::RgbaImage::from_fn(64, 64, |x, y| {
+            image::Rgba(if (16..48).contains(&x) && (16..48).contains(&y) {
+                [230, 50, 40, 255]
+            } else {
+                [30, 70, 150, 255]
+            })
+        });
+        let bytes = img.clone().into_raw();
+        let mut encoded = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut encoded, image::ImageFormat::Png)
+            .unwrap();
+        let source: std::sync::Arc<str> = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(encoded.into_inner())
+        )
+        .into();
+        state.selected_mut().unwrap().source = Some(source.clone());
+        state.selected_mut().unwrap().scale = [1., 1.];
+        state.selected_mut().unwrap().position = [0.5, 0.5];
+        state.tab = InspectorTab::LayerActions;
+        state.inspector_open = true;
+        load_project_images(&ctx, state, 256);
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        let open = |app: &mut MotionApp| {
+            let state = app.editor.as_mut().unwrap();
+            state.select_layer(Some(source_id.clone()));
+            state.tab = InspectorTab::LayerActions;
+            state.inspector_open = true;
+            render_size(&ctx, app, size, vec![]);
+            // Use the actual selected-layer Image Studio card, not a mock dialog.
+            let labels = render_size(&ctx, app, size, vec![]);
+            let pos = labels
+                .iter()
+                .find(|(label, _)| label == "Image Studio")
+                .unwrap_or_else(|| panic!("missing Image Studio: {labels:?}"))
+                .1
+                .center();
+            phone_gesture(&ctx, app, size, pos, pos);
+            assert_eq!(app.editor.as_ref().unwrap().tab, InspectorTab::ImageStudio);
+        };
+        let outline = |app: &mut MotionApp| {
+            tap(app, "Outline");
+            let rect =
+                inspector::image_studio_ui::outline_test_rect(&ctx, app.editor.as_ref().unwrap())
+                    .expect("native image outline rect");
+            for point in [[0.24, 0.24], [0.76, 0.24], [0.76, 0.76], [0.24, 0.76]] {
+                let p = rect.lerp_inside(egui::vec2(point[0], point[1]));
+                phone_gesture(&ctx, app, size, p, p);
+            }
+            assert!(
+                !inspector::image_studio_ui::worker_busy(&ctx),
+                "Drawing the outline must not trigger the Apply action"
+            );
+        };
+        let wait = |app: &mut MotionApp, expected: usize| {
+            for _ in 0..240 {
+                if app.editor.as_ref().unwrap().layers.len() == expected
+                    && !inspector::image_studio_ui::worker_busy(&ctx)
+                {
+                    break;
+                }
+                render_size(&ctx, app, size, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let state = app.editor.as_ref().unwrap();
+            assert!(!inspector::image_studio_ui::worker_busy(&ctx));
+            assert_eq!(
+                state.layers.len(),
+                expected,
+                "actual image result; {:?}",
+                state.status
+            );
+            assert_eq!(state.tab, InspectorTab::ImageStudio);
+            assert_ne!(state.selected_layer.as_deref(), Some(source_id.as_str()));
+            assert_eq!(
+                state::find_layer(&state.layers, &source_id)
+                    .unwrap()
+                    .source
+                    .as_ref(),
+                Some(&source)
+            );
+            let output = state.selected().unwrap().source.as_deref().unwrap();
+            assert!(output.starts_with("data:image/webp;base64,"));
+            crate::media::decode_image(
+                &crate::media::raw(output.split_once(',').unwrap().1).unwrap(),
+            )
+            .unwrap()
+            .into_rgba8()
+        };
+        open(&mut app);
+        phone_label(&ctx, &mut app, size, "Remove Background");
+        phone_label(&ctx, &mut app, size, "Remove Character");
+        phone_label(&ctx, &mut app, size, "Enhance Image");
+        outline(&mut app);
+        tap(&mut app, "Create cutout");
+        let result = wait(&mut app, 2);
+        assert_eq!(result.get_pixel(0, 0)[3], 0);
+        assert!(result.get_pixel(32, 32)[3] > 200);
+        tap(&mut app, "Refine Mask · Erase / Restore");
+        render_size(&ctx, &mut app, size, vec![]);
+        let brush_rect = ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique((
+                    "mask-refine-rect",
+                    &app.editor.as_ref().unwrap().project.id,
+                )))
+            })
+            .expect("refinement canvas");
+        // Two-finger navigation must not lay down an erase dab.
+        let center = brush_rect.center();
+        let touch = |id, phase, dx: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(7),
+            id: egui::TouchId(id),
+            phase,
+            pos: center + Vec2::X * dx,
+            force: None,
+        };
+        let press = |pressed| egui::Event::PointerButton {
+            pos: center - Vec2::X * 20.,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                egui::Event::PointerMoved(center - Vec2::X * 20.),
+                press(true),
+                touch(1, egui::TouchPhase::Start, -20.),
+            ],
+        );
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![touch(2, egui::TouchPhase::Start, 20.)],
+        );
+        for dx in [26., 36.] {
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    touch(1, egui::TouchPhase::Move, -dx),
+                    touch(2, egui::TouchPhase::Move, dx),
+                ],
+            );
+        }
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                touch(2, egui::TouchPhase::End, 36.),
+                touch(1, egui::TouchPhase::End, -36.),
+                press(false),
+            ],
+        );
+        assert!(app.editor.as_ref().unwrap().zoom_pct > 100);
+        assert!(
+            !inspector::image_studio_ui::refinement_changed(&ctx),
+            "pinch must not paint"
+        );
+        crate::viewport::reset_canvas(app.editor.as_mut().unwrap());
+        render_size(&ctx, &mut app, size, vec![]);
+        let brush_rect = ctx
+            .data(|d| {
+                d.get_temp::<egui::Rect>(egui::Id::unique((
+                    "mask-refine-rect",
+                    &app.editor.as_ref().unwrap().project.id,
+                )))
+            })
+            .expect("refinement canvas");
+        let center = brush_rect.center();
+        phone_gesture(&ctx, &mut app, size, center, center);
+        tap(&mut app, "Restore");
+        let corner = brush_rect.lerp_inside(egui::vec2(0.1, 0.1));
+        phone_gesture(&ctx, &mut app, size, corner, corner);
+        tap(&mut app, "Apply mask");
+        let edited = app
+            .editor
+            .as_ref()
+            .unwrap()
+            .selected()
+            .unwrap()
+            .source
+            .as_deref()
+            .unwrap();
+        let im = crate::media::decode_image(
+            &crate::media::raw(edited.split_once(',').unwrap().1).unwrap(),
+        )
+        .unwrap()
+        .into_rgba8();
+        assert_eq!(im.get_pixel(32, 32)[3], 0);
+        assert_eq!(im.get_pixel(6, 6)[3], 255);
+        open(&mut app);
+        tap(&mut app, "Remove Character");
+        outline(&mut app);
+        tap(&mut app, "Fill character region");
+        let result = wait(&mut app, 3);
+        assert_eq!(result.get_pixel(32, 32)[3], 255);
+        assert_ne!(result.into_raw(), bytes);
+        open(&mut app);
+        tap(&mut app, "Enhance Image");
+        tap(&mut app, "2× upscale");
+        tap(&mut app, "Enhance selected image");
+        let result = wait(&mut app, 4);
+        assert_eq!(result.dimensions(), (128, 128));
+        assert_eq!(result.get_pixel(64, 64)[3], 255);
+        phone_label(&ctx, &mut app, size, "Actual processed pixels");
+        open(&mut app);
+        tap(&mut app, "Remove Character");
+        tap(&mut app, "Rebuild background");
+        outline(&mut app);
+        tap(&mut app, "Rebuild background image");
+        let result = wait(&mut app, 5);
+        assert_eq!(result.dimensions(), (64, 64));
+        assert_eq!(result.get_pixel(32, 32)[3], 255);
+        assert_ne!(result.into_raw(), bytes);
+    }
+
+    #[test]
+    fn sky_native_phone_swipe_arrow_and_apply() {
+        use base64::Engine;
+        let size = Vec2::new(390., 844.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.layers.clear();
+        s.project.tracks.clear();
+        s.project.width = 240;
+        s.project.height = 160;
+        s.add_layer(LayerKind::Media, "Coastline", "media", Color32::WHITE);
+        let im = image::RgbaImage::from_fn(240, 160, |x, y| {
+            image::Rgba(if y > 112 || ((65..123).contains(&x) && y > 68) {
+                [120, 78, 47, 255]
+            } else {
+                [52, 132, 214, 255]
+            })
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(im)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        s.selected_mut().unwrap().source = Some(
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+            )
+            .into(),
+        );
+        s.tab = InspectorTab::LayerActions;
+        s.inspector_open = true;
+        load_project_images(&ctx, s, 240);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(labels.iter().any(|(x, _)| x.contains("More tools")));
+        // Swipe on first-page card (no mutation, only paging).
+        let pos = phone_label(&ctx, &mut app, size, "Image Studio");
+        phone_gesture(&ctx, &mut app, size, pos, pos - Vec2::new(75., 0.));
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        assert!(
+            labels.iter().any(|(x, _)| x.contains("2 / 2")),
+            "{labels:?}"
+        );
+        let sky = labels
+            .iter()
+            .find(|(x, _)| x.contains("Sky Replacement"))
+            .unwrap()
+            .1
+            .center();
+        phone_gesture(&ctx, &mut app, size, sky, sky);
+        assert_eq!(
+            app.editor.as_ref().unwrap().tab,
+            InspectorTab::SkyReplacement
+        );
+        let next = phone_label(&ctx, &mut app, size, "›");
+        phone_gesture(&ctx, &mut app, size, next, next);
+        phone_label(&ctx, &mut app, size, "Haunted Skies");
+        let tile = phone_label(&ctx, &mut app, size, "Crimson night");
+        phone_gesture(&ctx, &mut app, size, tile, tile - Vec2::new(85., 0.));
+        phone_label(&ctx, &mut app, size, "Dramatic Dusk");
+        let tile = phone_label(&ctx, &mut app, size, "Ember");
+        phone_gesture(&ctx, &mut app, size, tile, tile);
+        let state = app.editor.as_ref().unwrap();
+        assert_eq!(
+            state
+                .selected()
+                .unwrap()
+                .sky_replacement
+                .as_ref()
+                .unwrap()
+                .preset,
+            "dusk-ember"
+        );
+        let remove = phone_label(&ctx, &mut app, size, "Remove");
+        phone_gesture(&ctx, &mut app, size, remove, remove);
+        assert!(
+            app.editor
+                .as_ref()
+                .unwrap()
+                .selected()
+                .unwrap()
+                .sky_replacement
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn sky_brush_mobile_pinch_edit_apply_undo() {
+        use base64::Engine;
+        use egui::{Event, TouchPhase};
+        let size = Vec2::new(390., 844.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        s.layers.clear();
+        s.project.tracks.clear();
+        s.project.width = 240;
+        s.project.height = 160;
+        s.add_layer(LayerKind::Media, "Sky fixture", "media", Color32::WHITE);
+        let id = s.selected_layer.clone().unwrap();
+        let im = image::RgbaImage::from_fn(240, 160, |x, y| {
+            image::Rgba(if y > 112 || ((65..123).contains(&x) && y > 68) {
+                [120, 78, 47, 255]
+            } else {
+                [52, 132, 214, 255]
+            })
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(im)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let src: std::sync::Arc<str> = format!(
+            "data:image/png;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+        )
+        .into();
+        let l = s.selected_mut().unwrap();
+        l.source = Some(src.clone());
+        l.scale = [0.72, 0.8];
+        l.rotation = 17.;
+        crate::sky::configure(
+            s,
+            &id,
+            Some(crate::sky::replace::Settings {
+                preset: "sunset-peach".into(),
+                deep: true,
+                ..Default::default()
+            }),
+            false,
+        )
+        .unwrap();
+        s.tab = InspectorTab::SkyReplacement;
+        s.inspector_open = true;
+        load_project_images(&ctx, s, 240);
+        let project = s.project.id.clone();
+        let tap = |app: &mut MotionApp, text: &str| {
+            let at = phone_label(&ctx, app, size, text);
+            phone_gesture(&ctx, app, size, at, at);
+        };
+        for _ in 0..3 {
+            render_size(&ctx, &mut app, size, vec![]);
+        }
+        tap(&mut app, "Refine mask");
+        phone_label(&ctx, &mut app, size, "Paint sky");
+        let rect = || {
+            ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("sky-refine-rect", &project))))
+                .unwrap()
+        };
+        let at = rect().center();
+        let press = |pressed| Event::PointerButton {
+            button: egui::PointerButton::Primary,
+            pos: at - Vec2::X * 20.,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let touch = |id, phase, x: f32| Event::Touch {
+            device_id: egui::TouchDeviceId(1),
+            id: egui::TouchId(id),
+            phase,
+            pos: at + Vec2::X * x,
+            force: None,
+        };
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![
+                Event::PointerMoved(at - Vec2::X * 20.),
+                press(true),
+                touch(1, TouchPhase::Start, -20.),
+            ],
+        );
+        render_size(&ctx, &mut app, size, vec![touch(2, TouchPhase::Start, 20.)]);
+        for distance in [25., 30., 40.] {
+            render_size(
+                &ctx,
+                &mut app,
+                size,
+                vec![
+                    Event::PointerMoved(at - Vec2::X * distance),
+                    touch(1, TouchPhase::Move, -distance),
+                    touch(2, TouchPhase::Move, distance),
+                ],
+            );
+        }
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![touch(2, TouchPhase::Cancel, 40.)],
+        );
+        render_size(
+            &ctx,
+            &mut app,
+            size,
+            vec![touch(1, TouchPhase::End, -40.), press(false)],
+        );
+        assert_eq!(
+            inspector::sky_refine_ui::active_strokes(&ctx),
+            0,
+            "Pinch must not paint"
+        );
+        assert_eq!(app.editor.as_ref().unwrap().zoom_pct, 200);
+        tap(&mut app, "Free");
+        assert!(app.editor.as_ref().unwrap().canvas_locked);
+        let a = rect().lerp_inside(egui::vec2(0.49, 0.48));
+        let b = rect().lerp_inside(egui::vec2(0.57, 0.48));
+        phone_gesture(&ctx, &mut app, size, a, b);
+        assert_eq!(inspector::sky_refine_ui::active_strokes(&ctx), 1);
+        assert!(
+            app.editor
+                .as_ref()
+                .unwrap()
+                .selected()
+                .unwrap()
+                .sky_replacement
+                .as_ref()
+                .unwrap()
+                .strokes
+                .is_empty()
+        );
+        tap(&mut app, "Apply mask");
+        let s = app.editor.as_mut().unwrap();
+        let l = s.selected().unwrap();
+        assert_eq!(l.source.as_ref(), Some(&src));
+        assert_eq!(l.scale, [0.72, 0.8]);
+        assert_eq!(l.rotation, 17.);
+        let strokes = &l.sky_replacement.as_ref().unwrap().strokes;
+        assert_eq!(strokes.len(), 1);
+        assert!(
+            strokes[0]
+                .points
+                .iter()
+                .any(|p| (p[0] - 0.57).abs() < 0.05 && (p[1] - 0.48).abs() < 0.03)
+        );
+        s.undo();
+        assert!(
+            s.selected()
+                .unwrap()
+                .sky_replacement
+                .as_ref()
+                .unwrap()
+                .strokes
+                .is_empty()
+        );
+        s.redo();
+        assert_eq!(
+            s.selected()
+                .unwrap()
+                .sky_replacement
+                .as_ref()
+                .unwrap()
+                .strokes
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    #[ignore = "Set EXO_SKY_BRUSH_CAPTURE and EXO_SKY_BRUSH_IMAGE to capture actual native source brush"]
+    fn sky_brush_native_capture() {
+        use base64::Engine;
+        use std::{collections::HashMap, sync::Arc};
+        let folder = std::path::PathBuf::from(std::env::var_os("EXO_SKY_BRUSH_CAPTURE").unwrap());
+        let path = std::env::var_os("EXO_SKY_BRUSH_IMAGE").unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [Vec2::new(390., 844.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            if size.x < 500. {
+                ctx.set_os(egui::os::OperatingSystem::Android);
+            }
+            theme::apply(&ctx);
+            let mut app = editor();
+            let s = app.editor.as_mut().unwrap();
+            s.layers.clear();
+            s.project.tracks.clear();
+            let im = image::open(&path).unwrap().thumbnail(960, 960).into_rgba8();
+            s.project.width = im.width();
+            s.project.height = im.height();
+            s.add_layer(LayerKind::Media, "Coastal photo", "media", Color32::WHITE);
+            let id = s.selected_layer.clone().unwrap();
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(im)
+                .write_to(&mut bytes, image::ImageFormat::WebP)
+                .unwrap();
+            s.selected_mut().unwrap().source = Some(
+                format!(
+                    "data:image/webp;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+                )
+                .into(),
+            );
+            s.selected_mut().unwrap().scale = [1., 1.];
+            s.selected_mut().unwrap().position = [0.5, 0.5];
+            let cfg = crate::sky::replace::Settings {
+                preset: "sunset-peach".into(),
+                deep: true,
+                lighting: 0.65,
+                ..Default::default()
+            };
+            crate::sky::configure(s, &id, Some(cfg.clone()), false).unwrap();
+            s.tab = InspectorTab::SkyReplacement;
+            s.inspector_open = true;
+            s.show_grid = false;
+            load_project_images(&ctx, s, 960);
+            let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+            let mut pos = None;
+            for step in 0..12 {
+                if step == 4 {
+                    inspector::sky_refine_ui::start(
+                        &ctx,
+                        app.editor.as_mut().unwrap(),
+                        cfg.clone(),
+                    )
+                    .unwrap();
+                }
+                if step == 6 {
+                    inspector::sky_refine_ui::capture_mode(&ctx, 0.012, true);
+                }
+                if step == 7 {
+                    let s = app.editor.as_mut().unwrap();
+                    s.zoom_pct = 200;
+                    s.canvas_locked = true;
+                    s.canvas_pan = [0., 0.45];
+                }
+                let mut events = vec![];
+                if step == 8 {
+                    let p = &app.editor.as_ref().unwrap().project.id;
+                    let rect = ctx
+                        .data(|d| {
+                            d.get_temp::<egui::Rect>(egui::Id::unique(("sky-refine-rect", p)))
+                        })
+                        .unwrap();
+                    let at = rect.lerp_inside(egui::vec2(0.3656, 0.018));
+                    pos = Some(at);
+                    events.push(egui::Event::PointerMoved(at));
+                    events.push(egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                if step == 9 {
+                    if let Some(at) = pos {
+                        events.push(egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    }
+                }
+                if step == 10 {
+                    inspector::sky_refine_ui::capture_mode(&ctx, 0.012, false);
+                }
+
+                let frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        time: Some(step as f64 * 0.1),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| app.editor_ui(ui, &ctx, 0.016),
+                );
+                for (&id, deltas) in &frame.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(im) = &delta.image;
+                        if let Some([x, y]) = delta.pos {
+                            if let Some(dst) = textures.get_mut(&id) {
+                                let dst = Arc::make_mut(dst);
+                                for j in 0..im.height() {
+                                    for k in 0..im.width() {
+                                        dst[(x + k, y + j)] = im[(k, j)];
+                                    }
+                                }
+                            }
+                        } else {
+                            textures.insert(id, im.clone());
+                        }
+                    }
+                }
+                if [3, 6, 7, 11].contains(&step) {
+                    let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                    let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                    exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                        .unwrap();
+                    image::DynamicImage::ImageRgba8(pixels)
+                        .to_rgb8()
+                        .save(folder.join(format!("sky-brush-{}-{}.jpg", size.x as u32, step)))
+                        .unwrap();
+                }
+                frame.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Set EXO_SKY_CAPTURE and optionally EXO_SKY_IMAGE"]
+    fn sky_native_editor_capture() {
+        use base64::Engine;
+        use std::{collections::HashMap, sync::Arc};
+        let folder = std::path::PathBuf::from(std::env::var_os("EXO_SKY_CAPTURE").unwrap());
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [Vec2::new(390., 844.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            if size.x < 500. {
+                ctx.set_os(egui::os::OperatingSystem::Android);
+            }
+            theme::apply(&ctx);
+            let mut app = editor();
+            let s = app.editor.as_mut().unwrap();
+            s.layers.clear();
+            s.project.tracks.clear();
+            let im = std::env::var_os("EXO_SKY_IMAGE")
+                .and_then(|p| image::open(p).ok())
+                .map(|im| im.thumbnail(960, 960).into_rgba8())
+                .unwrap_or_else(|| {
+                    image::RgbaImage::from_fn(480, 320, |x, y| {
+                        image::Rgba(if y > 220 || ((130..246).contains(&x) && y > 130) {
+                            [120, 78, 47, 255]
+                        } else {
+                            [52, 132, 214, 255]
+                        })
+                    })
+                });
+            s.project.width = im.width();
+            s.project.height = im.height();
+            s.add_layer(LayerKind::Media, "Sky scene", "media", Color32::WHITE);
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(im)
+                .write_to(&mut bytes, image::ImageFormat::WebP)
+                .unwrap();
+            s.selected_mut().unwrap().source = Some(
+                format!(
+                    "data:image/webp;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())
+                )
+                .into(),
+            );
+            s.selected_mut().unwrap().scale = [1., 1.];
+            s.selected_mut().unwrap().position = [0.5, 0.5];
+            s.tab = InspectorTab::LayerActions;
+            s.inspector_open = true;
+            s.show_grid = false;
+            load_project_images(&ctx, s, 960);
+            let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+            for step in 0..13 {
+                if step == 4 && size.x < 500. {
+                    let s = app.editor.as_ref().unwrap();
+                    let id = s.selected_layer.as_ref().unwrap();
+                    ctx.data_mut(|d| {
+                        d.insert_temp(
+                            egui::Id::unique(("layer-action-page", &s.project.id, id)),
+                            1usize,
+                        )
+                    });
+                }
+                if step == 6 {
+                    let s = app.editor.as_mut().unwrap();
+                    s.tab = InspectorTab::SkyReplacement;
+                }
+                if step == 8 {
+                    let s = app.editor.as_mut().unwrap();
+                    let id = s.selected_layer.clone().unwrap();
+                    crate::sky::configure(
+                        s,
+                        &id,
+                        Some(crate::sky::replace::Settings {
+                            preset: "sunset-peach".into(),
+                            threshold: 0.5,
+                            strength: 1.,
+                            deep: true,
+                            lighting: 0.65,
+                            ..Default::default()
+                        }),
+                        false,
+                    )
+                    .unwrap();
+                }
+                let frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        time: Some(step as f64 * 0.1),
+                        ..Default::default()
+                    },
+                    |ui| app.editor_ui(ui, &ctx, 0.016),
+                );
+                for (&id, deltas) in &frame.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(im) = &delta.image;
+                        if let Some([x, y]) = delta.pos {
+                            if let Some(dst) = textures.get_mut(&id) {
+                                let dst = Arc::make_mut(dst);
+                                for j in 0..im.height() {
+                                    for k in 0..im.width() {
+                                        dst[(x + k, y + j)] = im[(k, j)];
+                                    }
+                                }
+                            }
+                        } else {
+                            textures.insert(id, im.clone());
+                        }
+                    }
+                }
+                if [3, 5, 7, 12].contains(&step) {
+                    let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                    let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                    exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                        .unwrap();
+                    image::DynamicImage::ImageRgba8(pixels)
+                        .to_rgb8()
+                        .save(folder.join(format!("sky-ui-{}-{}.jpg", size.x as u32, step)))
+                        .unwrap();
+                }
+                frame.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Set EXO_MASK_CAPTURE and EXO_MASK_ZIP to capture native mask brush"]
+    fn image_studio_mask_refinement_capture() {
+        use egui::{Pos2, Rect};
+        use std::{collections::HashMap, sync::Arc};
+        let folder = std::path::PathBuf::from(std::env::var_os("EXO_MASK_CAPTURE").unwrap());
+        let zip = std::fs::read(std::env::var_os("EXO_MASK_ZIP").unwrap()).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [Vec2::new(390., 844.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            if size.x < 500. {
+                ctx.set_os(egui::os::OperatingSystem::Android);
+            }
+            theme::apply(&ctx);
+            let project = crate::archive::read(&zip).unwrap();
+            let mut state = EditorState::new(project, None);
+            let id = state
+                .layers
+                .iter()
+                .find(|l| l.name.ends_with(" · Cutout"))
+                .unwrap()
+                .id
+                .clone();
+            for l in &mut state.layers {
+                l.visible = l.id == id;
+            }
+            state.select_layer(Some(id.clone()));
+            state.tab = InspectorTab::ImageStudio;
+            state.inspector_open = true;
+            state.show_grid = false;
+            state.seek(0.);
+            load_project_images(&ctx, &mut state, 2048);
+            inspector::image_studio_ui::capture_refine(&ctx, &mut state).unwrap();
+            let name = state.project.title.clone();
+            let mut app = MotionApp {
+                editor: Some(state),
+                page: ProjectPage::Editor,
+                project_name: name,
+                preview_mode: crate::playback::Quality::Full,
+                ..Default::default()
+            };
+            let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+            let mut events = vec![];
+            for i in 0..13 {
+                if i == 7 {
+                    let state = app.editor.as_mut().unwrap();
+                    state.zoom_pct = 225;
+                    state.canvas_pan = [0., 0.27];
+                    state.canvas_locked = true;
+                }
+                let frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                        time: Some(i as f64 * 0.1),
+                        events: std::mem::take(&mut events),
+                        ..Default::default()
+                    },
+                    |ui| app.editor_ui(ui, &ctx, 0.016),
+                );
+                for (&id, deltas) in &frame.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(im) = &delta.image;
+                        if let Some([x, y]) = delta.pos {
+                            if let Some(dst) = textures.get_mut(&id) {
+                                let dst = Arc::make_mut(dst);
+                                for j in 0..im.height() {
+                                    for k in 0..im.width() {
+                                        dst[(x + k, y + j)] = im[(k, j)];
+                                    }
+                                }
+                            }
+                        } else {
+                            textures.insert(id, im.clone());
+                        }
+                    }
+                }
+                if i == 2 {
+                    let project = &app.editor.as_ref().unwrap().project.id;
+                    let rect = ctx
+                        .data(|d| {
+                            d.get_temp::<Rect>(egui::Id::unique(("mask-refine-rect", project)))
+                        })
+                        .unwrap();
+                    events.push(egui::Event::PointerMoved(
+                        rect.lerp_inside(egui::vec2(0.18, 0.36)),
+                    ));
+                }
+                if i == 6 || i == 12 {
+                    let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                    let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                    exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                        .unwrap();
+                    image::DynamicImage::ImageRgba8(pixels)
+                        .to_rgb8()
+                        .save(folder.join(format!(
+                            "mask-refinement-{}{}.jpg",
+                            if i == 12 { "zoom-locked-" } else { "" },
+                            size.x as u32
+                        )))
+                        .unwrap();
+                }
+                frame.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Set EXO_IMAGE_STUDIO_CAPTURE and EXO_IMAGE_STUDIO_ZIP to capture actual native image-tool results"]
+    fn image_studio_native_result_capture() {
+        use std::{collections::HashMap, sync::Arc};
+        let folder =
+            std::path::PathBuf::from(std::env::var_os("EXO_IMAGE_STUDIO_CAPTURE").unwrap());
+        let zip = std::fs::read(std::env::var_os("EXO_IMAGE_STUDIO_ZIP").unwrap()).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        use inspector::image_studio_ui::Tool;
+        for size in [Vec2::new(390., 844.), Vec2::new(1280., 800.)] {
+            for (caption, suffix, tool, rebuild) in [
+                ("cutout", " · Cutout", Tool::Background, false),
+                ("fill", " · Background fill", Tool::Character, false),
+                ("enhance", " · Enhanced", Tool::Enhance, false),
+                ("rebuild", " · New background", Tool::Character, true),
+            ] {
+                let ctx = egui::Context::default();
+                if size.x < 500. {
+                    ctx.set_os(egui::os::OperatingSystem::Android);
+                }
+                theme::apply(&ctx);
+                let project = crate::archive::read(&zip).unwrap();
+                let mut state = EditorState::new(project, None);
+                let before = state
+                    .layers
+                    .iter()
+                    .find(|l| l.name == "Furina original")
+                    .expect("native original image")
+                    .id
+                    .clone();
+                let after = state
+                    .layers
+                    .iter()
+                    .filter(|l| l.name.ends_with(suffix))
+                    .max_by_key(|l| l.visible)
+                    .expect("native image-tool result")
+                    .id
+                    .clone();
+                assert_ne!(before, after);
+                assert_ne!(
+                    state::find_layer(&state.layers, &before).unwrap().source,
+                    state::find_layer(&state.layers, &after).unwrap().source
+                );
+                for layer in &mut state.layers {
+                    layer.visible = layer.id == after;
+                }
+                state.select_layer(Some(after.clone()));
+                state.tab = InspectorTab::ImageStudio;
+                state.inspector_open = true;
+                state.show_grid = false;
+                state.seek(0.);
+                load_project_images(&ctx, &mut state, 2048);
+                inspector::image_studio_ui::capture_comparison(
+                    &ctx, &state, before, after, tool, rebuild,
+                );
+                let name = state.project.title.clone();
+                let mut app = MotionApp {
+                    editor: Some(state),
+                    page: ProjectPage::Editor,
+                    project_name: name,
+                    preview_mode: crate::playback::Quality::Full,
+                    ..Default::default()
+                };
+                let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+                for i in 0..6 {
+                    let frame = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            time: Some(i as f64 * 0.15),
+                            ..Default::default()
+                        },
+                        |ui| app.editor_ui(ui, &ctx, 0.016),
+                    );
+                    for (&id, deltas) in &frame.textures_delta.set {
+                        for delta in deltas {
+                            let egui::ImageData::Color(im) = &delta.image;
+                            if let Some([x, y]) = delta.pos {
+                                if let Some(dst) = textures.get_mut(&id) {
+                                    let dst = Arc::make_mut(dst);
+                                    for j in 0..im.height() {
+                                        for k in 0..im.width() {
+                                            dst[(x + k, y + j)] = im[(k, j)];
+                                        }
+                                    }
+                                }
+                            } else {
+                                textures.insert(id, im.clone());
+                            }
+                        }
+                    }
+                    if i == 5 {
+                        let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                        let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                        exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                            .unwrap();
+                        image::DynamicImage::ImageRgba8(pixels)
+                            .to_rgb8()
+                            .save(
+                                folder
+                                    .join(format!("image-studio-{caption}-{}.jpg", size.x as u32)),
+                            )
+                            .unwrap();
+                    }
+                    frame.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn portrait_create_and_node_drag_use_actual_native_layer() {
+        use base64::Engine;
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let size = Vec2::new(390., 844.);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.layers.clear();
+        state.project.tracks.clear();
+        state.project.width = 256;
+        state.project.height = 256;
+        state.add_layer(LayerKind::Media, "Face", "media", Color32::WHITE);
+        let source_id = state.selected_layer.clone().unwrap();
+        let img = image::RgbaImage::from_fn(64, 64, |x, y| {
+            image::Rgba(
+                if (x as i32 - 32).pow(2) + (y as i32 - 26).pow(2) < 17 * 17 {
+                    [245, 198, 174, 255]
+                } else {
+                    [35, 43, 70, 255]
+                },
+            )
+        });
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut data, image::ImageFormat::Png)
+            .unwrap();
+        state.selected_mut().unwrap().source = Some(
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(data.into_inner())
+            )
+            .into(),
+        );
+        state.selected_mut().unwrap().scale = [1., 1.];
+        state.selected_mut().unwrap().position = [0.5, 0.5];
+        state.tab = InspectorTab::Portrait;
+        state.inspector_open = true;
+        load_project_images(&ctx, state, 256);
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        let create = labels
+            .iter()
+            .find(|(s, _)| s.contains("Create character"))
+            .unwrap()
+            .1
+            .center();
+        phone_gesture(&ctx, &mut app, size, create, create);
+        let state = app.editor.as_ref().unwrap();
+        assert_eq!(state.layers.len(), 2);
+        assert!(state.selected().unwrap().portrait.is_some());
+        assert!(
+            !state::find_layer(&state.layers, &source_id)
+                .unwrap()
+                .visible
+        );
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        let pos = labels
+            .iter()
+            .filter(|(s, _)| s == "Head")
+            .min_by(|(_, a), (_, b)| a.center().y.total_cmp(&b.center().y))
+            .unwrap()
+            .1
+            .center()
+            - Vec2::Y * 15.;
+        let before = app
+            .editor
+            .as_ref()
+            .unwrap()
+            .selected()
+            .unwrap()
+            .portrait
+            .as_ref()
+            .unwrap()
+            .base;
+        phone_gesture(&ctx, &mut app, size, pos, pos + egui::vec2(9., -7.));
+        let state = app.editor.as_ref().unwrap();
+        let after = state.selected().unwrap().portrait.as_ref().unwrap().base;
+        assert_ne!(
+            before.head, after.head,
+            "dragging the Head node must edit native pose"
+        );
+        assert!(after.head[0] > 0.3);
+    }
+
+    #[test]
+    fn portrait_polished_pages_dispatch_real_actions() {
+        use base64::Engine;
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let size = Vec2::new(390., 844.);
+        let mut app = editor();
+        let state = app.editor.as_mut().unwrap();
+        state.layers.clear();
+        state.project.tracks.clear();
+        state.project.width = 256;
+        state.project.height = 256;
+        state.add_layer(LayerKind::Media, "Face", "media", Color32::WHITE);
+        let img = image::RgbaImage::from_fn(64, 64, |x, y| {
+            image::Rgba(
+                if (x as i32 - 32).pow(2) + (y as i32 - 26).pow(2) < 17 * 17 {
+                    [245, 198, 174, 255]
+                } else {
+                    [35, 43, 70, 255]
+                },
+            )
+        });
+        let mut data = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut data, image::ImageFormat::Png)
+            .unwrap();
+        state.selected_mut().unwrap().source = Some(
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(data.into_inner())
+            )
+            .into(),
+        );
+        state.selected_mut().unwrap().scale = [1., 1.];
+        state.selected_mut().unwrap().position = [0.5, 0.5];
+        state.tab = InspectorTab::Portrait;
+        state.inspector_open = true;
+        load_project_images(&ctx, state, 256);
+        let tap = |app: &mut MotionApp, label: &str| {
+            let p = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, p, p);
+        };
+        tap(&mut app, "Create character");
+        tap(&mut app, "Poses");
+        let labels = render_size(&ctx, &mut app, size, vec![]);
+        for label in [
+            "Neutral",
+            "Happy",
+            "Laughing",
+            "Sad",
+            "Angry",
+            "Surprised",
+            "Shy",
+            "Wink",
+            "Sleepy",
+            "Smug",
+        ] {
+            assert!(
+                labels.iter().any(|(name, _)| name == label),
+                "missing pose {label}: {labels:?}"
+            );
+        }
+        tap(&mut app, "Wink");
+        let portrait = app
+            .editor
+            .as_ref()
+            .unwrap()
+            .selected()
+            .unwrap()
+            .portrait
+            .as_ref()
+            .unwrap();
+        assert_eq!(portrait.keys.len(), 1);
+        assert_eq!(
+            portrait.keys[0].pose,
+            crate::portrait::PortraitRig::expression("wink").unwrap()
+        );
+        app.editor.as_mut().unwrap().seek(1.);
+        tap(&mut app, "Motion");
+        tap(&mut app, "Sway");
+        let portrait = app
+            .editor
+            .as_ref()
+            .unwrap()
+            .selected()
+            .unwrap()
+            .portrait
+            .as_ref()
+            .unwrap();
+        assert!(portrait.keys.len() > 2, "Motion writes real keys");
+        tap(&mut app, "Video");
+        phone_label(&ctx, &mut app, size, "Unavailable in this build");
+        tap(&mut app, "Open Motion");
+        phone_label(&ctx, &mut app, size, "Motion library");
+        tap(&mut app, "Settings");
+        let old = app
+            .editor
+            .as_ref()
+            .unwrap()
+            .selected()
+            .unwrap()
+            .portrait
+            .as_ref()
+            .unwrap()
+            .idle;
+        tap(&mut app, "Automatic idle motion");
+        assert_ne!(
+            app.editor
+                .as_ref()
+                .unwrap()
+                .selected()
+                .unwrap()
+                .portrait
+                .as_ref()
+                .unwrap()
+                .idle,
+            old
+        );
+        let old = app
+            .editor
+            .as_ref()
+            .unwrap()
+            .selected()
+            .unwrap()
+            .portrait
+            .as_ref()
+            .unwrap()
+            .refined_expression;
+        tap(&mut app, "Refined expressions");
+        assert_ne!(
+            app.editor
+                .as_ref()
+                .unwrap()
+                .selected()
+                .unwrap()
+                .portrait
+                .as_ref()
+                .unwrap()
+                .refined_expression,
+            old
+        );
+        tap(&mut app, "Controls");
+        tap(&mut app, "Mouth");
+        tap(&mut app, "Close mouth");
+        let state = app.editor.as_ref().unwrap();
+        let l = state.selected().unwrap();
+        assert_eq!(
+            l.portrait
+                .as_ref()
+                .unwrap()
+                .sample(state.playhead_sec - l.start_sec, false)
+                .mouth[1],
+            1.
+        );
+        tap(&mut app, "Open mouth");
+        let state = app.editor.as_ref().unwrap();
+        let l = state.selected().unwrap();
+        assert_eq!(
+            l.portrait
+                .as_ref()
+                .unwrap()
+                .sample(state.playhead_sec - l.start_sec, false)
+                .mouth[1],
+            -0.75
+        );
+        tap(&mut app, "Head");
+        tap(&mut app, "Adjust points");
+        phone_label(&ctx, &mut app, size, "Match facial landmarks");
+        tap(&mut app, "Done");
+        phone_label(&ctx, &mut app, size, "Key pose");
+    }
+    #[test]
+    #[ignore = "Set EXO_PORTRAIT_CAPTURE and EXO_PORTRAIT_ZIP to render native portrait controls"]
+    fn portrait_control_board_capture() {
+        use std::{collections::HashMap, sync::Arc};
+        let folder = std::path::PathBuf::from(std::env::var_os("EXO_PORTRAIT_CAPTURE").unwrap());
+        let zip = std::fs::read(std::env::var_os("EXO_PORTRAIT_ZIP").unwrap()).unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [Vec2::new(390., 844.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            if size.x < 500. {
+                ctx.set_os(egui::os::OperatingSystem::Android);
+            }
+            theme::apply(&ctx);
+            let project = crate::archive::read(&zip).unwrap();
+            let mut state = EditorState::new(project, None);
+            let id = state
+                .layers
+                .iter()
+                .find(|l| l.portrait.is_some())
+                .unwrap()
+                .id
+                .clone();
+            state.select_layer(Some(id));
+            state.tab = InspectorTab::Portrait;
+            state.inspector_open = true;
+            state.show_grid = false;
+            state.seek(0.6);
+            load_project_images(&ctx, &mut state, 2048);
+            let name = state.project.title.clone();
+            let mut app = MotionApp {
+                editor: Some(state),
+                page: ProjectPage::Editor,
+                project_name: name,
+                preview_mode: crate::playback::Quality::Full,
+                ..Default::default()
+            };
+            let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+            let mut events = vec![];
+            let mut target = None;
+            for i in 0..55 {
+                let frame = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        time: Some(i as f64 * 0.15),
+                        events: std::mem::take(&mut events),
+                        ..Default::default()
+                    },
+                    |ui| app.editor_ui(ui, &ctx, 0.016),
+                );
+                for (&id, deltas) in &frame.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(im) = &delta.image;
+                        if let Some([x, y]) = delta.pos {
+                            if let Some(dst) = textures.get_mut(&id) {
+                                let dst = Arc::make_mut(dst);
+                                for j in 0..im.height() {
+                                    for k in 0..im.width() {
+                                        dst[(x + k, y + j)] = im[(k, j)];
+                                    }
+                                }
+                            }
+                        } else {
+                            textures.insert(id, im.clone());
+                        }
+                    }
+                }
+                if [4, 10, 16, 22, 28, 46, 52].contains(&i) {
+                    let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                    let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                    exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                        .unwrap();
+                    let label = match i {
+                        4 => "controls",
+                        10 => "poses",
+                        16 => "motion",
+                        22 => "video",
+                        28 => "settings",
+                        46 => "mouth-closed",
+                        _ => "hair",
+                    };
+                    image::DynamicImage::ImageRgba8(pixels)
+                        .to_rgb8()
+                        .save(folder.join(format!("portrait-{label}-{}.jpg", size.x as u32)))
+                        .unwrap();
+                }
+                if [5, 11, 17, 23, 29, 35, 41, 47].contains(&i) {
+                    let label = match i {
+                        5 => "Poses",
+                        11 => "Motion",
+                        17 => "Video",
+                        23 => "Settings",
+                        29 => "Controls",
+                        35 => "Mouth",
+                        41 => "Close mouth",
+                        _ => "Hair",
+                    };
+                    let pos = frame
+                        .shapes
+                        .iter()
+                        .find_map(|shape| {
+                            if let egui::Shape::Text(text) = &shape.shape {
+                                let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                                (text.galley.text() == label && rect.intersects(shape.clip_rect))
+                                    .then_some(rect.center())
+                            } else {
+                                None
+                            }
+                        })
+                        .expect("portrait tab");
+                    target = Some(pos);
+                    events = vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ];
+                } else if [6, 12, 18, 24, 30, 36, 42, 48].contains(&i) {
+                    let pos = target.take().unwrap();
+                    events = vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }];
+                }
+                frame.drop_without_applying_deltas();
+            }
+        }
+    }
+    #[test]
+    #[ignore = "Set EXO_INSERT_SCREENSHOTS to capture native grouped tools in phone and desktop layouts"]
+    fn grouped_insert_tools_screenshots() {
+        use std::{collections::HashMap, sync::Arc};
+        let Some(folder) = std::env::var_os("EXO_INSERT_SCREENSHOTS").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
+            for (name, group) in [
+                ("closed", None),
+                ("draw", Some("Draw")),
+                ("objects", Some("Objects")),
+                ("rig", Some("Rig")),
+            ] {
+                let ctx = egui::Context::default();
+                if size.x < 500. {
+                    ctx.set_os(egui::os::OperatingSystem::Android);
+                }
+                theme::apply(&ctx);
+                let mut app = editor();
+                app.project_name = "New Project".into();
+                let state = app.editor.as_mut().unwrap();
+                state.project.title = "New Project".into();
+                state.project.width = 1080;
+                state.project.height = 1920;
+                state.select_layer(None);
+                state.tab = InspectorTab::Add;
+                state.inspector_open = true;
+                app.inspector_selection = None;
+                let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+                let mut frame_events = vec![];
+                let mut clicked = false;
+                for i in 0..9 {
+                    let frame = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            time: Some(i as f64 * 0.18),
+                            events: std::mem::take(&mut frame_events),
+                            ..Default::default()
+                        },
+                        |ui| app.editor_ui(ui, &ctx, 0.016),
+                    );
+                    for (&id, deltas) in &frame.textures_delta.set {
+                        for delta in deltas {
+                            let egui::ImageData::Color(im) = &delta.image;
+                            if let Some([x, y]) = delta.pos {
+                                if let Some(dst) = textures.get_mut(&id) {
+                                    let dst = Arc::make_mut(dst);
+                                    for j in 0..im.height() {
+                                        for k in 0..im.width() {
+                                            dst[(x + k, y + j)] = im[(k, j)];
+                                        }
+                                    }
+                                }
+                            } else {
+                                textures.insert(id, im.clone());
+                            }
+                        }
+                    }
+                    if i == 3 {
+                        if let Some(group) = group {
+                            let pos = frame
+                                .shapes
+                                .iter()
+                                .find_map(|shape| {
+                                    if let egui::Shape::Text(text) = &shape.shape {
+                                        let rect =
+                                            egui::Rect::from_min_size(text.pos, text.galley.size());
+                                        (text.galley.text() == group
+                                            && rect.intersects(shape.clip_rect))
+                                        .then_some(rect.center())
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .expect("capture rail header");
+                            frame_events = vec![
+                                egui::Event::PointerMoved(pos),
+                                egui::Event::PointerButton {
+                                    pos,
+                                    button: egui::PointerButton::Primary,
+                                    pressed: true,
+                                    modifiers: egui::Modifiers::NONE,
+                                },
+                            ];
+                            clicked = true;
+                        }
+                    } else if i == 4 && clicked {
+                        let pos = ctx.input(|input| input.pointer.interact_pos()).unwrap();
+                        frame_events = vec![egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }];
+                    }
+                    if i == 8 {
+                        if group.is_some() {
+                            assert!(
+                                inspector::insert_menu::active(&ctx, app.editor.as_ref().unwrap())
+                                    .is_some()
+                            );
+                        }
+                        let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                        let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                        exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                            .unwrap();
+                        image::DynamicImage::ImageRgba8(pixels)
+                            .to_rgb8()
+                            .save(folder.join(format!("insert-{name}-{}.jpg", size.x as u32)))
+                            .unwrap();
+                    }
+                    frame.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
     #[test]
     fn inspector_tabs_render_in_both_themes_and_widths() {
         for (width, light) in [(900., true), (1440., false)] {
@@ -9586,9 +11318,11 @@ mod editor_checks {
                             .unwrap(),
                         edited
                     );
-                    assert!(app.editor.as_ref().unwrap().selected().unwrap().effects[0]
-                        .keyframes
-                        .is_empty());
+                    assert!(
+                        app.editor.as_ref().unwrap().selected().unwrap().effects[0]
+                            .keyframes
+                            .is_empty()
+                    );
                     // The actual shared inspector stores the selected parameter, and
                     // its rail uses the same fixed coordinate layout as native effects.
                     assert_eq!(app.editor.as_ref().unwrap().effect_ui.param, "strength");

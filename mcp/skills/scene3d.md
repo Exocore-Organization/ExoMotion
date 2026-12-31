@@ -146,3 +146,32 @@ Example actions for a lantern ignition (replace frame/position with actual shot 
 Inspect before/after at the same shot exposure and camera; ensure eyes/face remain readable and surfaces near the prop actually respond. Make a character recoil, anticipation, and reaction key timed to the light event, not merely a color change. Respect the user's requested audio policy.
 
 For advanced shader effects read `advanced_shaders` and call `scene_shader_capabilities`; native mesh material parameters now include optional procedural normal detail, roughness variation, artist scattering, rim, caustics and explicit emission, and `look.softness` is directional 9-tap PCF. `planar_reflection` renders real mirrored solid geometry on a coplanar receiver (no media planes, up to two). `finish` applies bounded native WGSL AO, DOF, HDR bloom, view-local unshadowed volume, ACES-fit and vignette if a compatible GPU adapter is actually available. Manual Studio Color and Light panels expose the same model options. The source renderer still supports low-memory native CPU behavior when GPU finish is not enabled or unavailable.
+
+## Native sky environment
+
+Use `scene_shader_presets` to discover the same 42 procedural sky presets
+and 14 categories available in the 3D Studio **Sky** tool. Apply or clear a
+sky in an ordinary `scene3d_edit` action.
+
+```json
+{"name":"scene3d_edit","arguments":{"project_id":"$PROJECT","layer_id":"$SCENE","revision":"$REV","actions":[{"op":"sky","settings":{"preset":"supreme-cumulus","rotation":0,"ambient":0.24}}]}}
+{"name":"scene3d_edit","arguments":{"project_id":"$PROJECT","layer_id":"$SCENE","revision":"$REV","actions":[{"op":"sky","settings":{"preset":"dusk-flame","rotation":-25,"ambient":0.36}}]}}
+{"name":"scene3d_edit","arguments":{"project_id":"$PROJECT","layer_id":"$SCENE","revision":"$REV","actions":[{"op":"sky","settings":null}]}}
+```
+
+Sky is stored on the native scene and rendered behind actual editable geometry
+and transparent image/media objects. Native camera yaw and pitch change the
+world-space sky sample; camera translation cannot shift an infinitely distant
+environment. Original sky illustrations repeat as seamless directional tiles
+around the environment (not a measured HDRI panorama), retaining visible cloud
+texture with typical native lens settings. Rotation is a stable panorama offset in degrees (−360…360).
+Ambient 0…1 applies a restrained color/exposure grade to visible geometry;
+it does not provide PBR/HDR reflections or cast shadows. Existing cinematic
+lighting controls are independent. Imported sampled-shot cameras remain
+unsupported; `scene3d_get.sky_supported` reports availability.
+
+Sky fills the native scene layer's camera frame, not unrelated 2D layers. For
+a full composition background explicitly set a matching camera frame with the
+existing aspect action; the human Sky tool also offers **Fit sky to project
+frame**. Reopen the project and inspect an actual composition frame after
+changing the sky.

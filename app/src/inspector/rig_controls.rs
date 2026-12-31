@@ -168,6 +168,48 @@ pub(super) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
                 Err(err)=>d.status=err,
             }
         }
+        ui.separator();
+        // Motion presets work through the same native keyframe transaction as
+        // the MCP tool. They never pretend a flat image is an articulated rig.
+        egui::CollapsingHeader::new("Motion presets").default_open(false).show(ui, |ui| {
+            let duration_id = id.with("motion-duration");
+            let strength_id = id.with("motion-strength");
+            let auto_id = id.with("motion-auto-duration");
+            let mut auto_duration = ui.data(|v| v.get_temp::<bool>(auto_id)).unwrap_or(true);
+            let mut length = ui.data(|v| v.get_temp::<u64>(duration_id)).unwrap_or_else(|| rig2d::motion_default_frames("tilt", s.fps()));
+            let mut strength = ui.data(|v| v.get_temp::<f32>(strength_id)).unwrap_or(1.);
+            ui.small(format!("Target: {} · from frame {}", d.joint, d.frame));
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut auto_duration,"Auto duration");
+                if !auto_duration {
+                    ui.label("Frames");
+                    ui.add(egui::DragValue::new(&mut length).range(2..=7200));
+                }
+                ui.label("Strength");
+                ui.add(egui::Slider::new(&mut strength,0.05..=1.).show_value(true));
+            });
+            ui.data_mut(|v| {v.insert_temp(duration_id,length);v.insert_temp(strength_id,strength);v.insert_temp(auto_id,auto_duration);});
+            let mut chosen = None;
+            ui.horizontal_wrapped(|ui| {
+                for (preset,label) in [("tilt","Head tilt"),("sway","Sway"),("breathe","Breathe"),("blink-scale","Blink scale"),("talk-scale","Talk scale")] {
+                    if ui.button(label).clicked() { chosen=Some(preset); }
+                }
+            });
+            if auto_duration {ui.small("Auto: blink 0.2s; other motions 1s (frame-rate adjusted).");}
+            ui.small("Rigid local motion. Use separate eye/mouth artwork; choose a span outside any existing affected-channel curve.");
+            if let Some(preset)=chosen {
+                let before=s.snapshot();
+                let span = if auto_duration { rig2d::motion_default_frames(preset,s.fps()) } else { length };
+                let end=d.frame.saturating_add(span);
+                match rig2d::motion(s,&json!({"rig_id":root,"joints":[d.joint],"preset":preset,"start_frame":d.frame,"end_frame":end,"strength":strength})) {
+                    Ok(result)=>{
+                        s.record_snapshot(before);s.dirty=true;s.playing=false;
+                        d.status=format!("Applied {} native motion keys",result["pose_count"].as_u64().unwrap_or(0));
+                    }
+                    Err(err)=>d.status=err,
+                }
+            }
+        });
         if !d.status.is_empty(){ui.small(&d.status);}
         ui.data_mut(|data|data.insert_temp(id,d));
     });
@@ -182,6 +224,20 @@ fn bind_candidate(l: &Layer) -> bool {
         && l.transform_keyframes.is_empty()
         && l.scale.iter().all(|x| x.is_finite() && x.abs() >= 0.001)
 }
+/// Existing parts that the native rig inspector can actually edit or bind.
+pub(super) fn entry_candidates(s: &EditorState) -> Vec<(String, String)> {
+    let bindable = s
+        .active_layers()
+        .iter()
+        .filter(|l| bind_candidate(l))
+        .count();
+    s.active_layers()
+        .iter()
+        .filter(|l| l.rig2d.is_some() || (bindable > 1 && bind_candidate(l)))
+        .map(|l| (l.id.clone(), l.name.clone()))
+        .collect()
+}
+
 pub(super) fn available(s: &EditorState) -> bool {
     s.selected().is_some_and(|l| {
         l.rig2d.is_some()

@@ -18,6 +18,7 @@ pub(super) fn handles(name: &str) -> bool {
             | "rig2d_get"
             | "rig2d_pose"
             | "rig2d_pose_sequence"
+            | "rig2d_motion"
             | "rig2d_save"
             | "rig2d_add"
     )
@@ -38,6 +39,7 @@ pub(super) fn tools() -> Vec<Value> {
         catalog::tool("rig2d_get","Read a named rigid 2D rig by its root layer ID. Returns actual local transforms, pivots, parent layers and key counts. Optional frame samples native animation without seeking.",&["project_id","rig_id"],json!({"project_id":id,"rig_id":id,"frame":frame})),
         catalog::tool("rig2d_pose","Atomically change named 2D joint local rotation (degrees), normalized layer-center position, and scale. Supply an exact project frame to write native channel keys, or omit frame for an unanimated rest-pose edit. Establish rest keys at frame 0 first. Native parent bindings move downstream joints. Does not deform pixels or use IK.",&["project_id","rig_id","joints"],json!({"project_id":id,"rig_id":id,"frame":frame,"easing":{"type":"string","enum":["linear","ease-in","ease-out","ease-in-out"]},"joints":{"type":"array","items":pose,"minItems":1,"maxItems":64},"validate_only":{"type":"boolean"}})),
         catalog::tool("rig2d_pose_sequence","Atomically author up to 128 strictly increasing absolute-frame poses (1024 joint edits total) as ordinary native keys. Each joint can override the pose's easing. Optional pin bakes one named joint contact at every integer frame (up to 240 frames) by translating the root, not IK or weighted skin. Pin uses top-level rigid rigs without enabled effects, in pre-camera canvas pixels; offset_px is unscaled local art pixels from the joint pivot, target_px defaults to the first posed frame. Supply poses=[] to pin existing motion. Returns measured maximum residual and native key counts; validate_only does not save.",&["project_id","rig_id","poses"],json!({"project_id":id,"rig_id":id,"poses":{"type":"array","minItems":0,"maxItems":128,"items":{"type":"object","additionalProperties":false,"required":["frame","joints"],"properties":{"frame":frame,"easing":easing,"joints":{"type":"array","minItems":1,"maxItems":64,"items":pose}}}},"pin":{"type":"object","additionalProperties":false,"required":["joint","start_frame","end_frame"],"properties":{"joint":name,"start_frame":frame,"end_frame":frame,"offset_px":pivot,"target_px":vec2(-131072.,131072.)}},"validate_only":{"type":"boolean"}})),
+        catalog::tool("rig2d_motion","Generate a bounded rigid 2D motion preset into native editable transform keys for explicitly named existing joints. Presets are tilt, sway, breathe, blink-scale and talk-scale; no automatic segmentation, facial tracking or weighted deformation. Refuses existing keys in the requested interval and any gap bracketed by existing affected-channel keys, preserving authored nonlinear interpolation. Can append or prepend to an authored track with constant extrapolation. validate_only returns native preflight without saving.",&["project_id","rig_id","joints","preset","start_frame","end_frame"],json!({"project_id":id,"rig_id":id,"joints":{"type":"array","items":name,"minItems":1,"maxItems":8,"uniqueItems":true},"preset":{"type":"string","enum":["tilt","sway","breathe","blink-scale","talk-scale"]},"start_frame":frame,"end_frame":frame,"strength":{"type":"number","minimum":0.05,"maximum":1.0},"validate_only":{"type":"boolean"}})),
         catalog::tool("rig2d_save","Save only this rig's native layers and embedded art as a reusable private local element. Returns its element ID and never changes the active project. Existing animation and parent bindings remain intact. Use rig2d_add to insert into another matching canvas.",&["project_id","rig_id"],json!({"project_id":id,"rig_id":id,"name":name})),
         catalog::tool("rig2d_add","Insert a saved rig element into the exact active compatible canvas, allocating fresh layer, media, clip and effect IDs; remaps parent links. Canvas dimensions and frame rate must match; existing layer timings are preserved and must fit the target duration. Never switches projects.",&["project_id","element_id"],json!({"project_id":id,"element_id":id,"validate_only":{"type":"boolean"}})),
     ]
@@ -521,6 +523,149 @@ pub(crate) fn pose_sequence(s: &mut EditorState, a: &Value) -> Result<Value, Str
     result
 }
 
+/// Human-editor duration defaults use seconds, not a fixed frame count.
+pub(crate) fn motion_default_frames(preset: &str, fps: f32) -> u64 {
+    let seconds = if preset == "blink-scale" { 0.20 } else { 1.0 };
+    let minimum = match preset {
+        "talk-scale" => 6,
+        "sway" | "breathe" => 4,
+        _ => 2,
+    };
+    ((seconds * fps).round() as u64).clamp(minimum, 7200)
+}
+
+/// Shared preset generator for human inspector and MCP. The result is ordinary
+/// editable local rotation or scale keys, not a second animation engine.
+pub(crate) fn motion(s: &mut EditorState, a: &Value) -> Result<Value, String> {
+    let root = a["rig_id"].as_str().ok_or("Missing rig ID")?;
+    let preset = a["preset"].as_str().ok_or("Missing motion preset")?;
+    let (rotation, samples): (bool, &[f32]) = match preset {
+        "tilt" => (true, &[0., -7., 0.]),
+        "sway" => (true, &[0., -5., 4., -3., 0.]),
+        "breathe" => (false, &[0., 0.045, 0., 0.036, 0.]),
+        "blink-scale" => (false, &[0., -0.92, 0.]),
+        "talk-scale" => (false, &[0., -0.62, 0.08, -0.32, -0.72, 0.10, 0.]),
+        _ => return Err("Unknown rigid 2D motion preset".into()),
+    };
+    let channel = if rotation {
+        Channel::Rotation
+    } else {
+        Channel::Scale
+    };
+    let start = a["start_frame"].as_u64().ok_or("Missing start frame")?;
+    let end = a["end_frame"].as_u64().ok_or("Missing end frame")?;
+    let strength = a.get("strength").and_then(Value::as_f64).unwrap_or(1.) as f32;
+    if !strength.is_finite()
+        || !(0.05..=1.).contains(&strength)
+        || end >= s.project.duration_frames
+        || end <= start
+        || end - start < samples.len() as u64 - 1
+        || end - start > 7200
+    {
+        return Err("Invalid preset strength or frame interval".into());
+    }
+    let requested = a["joints"].as_array().ok_or("Expected joint names")?;
+    if requested.is_empty() || requested.len() > 8 {
+        return Err("Select one to eight existing joints".into());
+    }
+    let all = members(s, root)?;
+    let fps = s.fps();
+    let mut seen = BTreeSet::new();
+    let mut frames: BTreeMap<u64, Vec<Value>> = BTreeMap::new();
+    let time = |f: u64| f as f32 / fps;
+    for item in requested {
+        let name = item.as_str().ok_or("Expected exact joint name")?;
+        if !seen.insert(name) {
+            return Err("Duplicate motion joint".into());
+        }
+        let layer = all
+            .iter()
+            .find(|l| l.rig2d.as_ref().unwrap().joint == name)
+            .ok_or_else(|| format!("Unknown joint {name}"))?;
+        if time(start) < layer.start_sec || time(end) >= layer.end_sec {
+            return Err(format!("Preset interval exceeds joint {name} span"));
+        }
+        // Dedicated channels override the legacy combined track, including
+        // outside this interval. Do not initialize one over legacy animation.
+        if layer
+            .transform_keyframes
+            .iter()
+            .any(|k| k.channel == Channel::All)
+            && !layer
+                .transform_keyframes
+                .iter()
+                .any(|k| k.channel == channel)
+        {
+            return Err(format!("Joint {name} has legacy combined animation; establish its dedicated channel before adding a preset"));
+        }
+        // Existing authored channels must not be silently replaced.
+        if layer.transform_keyframes.iter().any(|k| {
+            (k.channel == channel || k.channel == Channel::All)
+                && k.time_sec >= time(start) - 0.1 / fps
+                && k.time_sec <= time(end) + 0.1 / fps
+        }) {
+            return Err(format!("Joint {name} already has keys in this motion interval; choose a free interval or edit the existing poses"));
+        }
+        // A key-free gap can still be interpolating between two authored
+        // keys. Splitting an eased segment with new guards changes the
+        // interpolation even outside the requested interval. Reject the gap
+        // until we can split arbitrary native curves exactly. Before the first
+        // key and after the last key, channel extrapolation is constant.
+        let has_before = layer
+            .transform_keyframes
+            .iter()
+            .any(|k| k.channel == channel && k.time_sec < time(start) - 0.1 / fps);
+        let has_after = layer
+            .transform_keyframes
+            .iter()
+            .any(|k| k.channel == channel && k.time_sec > time(end) + 0.1 / fps);
+        if has_before && has_after {
+            return Err(format!("Joint {name} interval lies inside an authored curve; choose a span before its first or after its last key to preserve surrounding motion"));
+        }
+        // Guard adjacent constant sections without replacing existing keys.
+        let mut key = |f: u64, amount: f32| {
+            let pose = layer.pose_at(time(f));
+            let val = if rotation {
+                json!({"joint":name,"rotation":pose.rotation + amount * strength})
+            } else {
+                json!({"joint":name,"scale":[pose.scale[0],(pose.scale[1]*(1.+amount*strength)).max(0.001)]})
+            };
+            frames.entry(f).or_default().push(val);
+        };
+        for guard in [start.checked_sub(1), end.checked_add(1)]
+            .into_iter()
+            .flatten()
+        {
+            if guard < s.project.duration_frames
+                && time(guard) >= layer.start_sec
+                && time(guard) < layer.end_sec
+                && !layer.transform_keyframes.iter().any(|k| {
+                    (k.channel == channel || k.channel == Channel::All)
+                        && (k.time_sec - time(guard)).abs() < 0.1 / fps
+                })
+            {
+                key(guard, 0.);
+            }
+        }
+        for (i, amount) in samples.iter().enumerate() {
+            let f = start
+                + ((end - start) * i as u64 + (samples.len() as u64 - 1) / 2)
+                    / (samples.len() as u64 - 1);
+            key(f, *amount);
+        }
+    }
+    let poses = frames
+        .into_iter()
+        .map(|(f, joints)| json!({"frame":f,"easing":"ease-in-out","joints":joints}))
+        .collect::<Vec<_>>();
+    let mut result = pose_sequence(s, &json!({"rig_id":root,"poses":poses}))?;
+    result["preset"] = json!(preset);
+    result["start_frame"] = json!(start);
+    result["end_frame"] = json!(end);
+    result["joints"] = json!(requested);
+    Ok(result)
+}
+
 const SAVED: &str = "exoalign.library.rig2d";
 fn save_rig(s: &EditorState, a: &Value) -> Result<Value, String> {
     let root = a["rig_id"].as_str().unwrap();
@@ -659,8 +804,12 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     if name == "rig2d_save" {
         return save_rig(&s, a);
     }
-    if name == "rig2d_pose_sequence" {
-        let result = pose_sequence(&mut s, a)?;
+    if name == "rig2d_pose_sequence" || name == "rig2d_motion" {
+        let result = if name == "rig2d_motion" {
+            motion(&mut s, a)?
+        } else {
+            pose_sequence(&mut s, a)?
+        };
         let mut out = describe(&s, a["rig_id"].as_str().unwrap(), None)?;
         out["sequence"] = result;
         let committed = a["validate_only"] != true;
@@ -754,6 +903,12 @@ pub(super) fn exercise(
     ],"validate_only":true}),
     );
     assert_eq!(seq["committed"], false);
+    let motion = tool(
+        "rig2d_motion",
+        json!({"project_id":p,"rig_id":torso,"joints":["head"],"preset":"tilt","start_frame":2,"end_frame":20,"validate_only":true}),
+    );
+    assert_eq!(motion["committed"], false);
+    assert_eq!(motion["sequence"]["preset"], "tilt");
     let el = tool(
         "rig2d_save",
         json!({"project_id":p,"rig_id":torso,"name":"Actor element"}),
@@ -774,6 +929,99 @@ pub(super) fn exercise(
 mod tests {
     use super::*;
     use base64::{engine::general_purpose::STANDARD, Engine};
+    #[test]
+    fn native_motion_preset_validates_and_preserves_authored_keys() {
+        crate::server::with_temporary_library(|| {
+            let mut call = |name, args| {
+                let mut reply = crate::server::test_mcp(name, args);
+                assert_eq!(reply["isError"], false, "{name}: {reply}");
+                reply["structuredContent"].take()
+            };
+            let (p, root, _) = exercise(&mut call);
+            call("project_open", json!({"id":p}));
+            let old = active_project().unwrap();
+            let mut args = json!({"project_id":p,"rig_id":root,"joints":["head"],"preset":"tilt","start_frame":2,"end_frame":20,"strength":1.,"validate_only":true});
+            assert_eq!(call("rig2d_motion", args.clone())["committed"], false);
+            assert_eq!(active_project().unwrap().metadata, old.metadata);
+            args["validate_only"] = json!(false);
+            assert_eq!(call("rig2d_motion", args.clone())["committed"], true);
+            let mut at = |frame| {
+                call(
+                    "rig2d_get",
+                    json!({"project_id":p,"rig_id":root,"frame":frame}),
+                )["joints"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["joint"] == "head")
+                    .unwrap()["rotation"]
+                    .as_f64()
+                    .unwrap()
+            };
+            assert!(at(11) < -6.);
+            assert!(at(2).abs() < 0.001);
+            assert!(at(20).abs() < 0.001);
+            let before = active_project().unwrap();
+            let r = crate::server::test_mcp("rig2d_motion", args);
+            assert_eq!(r["isError"], true, "must reject existing keys");
+            assert_eq!(active_project().unwrap().metadata, before.metadata);
+        });
+    }
+    #[test]
+    fn native_motion_rejects_bracketed_eased_gap_preserves_exterior() {
+        crate::server::with_temporary_library(|| {
+            let mut call = |name, args| {
+                let mut r = crate::server::test_mcp(name, args);
+                assert_eq!(r["isError"], false, "{name}: {r}");
+                r["structuredContent"].take()
+            };
+            let (p, root, _) = exercise(&mut call);
+            call("project_open", json!({"id":p}));
+            for (frame, rot) in [(0, 0), (36, 28)] {
+                call(
+                    "rig2d_pose",
+                    json!({"project_id":p,"rig_id":root,"frame":frame,"easing":"ease-in-out","joints":[{"joint":"head","rotation":rot}]}),
+                );
+            }
+            let get = |frame| {
+                let r = crate::server::test_mcp(
+                    "rig2d_get",
+                    json!({"project_id":p,"rig_id":root,"frame":frame}),
+                );
+                assert_eq!(r["isError"], false);
+                r["structuredContent"]["joints"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|j| j["joint"] == "head")
+                    .unwrap()["rotation"]
+                    .as_f64()
+                    .unwrap()
+            };
+            let frames = [4, 8, 12, 28, 32, 35, 36];
+            let before = frames.map(get);
+            let meta = active_project().unwrap().metadata;
+            let mid = json!({"project_id":p,"rig_id":root,"joints":["head"],"preset":"tilt","start_frame":16,"end_frame":24});
+            let rejected = crate::server::test_mcp("rig2d_motion", mid);
+            assert_eq!(
+                rejected["isError"], true,
+                "must preserve eased curve: {rejected}"
+            );
+            assert_eq!(active_project().unwrap().metadata, meta);
+            assert_eq!(frames.map(get), before);
+            // Appending after an authored track is safe, preserving all
+            // sampled earlier poses and allowing additional motion later.
+            let appended = call(
+                "rig2d_motion",
+                json!({"project_id":p,"rig_id":root,"joints":["head"],"preset":"tilt","start_frame":39,"end_frame":46}),
+            );
+            assert_eq!(appended["committed"], true);
+            assert_eq!(frames.map(get), before);
+        });
+        assert_eq!(motion_default_frames("blink-scale", 24.), 5);
+        assert_eq!(motion_default_frames("blink-scale", 60.), 12);
+        assert_eq!(motion_default_frames("sway", 24.), 24);
+    }
     #[test]
     fn native_rig_contact_sequence_is_atomic_rendered_and_reopened() {
         crate::server::with_temporary_library(|| {

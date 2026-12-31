@@ -47,7 +47,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool("model_library_open","Insert a saved model by model name or append to layer_id.",&["project_id","model"],library),
         tool("model_export_exomodel","Download this native scene mesh, objects and object tracks through export_download. Use project_export ZIP for the layer camera, markers and project.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"part":part})),
         tool("project_contact_sheet","Inspect up to 12 native composition frames as one PNG in row order without moving the playhead.",&["project_id","frames"],json!({"project_id":text,"frames":{"type":"array","minItems":1,"maxItems":12,"items":frame},"tile_size":{"type":"integer","minimum":64,"maximum":384}})),
-        tool("scene_shader_presets","List exact editable procedural surface and scene-light presets shared by native Studio controls and MCP. Apply returned settings via scene3d_edit.",&[],json!({})),
+        tool("scene_shader_presets","List exact editable procedural surface, scene-light and native sky presets shared by native Studio controls and MCP. Apply returned settings via scene3d_edit.",&[],json!({})),
         tool("scene_shader_capabilities","Read actual native surface/look/finish support and GPU adapter readiness. GPU finishing is optional and falls back to base native rendering when unavailable.",&[],json!({})),
         tool("import_capabilities_get","Native 3D formats, upload and geometry limits, disk availability, material omissions and supported Studio operations.",&[],json!({})),
         tool("model_upload_status","Check a temporary model media_upload or release it with cancel=true.",&["upload_id"],json!({"upload_id":text,"cancel":{"type":"boolean"}})),
@@ -58,7 +58,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool("scene3d_create","Create a native Studio layer with a cube (default), separate character, character_grouped, or seed=actions to start directly with text, extrusion or mesh. Optionally apply actions. end_frame is exclusive.",&["project_id"],create),
         tool("scene3d_list","List nested 3D layers and geometry counts, plus revision for conditional writes.",&["project_id"],query),
         tool("scene3d_get","Read evaluated transforms and camera at an absolute project frame. Include part index to get its keys and source bounds. Refresh indices after structural edits.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"frame":frame,"part":{"type":"integer","minimum":0,"maximum":255}})),
-        tool("scene3d_edit","Apply 1–128 ordered Studio actions atomically, including planar_ik, camera_track, look (cinematic cast shadows/haze), and material (procedural surface detail). Read skill_read topic scene3d for fields, native curves and examples. validate_only discards the result.",&["project_id","layer_id","actions"],json!({"project_id":text,"layer_id":text,"revision":text,"actions":actions(),"validate_only":{"type":"boolean"}})),
+        tool("scene3d_edit","Apply 1–128 ordered Studio actions atomically, including planar_ik, camera_track, look (cinematic cast shadows/haze), material (procedural surface detail), and sky (world-anchored background). Read skill_read topic scene3d for fields, native curves and examples. validate_only discards the result.",&["project_id","layer_id","actions"],json!({"project_id":text,"layer_id":text,"revision":text,"actions":actions(),"validate_only":{"type":"boolean"}})),
         tool("media3d_import","Append a saved media asset or completed media upload as a flat image, looping GIF or silent MP4 in a native scene. Use audio_track_add separately.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"revision":text,"frame":frame,"replace_part":part,"asset_id":text,"upload_id":text,"name":text})),
         tool("scene3d_history","Undo or redo a Studio MCP commit. History is bounded and expires on intervening edits or project changes.",&["project_id","revision","action"],json!({"project_id":text,"revision":text,"action":{"type":"string","enum":["undo","redo"]}})),
     ];
@@ -66,7 +66,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     tools
 });
 fn actions() -> Value {
-    json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["transform","camera","camera_track","aspect","mesh","key","marker","rename","visible","color","light","look","practical_light","finish","material","imported_surface","planar_reflection","pivot","parent","arrange","planar_ik","copy_pose","group","ungroup","delete","duplicate","cube","character","character_grouped","text","split_letters","extrude","media_start","fit"]}}}})
+    json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["transform","camera","camera_track","aspect","mesh","key","marker","rename","visible","color","light","look","sky","practical_light","finish","material","imported_surface","planar_reflection","pivot","parent","arrange","planar_ik","copy_pose","group","ungroup","delete","duplicate","cube","character","character_grouped","text","split_letters","extrude","media_start","fit"]}}}})
 }
 pub(super) fn handles(name: &str) -> bool {
     TOOLS.iter().any(|t| t["name"] == name)

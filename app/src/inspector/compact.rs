@@ -617,6 +617,10 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let group = l.is_group;
     let vector = l.vector.is_some();
     let rig_available = super::rig_controls::available(s);
+    let portrait_available = crate::portrait::usable(l);
+    let image_available = image_studio_ui::usable(l);
+    let sky_available = crate::sky::usable(l);
+    let layer_id = l.id.clone();
     let a = area.shrink2(Vec2::new(13., 10.));
     let mut top = a;
     top.max.y = a.top() + (a.height() * 0.24).min(43.);
@@ -638,10 +642,77 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         }
         tools = row(tools, 2, 1);
     }
+    // Keep the familiar primary grid instead of squeezing every new tool into
+    // smaller and smaller buttons. Secondary tools have a visible pager.
+    let paged = !model && !audio && (sky_available || portrait_available || rig_available);
+    let page_key = egui::Id::unique(("layer-action-page", &s.project.id, &layer_id));
+    let mut page = ui
+        .ctx()
+        .data(|d| d.get_temp::<usize>(page_key))
+        .unwrap_or(0)
+        .min(1);
+    let drag_key = page_key.with("drag");
+    if paged {
+        let footer = Rect::from_min_max(
+            Pos2::new(tools.left(), tools.bottom() - 25.),
+            tools.right_bottom(),
+        );
+        tools.max.y -= 28.;
+        let prev = Rect::from_min_size(footer.left_top(), Vec2::new(42., 25.));
+        let next = Rect::from_min_size(
+            Pos2::new(footer.right() - 42., footer.top()),
+            Vec2::new(42., 25.),
+        );
+        for (r, label, enabled, target) in
+            [(prev, "‹", page > 0, 0usize), (next, "›", page < 1, 1usize)]
+        {
+            let res = ui.interact(r, page_key.with(label), Sense::click());
+            ui.painter().rect_filled(
+                r,
+                5.,
+                if res.hovered() && enabled {
+                    p.surface_hover
+                } else {
+                    p.card
+                },
+            );
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                label,
+                theme::font_bold(19.),
+                if enabled { p.text } else { p.text_dim },
+            );
+            if enabled && res.clicked() {
+                page = target;
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.painter().text(
+            footer.center(),
+            Align2::CENTER_CENTER,
+            if page == 0 {
+                "1 / 2  ·  More tools ›"
+            } else {
+                "2 / 2  ·  ‹ Main tools"
+            },
+            theme::font_medium(10.5),
+            p.text_muted,
+        );
+    }
+    let mut next_page = None;
     let mut line = |rect: Rect, items: &[(Icon, &str, InspectorTab)]| {
         for (i, &(icon, label, tab)) in items.iter().enumerate() {
             let r = cell(rect, items.len(), i).shrink(2.);
-            let click = ui.interact(r, ui.make_persistent_id(label), Sense::click());
+            let click = ui.interact(
+                r,
+                ui.make_persistent_id(label),
+                if paged {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::click()
+                },
+            );
             ui.painter().rect_filled(
                 r,
                 4.,
@@ -673,6 +744,21 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
                 theme::font_medium(font),
                 p.text,
             );
+            if paged {
+                if let Some(delta) = click.total_drag_delta() {
+                    ui.ctx().data_mut(|d| d.insert_temp(drag_key, delta));
+                }
+                if click.drag_stopped() {
+                    let delta = ui.ctx().data_mut(|d| {
+                        let x = d.get_temp::<Vec2>(drag_key).unwrap_or(Vec2::ZERO);
+                        d.remove::<Vec2>(drag_key);
+                        x
+                    });
+                    if delta.x.abs() > 27. && delta.x.abs() > delta.y.abs() * 1.4 {
+                        next_page = Some(if delta.x < 0. { 1 } else { 0 });
+                    }
+                }
+            }
             if click.clicked() {
                 if tab == EditShape && group {
                     s.enter_selected_group();
@@ -698,15 +784,42 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         line(tools, &[(Icon::Star, "Presets", Presets)]);
         return;
     }
-    if !matches!(kind, LayerKind::Camera | LayerKind::Null) {
-        line(
-            row(tools, 2, 0),
-            &[
-                (Icon::ColorFill, "Color & Fill", ColorFill),
-                (Icon::BorderShadow, "Border & Shadow", BorderShadow),
-                (Icon::Blend, "Blending & Opacity", Blending),
-            ],
+    if paged && page == 1 {
+        let mut extra = Vec::new();
+        if sky_available {
+            extra.push((Icon::Fog, "Sky Replacement", SkyReplacement));
+        }
+        if portrait_available {
+            extra.push((Icon::Parent, "Portrait Rig", Portrait));
+        }
+        if rig_available {
+            extra.push((Icon::Transform, "2D Rig", Rig));
+        }
+        // Keep spare cells blank instead of stretching one tool to a billboard.
+        let count = extra.len().max(3);
+        let r = row(tools, 2, 0);
+        let r = Rect::from_min_size(
+            r.min,
+            Vec2::new(r.width() * extra.len() as f32 / count as f32, r.height()),
         );
+        line(r, &extra);
+        if let Some(new) = next_page {
+            page = new;
+            ui.ctx().request_repaint();
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(page_key, page));
+        return;
+    }
+    if !matches!(kind, LayerKind::Camera | LayerKind::Null) {
+        let mut properties = vec![
+            (Icon::ColorFill, "Color & Fill", ColorFill),
+            (Icon::BorderShadow, "Border & Shadow", BorderShadow),
+            (Icon::Blend, "Blending & Opacity", Blending),
+        ];
+        if image_available {
+            properties.push((Icon::Media, "Image Studio", ImageStudio));
+        }
+        line(row(tools, 2, 0), &properties);
         tools = row(tools, 2, 1);
     }
     let mut items = vec![(Icon::Transform, "Move & Transform", Transform)];
@@ -727,14 +840,19 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             EditShape,
         )),
     }
-    if rig_available {
-        items.push((Icon::Transform, "2D Rig", Rig));
-    }
+
     items.extend([
         (Icon::Star, "Presets", Presets),
         (Icon::Effects, "Effects", Effects),
     ]);
     line(tools, &items);
+    if paged {
+        if let Some(new) = next_page {
+            page = new;
+            ui.ctx().request_repaint();
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(page_key, page));
+    }
 }
 
 fn shape(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
@@ -1312,12 +1430,13 @@ fn tile(ui: &mut egui::Ui, r: Rect, icon: Icon, name: &str, active: bool) -> boo
 }
 fn add(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let p = theme::palette();
-    let w = (area.width() / 6.).clamp(40., 69.);
-    let mut side = area;
-    side.min.x = side.right() - w;
+    let w = (area.width() * 0.19).clamp(49., 74.);
+    // Give the original seven category tabs the whole top row. The secondary
+    // insertion rail below it contains only expandable headers.
     let mut top = area;
-    top.max.x = side.left();
-    top.max.y = area.top() + (area.height() * 0.23).clamp(42., 60.);
+    top.max.y = area.top() + (area.height() * 0.21).clamp(42., 56.);
+    let mut side = Rect::from_min_max(top.left_bottom(), area.right_bottom());
+    side.min.x = side.right() - w;
     let mut body = Rect::from_min_max(top.left_bottom(), side.left_bottom());
     ui.painter().rect_filled(area, 9., p.surface);
     ui.painter().rect_filled(body, 0., p.panel_alt);
@@ -1333,41 +1452,52 @@ fn add(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     .into_iter()
     .enumerate()
     {
-        if tile(ui, cell(top, 7, i), icon, label, s.add_tab == tab) {
-            if tab == AddSubTab::Packs {
-                s.media_browser.reset_template_packs();
-            }
-            s.add_tab = tab;
+        if tile(
+            ui,
+            cell(top, 7, i),
+            icon,
+            label,
+            s.add_tab == tab && insert_menu::active(ui.ctx(), s).is_none(),
+        ) {
+            insert_menu::select_tab(ui.ctx(), s, tab);
         }
     }
-    for (i, (icon, name)) in [
-        (
-            Icon::Drawing,
-            if w >= 52. {
-                "Freehand\nDrawing"
-            } else {
-                "Draw"
-            },
-        ),
-        (
-            Icon::Polygon,
-            if w >= 52. {
-                "Vector\nDrawing"
-            } else {
-                "Vector"
-            },
-        ),
-        (Icon::Text, "Text"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if tile(ui, row(side, 3, i), icon, name, false) {
-            insert_tool(s, icon);
-            return;
-        }
-    }
+    let groups = insert_menu::Group::ALL.len();
+    let height = ((side.height() - 2. * groups as f32 - 1.) / groups as f32).clamp(32., 52.);
+    let side_content = side.shrink2(Vec2::new(2., 1.));
+    ui.painter().line_segment(
+        [side.left_top(), side.left_bottom()],
+        Stroke::new(1., p.border),
+    );
+    block(ui, side_content, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.;
+        egui::ScrollArea::vertical()
+            .id_salt("insert-tool-headers")
+            .max_height(side_content.height())
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                for group in insert_menu::Group::ALL {
+                    insert_menu::rail_header(ui, s, group, height);
+                }
+            });
+    });
     body = body.shrink2(Vec2::new(7., 1.));
+    if insert_menu::active(ui.ctx(), s).is_some() {
+        block(ui, body.shrink2(Vec2::new(3., 3.)), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt((
+                    "insert-tool-content",
+                    insert_menu::active(ui.ctx(), s).map(|g| g as u8),
+                ))
+                .max_height(body.height() - 6.)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    insert_menu::content(ui, s);
+                });
+        });
+        return;
+    }
     match s.add_tab {
         AddSubTab::Shape => shapes(ui, s, body, true),
         AddSubTab::Object => {
@@ -1415,4 +1545,85 @@ fn add(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
                 .show(ui, |ui| add_layer(ui, s));
         }),
     }
+}
+
+/// Shared Chroma-Key-style numeric ruler for new editing tools. Drag the
+/// ticks for relative adjustment, or tap the value for exact entry.
+pub(super) fn parameter_ruler(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    dec: usize,
+    suffix: &str,
+) -> egui::Response {
+    let p = theme::palette();
+    let (outer, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.), Sense::hover());
+    let r = outer.shrink2(Vec2::new(0., 3.));
+    let mut name = r;
+    name.max.x = name.left() + (r.width() * 0.29).min(100.);
+    let mut val = r;
+    val.min.x = val.right() - (r.width() * 0.25).min(76.);
+    let track = Rect::from_min_max(
+        name.right_top() + Vec2::X * 5.,
+        val.left_bottom() - Vec2::X * 5.,
+    );
+    let mut drag = ui.interact(
+        track,
+        ui.make_persistent_id(("parameter-ruler", label)),
+        Sense::click_and_drag(),
+    );
+    let old = *value;
+    let step = (max - min).max(0.00001) / 400.;
+    if drag.dragged() {
+        *value = (*value - ui.input(|i| i.pointer.delta().x) * step).clamp(min, max);
+    }
+    let painter = ui.painter();
+    painter.rect_filled(
+        name,
+        6.,
+        if drag.dragged() {
+            p.nav_active_bg
+        } else {
+            p.card
+        },
+    );
+    painter.text(
+        name.center(),
+        Align2::CENTER_CENTER,
+        label,
+        theme::font_medium(if name.width() < 67. { 10. } else { 11.5 }),
+        if drag.dragged() { p.accent } else { p.text },
+    );
+    let paint = ui.painter_at(track);
+    let shift = ((*value - min) / step).rem_euclid(4.);
+    let n = (track.width() / 8.).ceil() as i32 + 2;
+    for i in -n..=n {
+        let x = track.center().x + i as f32 * 4. + shift;
+        let inset = if i % 5 == 0 { 3.5 } else { 7. };
+        paint.vline(
+            x,
+            track.top() + inset..=track.bottom() - inset,
+            Stroke::new(1., p.text_dim.gamma_multiply(0.58)),
+        );
+    }
+    paint.vline(
+        track.center().x,
+        track.y_range(),
+        Stroke::new(1.6, p.accent),
+    );
+    painter.rect_filled(val, 7., p.surface);
+    let num = ui.put(
+        val,
+        egui::DragValue::new(value)
+            .range(min..=max)
+            .speed(step)
+            .fixed_decimals(dec)
+            .suffix(suffix),
+    );
+    if *value != old {
+        drag.mark_changed();
+    }
+    drag.union(num)
 }

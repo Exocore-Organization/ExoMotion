@@ -58,6 +58,18 @@ pub(super) const ALL: &[Skill] = &[
     topic!("border_shadow", "Stroke trim, borders and shadows"),
     topic!("rig2d", "Named 2D character cutout joints and poses"),
     topic!(
+        "portrait",
+        "Single-image portrait rig and on-screen controls"
+    ),
+    topic!(
+        "sky",
+        "Sky library, 2D photo/video replacement and 3D environment"
+    ),
+    topic!(
+        "image_studio",
+        "Offline cutout, background fill and image enhancement"
+    ),
+    topic!(
         "advanced_shaders",
         "Advanced native surface shaders and GPU cinematic finish"
     ),

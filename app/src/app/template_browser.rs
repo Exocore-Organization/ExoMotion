@@ -3,7 +3,7 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use egui::{pos2, vec2, Rect, Sense, Stroke, Ui};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::mpsc::{self, Receiver};
 
 type Reply = Result<Value, String>;
@@ -70,6 +70,162 @@ fn download_progress(ui: &mut Ui, status: &Value) {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum CatalogFilter {
+    #[default]
+    All,
+    Skills,
+    Resources,
+}
+impl CatalogFilter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Skills => "Skills only",
+            Self::Resources => "Skills + resources",
+        }
+    }
+    fn includes(self, row: &Value) -> bool {
+        self == Self::All || (self == Self::Skills) == is_skill(row)
+    }
+}
+fn is_skill(row: &Value) -> bool {
+    row["kind"] == "skills"
+}
+fn tag_label(tag: &str) -> Option<&'static str> {
+    match tag {
+        "animation" => Some("Animation"),
+        "skills" => Some("Skills"),
+        "2d" => Some("2D"),
+        "3d" => Some("3D"),
+        _ => None,
+    }
+}
+fn tags(row: &Value) -> Vec<&'static str> {
+    let v = row["tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| tag_label(v.as_str()?))
+        .collect::<Vec<_>>();
+    if v.is_empty() {
+        if is_skill(row) {
+            vec!["Skills"]
+        } else {
+            vec!["Animation", "Skills"]
+        }
+    } else {
+        v
+    }
+}
+fn matches_query(row: &Value, query: &str) -> bool {
+    query.split_whitespace().all(|word| {
+        ["name", "description", "author", "templateId", "source"]
+            .iter()
+            .any(|k| {
+                row[*k]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains(word)
+            })
+            || tags(row).iter().any(|t| t.to_lowercase().contains(word))
+            || (is_skill(row) && ("skills only mcp guide".contains(word)))
+    })
+}
+fn draw_badges(ui: &mut Ui, row: &Value) {
+    let p = theme::palette();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5., 4.);
+        for tag in tags(row) {
+            let tint = if tag == "Skills" {
+                p.accent_dark
+            } else {
+                p.text_muted
+            };
+            egui::Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1., p.border))
+                .corner_radius(5)
+                .inner_margin(egui::Margin::symmetric(7, 3))
+                .show(ui, |ui| {
+                    ui.label(RichText::new(tag).size(11.).color(tint));
+                });
+        }
+    });
+}
+// Copy only complete installed guides, never publisher-supplied prompts,
+// URLs or file paths. IDs are the source-qualified MCP IDs from template_list.
+fn copy_ready(row: &Value) -> bool {
+    matches!(
+        row["status"].as_str(),
+        Some("installed" | "update_available")
+    ) && row["packReady"] == true
+        && row["id"].as_str().is_some_and(|id| {
+            id.len() <= 201
+                && id.split('/').count() == 2
+                && id.split('/').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                })
+        })
+}
+fn ids_text<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    ids.into_iter().collect::<Vec<_>>().join("\n")
+}
+fn ai_prompt<'a>(ids: impl IntoIterator<Item = &'a str>) -> String {
+    let ids = ids
+        .into_iter()
+        .map(|id| format!("- {id}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("Can you read these ExoMotion skills using MCP?\n\n{ids}\n\nUse template_skill_read for each ID. Read and combine all the guides before editing my project. If I already have a project, continue it instead of creating a new one.")
+}
+fn copy_to_clipboard(ctx: &egui::Context, text: String) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = ctx;
+        crate::android::copy_text(&text)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        ctx.copy_text(text);
+        Ok(())
+    }
+}
+fn held_on_card(response: &egui::Response) -> bool {
+    if response.long_touched() {
+        return true;
+    }
+    // A stationary single touch becomes a selection, not a scroll or drag.
+    if !response.is_pointer_button_down_on() {
+        return false;
+    }
+    let elapsed = response.ctx.input(|i| {
+        if !i.pointer.primary_down() || i.multi_touch().is_some() {
+            return None;
+        }
+        let still = i
+            .pointer
+            .press_origin()
+            .zip(i.pointer.interact_pos())
+            .is_some_and(|(a, b)| response.rect.contains(a) && a.distance(b) < 6.);
+        still
+            .then(|| i.pointer.press_start_time().map(|t| i.time - t))
+            .flatten()
+    });
+    if let Some(elapsed) = elapsed {
+        if elapsed >= 0.45 {
+            return true;
+        }
+        response
+            .ctx
+            .request_repaint_after(std::time::Duration::from_secs_f64(0.45 - elapsed));
+    }
+    false
+}
 #[derive(Default)]
 pub(super) struct Browser {
     started: bool,
@@ -83,9 +239,54 @@ pub(super) struct Browser {
     expanded: Option<String>,
     confirm_delete: Option<(String, String)>,
     notice: String,
+    filter: CatalogFilter,
+    query: String,
+    guide: Option<(String, String)>,
+    selected_guides: BTreeSet<String>,
+    held_guide: Option<String>,
 }
 
 impl Browser {
+    fn toggle_guide(&mut self, id: &str) {
+        if !self
+            .rows
+            .iter()
+            .any(|row| row["id"] == id && copy_ready(row))
+        {
+            return;
+        }
+        if !self.selected_guides.remove(id) {
+            self.selected_guides.insert(id.to_owned());
+        }
+    }
+    fn copy_feedback(&mut self, ctx: &egui::Context, text: String, success: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.notice = match copy_to_clipboard(ctx, text) {
+            Ok(()) => success,
+            Err(e) => format!("Clipboard unavailable: {e}"),
+        };
+    }
+    fn card_selection(&mut self, response: &egui::Response, id: &str) {
+        // Consume a hold once until the pointer is released, so the release
+        // click cannot undo the selection. Ctrl/Shift/right click work on PC.
+        if self.held_guide.as_deref() == Some(id) {
+            return;
+        }
+        if held_on_card(response) {
+            self.toggle_guide(id);
+            self.held_guide = Some(id.to_owned());
+        } else if response.secondary_clicked()
+            || (response.clicked()
+                && (!self.selected_guides.is_empty()
+                    || response
+                        .ctx
+                        .input(|i| i.modifiers.command || i.modifiers.ctrl || i.modifiers.shift)))
+        {
+            self.toggle_guide(id);
+        }
+    }
     fn start(&mut self, ctx: &egui::Context, op: &'static str, args: Value) {
         if self.task.is_some() {
             return;
@@ -134,6 +335,8 @@ impl Browser {
                     .is_some_and(|(a, b)| Self::thumbnail_key(a) == Self::thumbnail_key(b))
             });
             self.rows = rows.clone();
+            self.selected_guides
+                .retain(|id| rows.iter().any(|row| row["id"] == *id && copy_ready(row)));
             self.thumbnails.retain(|id, (key, _)| {
                 rows.iter()
                     .any(|row| row["id"] == *id && Self::thumbnail_key(row) == key)
@@ -191,6 +394,18 @@ impl Browser {
                         self.refresh_after_cache = false;
                         self.start(ctx, "template_refresh", json!({}));
                     }
+                    if task.op == "template_skill_read" {
+                        if let (Some(id), Some(text)) =
+                            (task.id.clone(), result["markdown"].as_str())
+                        {
+                            self.expanded = Some(id.clone());
+                            self.guide = Some((id, text.to_owned()));
+                            self.notice =
+                                "Guide ready. Use it as a reference for your chosen MCP task."
+                                    .into();
+                        }
+                        self.start(ctx, "template_list", json!({}));
+                    }
                     if task.op == "template_open" {
                         self.start(ctx, "template_list", json!({}));
                         return result["id"].as_str().map(str::to_owned);
@@ -199,6 +414,9 @@ impl Browser {
                         if let Some(id) = task.id.as_ref() {
                             self.thumbnails.remove(id);
                             self.failed_images.remove(id);
+                            if self.guide.as_ref().is_some_and(|(g, _)| g == id) {
+                                self.guide = None;
+                            }
                             if self.thumb.as_ref().is_some_and(|t| &t.id == id) {
                                 self.thumb = None;
                             }
@@ -346,8 +564,13 @@ impl Browser {
                 row["source"] = json!("ChoruOfficial");
                 row["status"] = json!("available");
                 row["installedVersion"] = Value::Null;
+                row["packageFormat"] = row["format"].as_str().unwrap_or("zip").into();
+                row["hasAssets"] = json!(row.get("assetIndex").is_some());
+                row["packReady"] = json!(false);
                 let folder = row["folder"].as_str().unwrap();
-                let thumb = row["thumbnail"].as_str().unwrap();
+                let Some(thumb) = row["thumbnail"].as_str().filter(|s| !s.is_empty()) else {
+                    return row;
+                };
                 let picture = image::open(path.parent().unwrap().join(folder).join(thumb))
                     .unwrap()
                     .thumbnail(480, 270)
@@ -367,6 +590,33 @@ impl Browser {
                 row
             })
             .collect();
+        self.started = true;
+        if std::env::var_os("EXOMOTION_SKILL_COPY_CAPTURE").is_some() {
+            self.filter = CatalogFilter::Skills;
+            let targets = ["org.exocore.skill.portrait", "org.exocore.skill.sky"];
+            for row in &mut self.rows {
+                if targets.iter().any(|t| row["templateId"] == *t) {
+                    row["status"] = json!("installed");
+                    row["packReady"] = json!(true);
+                    row["installedVersion"] = row["version"].clone();
+                    self.selected_guides
+                        .insert(row["id"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        if std::env::var("EXOMOTION_TEMPLATE_CAPTURE_FILTER")
+            .ok()
+            .as_deref()
+            == Some("skills")
+        {
+            self.filter = CatalogFilter::Skills;
+        } else if std::env::var("EXOMOTION_TEMPLATE_CAPTURE_FILTER")
+            .ok()
+            .as_deref()
+            == Some("resources")
+        {
+            self.filter = CatalogFilter::Resources;
+        }
     }
 
     pub(super) fn render(&mut self, ui: &mut Ui, query: &str) -> Option<String> {
@@ -394,11 +644,11 @@ impl Browser {
                 ctx.request_repaint_after(interval.saturating_sub(at.elapsed()));
             }
         }
-        ui.add_space(24.);
+        ui.add_space(13.);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.;
             ui.label(
-                RichText::new("Community templates")
+                RichText::new("Templates & skills")
                     .font(theme::font_semibold(18.))
                     .color(p.text),
             );
@@ -417,7 +667,7 @@ impl Browser {
         });
         ui.label(
             RichText::new(
-                "Download a complete pack once. Its resources appear in both editors and work offline.",
+                "Download a small MCP guide or a complete editable resource pack. Installed items work offline.",
             )
             .size(13.)
             .color(p.text_muted),
@@ -447,6 +697,7 @@ impl Browser {
                 ui.spinner();
                 ui.label(match task.op {
                     "template_open" => "Preparing editable project...",
+                    "template_skill_read" => "Reading verified guide...",
                     "template_delete" => "Removing download...",
                     "template_refresh" => "Checking template repositories...",
                     _ => "Refreshing your library...",
@@ -456,25 +707,153 @@ impl Browser {
         if !self.notice.is_empty() {
             ui.label(RichText::new(&self.notice).size(12.).color(p.text_muted));
         }
-        ui.add_space(10.);
-        let query = query.trim().to_lowercase();
-        let visible: Vec<Value> = self
+        ui.add_space(8.);
+        let input_id = egui::Id::unique("template-skill-search");
+        ui.horizontal(|ui| {
+            let search = ui.add(
+                egui::Button::new("Search")
+                    .min_size(vec2(65., 34.))
+                    .corner_radius(8),
+            );
+            let clear_w = if self.query.is_empty() { 0. } else { 54. };
+            let field_width = (ui.available_width() - clear_w).max(40.);
+            ui.add_sized(
+                [field_width, 34.],
+                egui::TextEdit::singleline(&mut self.query)
+                    .id(input_id)
+                    .hint_text("Search skills or templates…"),
+            );
+            if search.clicked() {
+                ui.memory_mut(|m| m.request_focus(input_id));
+            }
+            if !self.query.is_empty() && ui.button("Clear").clicked() {
+                self.query.clear();
+            }
+        });
+        ui.add_space(7.);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6., 5.);
+            for filter in [
+                CatalogFilter::All,
+                CatalogFilter::Skills,
+                CatalogFilter::Resources,
+            ] {
+                let count = self.rows.iter().filter(|r| filter.includes(r)).count();
+                let active = self.filter == filter;
+                let label = format!("{} · {count}", filter.label());
+                if ui
+                    .add(
+                        egui::Button::new(RichText::new(label).size(12.).color(if active {
+                            p.accent_dark
+                        } else {
+                            p.text
+                        }))
+                        .fill(if active { p.panel } else { p.surface })
+                        .stroke(Stroke::new(
+                            1.,
+                            if active { p.accent_dark } else { p.border },
+                        ))
+                        .corner_radius(8)
+                        .min_size(vec2(0., 32.)),
+                    )
+                    .clicked()
+                {
+                    self.filter = filter;
+                }
+            }
+        });
+        ui.add_space(12.);
+        let query = format!("{} {}", query.trim(), self.query.trim())
+            .trim()
+            .to_lowercase();
+        let mut visible: Vec<Value> = self
             .rows
             .iter()
-            .filter(|row| {
-                query.is_empty()
-                    || ["name", "description", "author", "templateId", "source"]
-                        .iter()
-                        .any(|key| {
-                            row[*key]
-                                .as_str()
-                                .unwrap_or_default()
-                                .to_lowercase()
-                                .contains(&query)
-                        })
-            })
+            .filter(|row| self.filter.includes(row) && matches_query(row, &query))
             .cloned()
             .collect();
+        // Preserve both packs at the top; a guide-only list never hides resource
+        // entries in the same visual group or loads unnecessary image bytes.
+        visible.sort_by_key(|row| is_skill(row));
+        if self.selected_guides.is_empty() {
+            if visible.iter().any(copy_ready) {
+                ui.label(
+                    RichText::new("Long-press a downloaded card to select multiple skills.")
+                        .size(12.)
+                        .color(p.text_muted),
+                );
+                ui.add_space(4.);
+            }
+        } else {
+            egui::Frame::new()
+                .fill(p.panel)
+                .stroke(Stroke::new(1., p.accent_dark))
+                .corner_radius(10)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("{} selected", self.selected_guides.len()))
+                                .font(theme::font_semibold(14.))
+                                .color(p.accent_dark),
+                        );
+                        if ui
+                            .button("Select visible")
+                            .on_hover_text("Add all downloaded visible guides")
+                            .clicked()
+                        {
+                            self.selected_guides.extend(
+                                visible
+                                    .iter()
+                                    .filter(|r| copy_ready(r))
+                                    .filter_map(|r| r["id"].as_str().map(str::to_owned)),
+                            );
+                        }
+                        if ui.button("Clear selection").clicked() {
+                            self.selected_guides.clear();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                !self.selected_guides.is_empty(),
+                                egui::Button::new("Copy IDs").min_size(vec2(92., 34.)),
+                            )
+                            .clicked()
+                        {
+                            let n = self.selected_guides.len();
+                            let text = ids_text(self.selected_guides.iter().map(String::as_str));
+                            self.copy_feedback(&ctx, text, format!("{n} exact skill IDs copied."));
+                        }
+                        if ui
+                            .add_enabled(
+                                !self.selected_guides.is_empty(),
+                                egui::Button::new(
+                                    RichText::new("Copy AI prompt").color(p.accent_dark),
+                                )
+                                .stroke(Stroke::new(1., p.accent_dark))
+                                .min_size(vec2(126., 34.)),
+                            )
+                            .clicked()
+                        {
+                            let n = self.selected_guides.len();
+                            let text = ai_prompt(self.selected_guides.iter().map(String::as_str));
+                            self.copy_feedback(
+                                &ctx,
+                                text,
+                                format!("AI prompt with {n} skill IDs copied."),
+                            );
+                        }
+                    });
+                    ui.label(
+                        RichText::new("Tap another downloaded card to add or remove it.")
+                            .size(11.)
+                            .color(p.text_muted),
+                    );
+                });
+            ui.add_space(6.);
+        }
         if let Some((id, status)) = &active_download {
             if !visible
                 .iter()
@@ -490,7 +869,31 @@ impl Browser {
                 ui.label(RichText::new("Check updates to refresh the online catalog. Installed templates are available offline.").size(12.).color(p.text_muted));
             });
         }
+        let mut previous_group: Option<bool> = None;
         for row in visible {
+            let skill = is_skill(&row);
+            if previous_group != Some(skill) {
+                ui.add_space(4.);
+                ui.label(
+                    RichText::new(if skill {
+                        "Skills only"
+                    } else {
+                        "Skills + resources"
+                    })
+                    .font(theme::font_semibold(15.))
+                    .color(p.text),
+                );
+                ui.label(
+                    RichText::new(if skill {
+                        "MCP workflow guides · no media or project download"
+                    } else {
+                        "Complete editable packs · guides and artwork"
+                    })
+                    .size(12.)
+                    .color(p.text_muted),
+                );
+                previous_group = Some(skill);
+            }
             let Some(id) = row["id"].as_str() else {
                 continue;
             };
@@ -501,6 +904,9 @@ impl Browser {
             let indexed = row["hasAssets"].as_bool().unwrap_or(false)
                 || row["installedHasAssets"].as_bool().unwrap_or(false);
             let pack_ready = row["packReady"].as_bool().unwrap_or(!indexed && installed);
+            let ready_for_copy = copy_ready(&row);
+            let selecting = !self.selected_guides.is_empty();
+            let selected = self.selected_guides.contains(id);
             let mut action = None;
             let mut force_download = false;
             let mut details = false;
@@ -512,31 +918,50 @@ impl Browser {
                 "update_available" => "Update available",
                 _ => "Available",
             };
-            egui::Frame::new().fill(p.panel).stroke(Stroke::new(1., p.border)).corner_radius(12).inner_margin(12).show(ui, |ui| {
+            egui::Frame::new().fill(p.panel).stroke(Stroke::new(if selected{2.}else{1.},if selected{p.accent_dark}else{p.border})).corner_radius(12).inner_margin(10).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = vec2(10., 5.);
                 let width = ui.available_width();
                 let title_rect = ui.allocate_exact_size(vec2(width, 32.), Sense::hover()).0;
                 let icon_rect = Rect::from_min_size(pos2(title_rect.right()-40., title_rect.top()), vec2(40.,32.));
-                let title = super::truncate_project_title(ui, name, (width-48.).max(25.), theme::font_semibold(16.), p.text);
-                ui.painter().text(title_rect.left_center(), egui::Align2::LEFT_CENTER, title, theme::font_semibold(16.), p.text);
+                let inset=if selecting && ready_for_copy {24.}else{0.};
+                if selecting && ready_for_copy {
+                    let c=title_rect.left_center()+vec2(8.,0.);
+                    ui.painter().circle_stroke(c,8.,Stroke::new(1.5,if selected{p.accent_dark}else{p.text_muted}));
+                    if selected{ui.painter().circle_filled(c,5.,p.accent_dark);}
+                }
+                let title = super::truncate_project_title(ui, name, (width-48.-inset).max(25.), theme::font_semibold(16.), p.text);
+                ui.painter().text(title_rect.left_center()+vec2(inset,0.), egui::Align2::LEFT_CENTER, title, theme::font_semibold(16.), p.text);
+                if ready_for_copy {
+                    let hit=ui.interact(Rect::from_min_max(title_rect.min,pos2(icon_rect.left(),title_rect.bottom())),ui.make_persistent_id(("skill-select-header",id)),Sense::click());
+                    self.card_selection(&hit,id);
+                }
                 let menu = ui.place(icon_rect,egui::Button::new("").min_size(vec2(40.,32.)).frame(false)).on_hover_text("Template actions");
                 let center=menu.rect.center();
                 if menu.hovered(){ui.painter().rect_filled(menu.rect,7,p.surface);}
                 for y in [-5.,0.,5.] {ui.painter().circle_filled(center+vec2(0.,y),1.7,p.text_muted);}
                 egui::Popup::menu(&menu).width(168.).show(|ui| {
                     if ui.button("Details").clicked() { details = true; ui.close(); }
+                    if ready_for_copy {
+                        if ui.button("Copy ID").clicked(){self.copy_feedback(&ctx,id.to_owned(),"Exact MCP skill ID copied.".into());ui.close();}
+                        if ui.button("Copy AI prompt").clicked(){self.copy_feedback(&ctx,ai_prompt([id]),"AI prompt copied.".into());ui.close();}
+                        if ui.button(if selected{"Deselect"}else{"Select guide"}).clicked(){self.toggle_guide(id);ui.close();}
+                    }
                     if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Verify / repair pack")).clicked() { action=Some("template_download");force_download=row["packageFormat"]=="zip";ui.close(); }
                     if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Redownload full pack")).clicked() { action=Some("template_download");force_download=true;ui.close(); }
                     if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Delete download")).clicked() { delete = true; ui.close(); }
                 });
                 ui.add_space(3.);
-                let thumb_w = (width * 0.34).clamp(64., 168.);
-                ui.horizontal_top(|ui| {
+                draw_badges(ui,&row);
+                ui.add_space(3.);
+                let thumb_w = if skill {44.} else {(width * 0.34).clamp(64., 168.)};
+                let body=ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x=12.;
                     let (rect, _) = ui.allocate_exact_size(vec2(thumb_w, thumb_w * 0.64), Sense::hover());
                     ui.painter().rect_filled(rect, 8, p.surface);
-                    if let Some((_, tex)) = self.thumbnails.get(id) {
+                    if skill {
+                        widgets::paint_icon(ui.painter(),widgets::Icon::Bookmark,Rect::from_center_size(rect.center(),Vec2::splat(23.)),p.accent_dark);
+                    } else if let Some((_, tex)) = self.thumbnails.get(id) {
                         let scale = (rect.width()/tex.resolution_vec2().x).min(rect.height()/tex.resolution_vec2().y);
                         let image_rect = Rect::from_center_size(rect.center(), tex.resolution_vec2() * scale);
                         ui.painter().image(tex.id(), image_rect, Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)), Color32::WHITE);
@@ -546,34 +971,53 @@ impl Browser {
                     }
                     ui.vertical(|ui| {
                         ui.set_max_width((width-thumb_w-12.).max(60.));
-                        ui.label(RichText::new(row["description"].as_str().unwrap_or("")).size(13.).color(p.text_muted));
+                        let desc=row["description"].as_str().unwrap_or("");
+                        let short=if width<380. && desc.chars().count()>108 {format!("{}…",desc.chars().take(105).collect::<String>())}else{desc.to_owned()};
+                        ui.label(RichText::new(short).size(13.).color(p.text_muted));
                         ui.label(RichText::new(format!("Made by: {}",row["author"].as_str().unwrap_or("Unknown"))).size(12.).color(p.text_muted));
                         ui.label(RichText::new(format!("v{version}  ·  {label}")).size(12.).color(if installed { p.accent_dark } else {p.text_muted}));
-                        ui.label(RichText::new(row["templateId"].as_str().unwrap_or(id)).size(11.).monospace().color(p.text_dim));
+                        if width>=380. {ui.label(RichText::new(row["templateId"].as_str().unwrap_or(id)).size(11.).monospace().color(p.text_dim));}
                     });
                 });
-                ui.add_space(9.);
+                if ready_for_copy {
+                    let hit=ui.interact(body.response.rect,ui.make_persistent_id(("skill-select-body",id)),Sense::click());
+                    self.card_selection(&hit,id);
+                }
+                ui.add_space(5.);
                 ui.separator();
-                ui.add_space(3.);
+                ui.add_space(2.);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.;
                     let btn=match status {
                         "installed" if !pack_ready=>("Repair pack","template_download"),
+                        "installed" if skill=>("Read guide","template_skill_read"),
                         "installed"=>("Use template","template_open"),
                         "update_available" if indexed=>("Update full pack","template_download"),
                         "update_available"=>("Update","template_download"),
+                        _ if skill=>("Download guide","template_download"),
                         _ if indexed=>("Download full pack","template_download"),
                         _=>("Download","template_download"),
                     };
                     if ui.add_enabled(self.task.is_none(),egui::Button::new(RichText::new(btn.0).color(p.upload_fg)).fill(p.upload_bg).min_size(vec2(114.,38.)).corner_radius(8)).clicked() {action=Some(btn.1);}
-                    if status=="installed" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Repair pack").min_size(vec2(100.,38.))).clicked() {
+                    if ready_for_copy {
+                        if ui.button("Copy ID").clicked(){self.copy_feedback(&ctx,id.to_owned(),"Exact MCP skill ID copied.".into());}
+                        if ui.button(if selected{"Copy selected prompt"}else{"AI prompt"}).on_hover_text("Copy a ready-to-use AI prompt").clicked(){
+                            let text=if selected{ai_prompt(self.selected_guides.iter().map(String::as_str))}else{ai_prompt([id])};
+                            self.copy_feedback(&ctx,text,"AI prompt copied.".into());
+                        }
+                        if ui.button(if selected{"Deselect"}else{"Select"}).clicked(){self.toggle_guide(id);}
+                    }
+                    if !skill && status=="installed" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Repair pack").min_size(vec2(100.,38.))).clicked() {
                         action=Some("template_download");force_download=row["packageFormat"]=="zip";
                     }
                     if status == "update_available" && row["installedVersion"]==row["version"] {
                         ui.label(RichText::new("Revised files · same version").size(12.).color(p.accent_dark));
                     }
-                    if status == "update_available" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Use installed").min_size(vec2(102.,38.))).clicked() {
-                        action=Some("template_open");
+                    if status == "update_available" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new(if skill {"Read installed"} else {"Use installed"}).min_size(vec2(102.,38.))).clicked() {
+                        action=Some(if skill {"template_skill_read"} else {"template_open"});
+                    }
+                    if !skill && pack_ready && status=="installed" && ui.add_enabled(self.task.is_none(),egui::Button::new("Read guide").min_size(vec2(100.,38.))).clicked(){
+                        action=Some("template_skill_read");
                     }
                     if indexed {
                         if let Some(bytes)=row["packBytes"].as_u64() {
@@ -582,7 +1026,7 @@ impl Browser {
                             ui.label(RichText::new("All resources included").size(12.).color(p.text_muted));
                         }
                     } else if let Some(bytes)=row["sizeBytes"].as_u64() {
-                        ui.label(RichText::new(format!("{:.2} MB",bytes as f64 / 1_000_000.)).size(12.).color(p.text_muted));
+                        ui.label(RichText::new(if skill {format!("{:.1} KB · guide only",bytes as f64 / 1_000.)}else{format!("{:.2} MB",bytes as f64 / 1_000_000.)}).size(12.).color(p.text_muted));
                     }
                 });
                 if let Some((active,status))=&active_download {
@@ -594,10 +1038,12 @@ impl Browser {
                 if self.expanded.as_deref() == Some(id) {
                     ui.separator();
                     ui.label(RichText::new(format!("Source: {}",row["source"].as_str().unwrap_or("Unknown"))).size(12.).color(p.text_muted));
+                    ui.label(RichText::new(row["templateId"].as_str().unwrap_or(id)).size(11.).monospace().color(p.text_dim));
+                    ui.label(RichText::new(row["description"].as_str().unwrap_or("")).size(12.).color(p.text_muted));
                     if let Some(installed) = row["installedVersion"].as_str() {
                         ui.label(RichText::new(format!("Installed version: {installed}")).size(12.).color(p.text_muted));
                     }
-                    ui.label(RichText::new("Includes project and template-specific AI guidance. Review third-party instructions before following them.").size(12.).color(p.text_muted));
+                    ui.label(RichText::new(if skill {"MCP instructions only. No project or resources are created or downloaded. Review publisher guidance before using it."} else {"Includes project and template-specific AI guidance. Review third-party instructions before following them."}).size(12.).color(p.text_muted));
                     if row["packageFormat"] == "folder" {
                         ui.label(RichText::new("Folder pack • verified files (no ZIP)").color(p.text_muted).size(12.));
                     }
@@ -605,7 +1051,24 @@ impl Browser {
                         ui.label(RichText::new(if pack_ready{"All verified pack resources are ready in the 2D and 3D editor. No further downloads required."}else{"Complete the entire pack first. Its resources will not appear in the editor until the full download verifies."}).size(12.).color(p.text_muted));
                         if let Some(n)=row["packFiles"].as_u64(){ui.label(RichText::new(format!("{n} verified files")).color(p.text_muted).size(12.));}
                     }
-
+                    if let Some((guide_id, markdown))=&self.guide {
+                        if guide_id==id {
+                            ui.separator();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("MCP guide").font(theme::font_semibold(14.)).color(p.text));
+                                if ui.button("Copy guide").clicked() {
+                                    #[cfg(target_os="android")]
+                                    { let _=crate::android::copy_text(markdown); }
+                                    #[cfg(not(target_os="android"))]
+                                    ctx.copy_text(markdown.clone());
+                                }
+                            });
+                            ui.label(RichText::new("Publisher reference · review before using").size(12.).color(p.text_muted));
+                            egui::ScrollArea::vertical().id_salt(("template-guide",id)).max_height(280.).show(ui,|ui|{
+                                ui.add(egui::Label::new(RichText::new(markdown).size(13.).color(p.text)).wrap().selectable(true));
+                            });
+                        }
+                    }
                 }
             });
             if details {
@@ -646,6 +1109,9 @@ impl Browser {
             if keep && !result.should_close() {
                 self.confirm_delete = Some((id, name));
             }
+        }
+        if !ctx.input(|i| i.pointer.primary_down()) {
+            self.held_guide = None;
         }
         None
     }
@@ -733,6 +1199,209 @@ mod tests {
             }
             output.drop_without_applying_deltas();
         }
+    }
+
+    #[test]
+    fn skill_library_search_tags_and_native_cards() {
+        let mut browser = Browser::default();
+        let rows = json!({"templates":[
+            {"id":"source/sky","name":"Sky Replacement","kind":"skills","tags":["skills","2d","3d"],"description":"Adaptive lighting","status":"available","version":"1.0.0","sizeBytes":4800},
+            {"id":"source/rig","name":"Portrait rig","kind":"skills","tags":["skills","2d"],"status":"installed","version":"1.0.0","packReady":true},
+            {"id":"source/film","name":"3D Animation","kind":"resources","tags":["animation","skills","3d"],"status":"available","version":"1.0.0","hasAssets":true}
+        ]});
+        browser.rows_from(&rows);
+        browser.filter = CatalogFilter::Skills;
+        assert!(matches_query(&browser.rows[0], "sky 3d"));
+        assert!(!matches_query(&browser.rows[1], "3d"));
+        assert!(!browser.filter.includes(&browser.rows[2]));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for width in [360., 960.] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 1000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    browser.render(ui, "");
+                },
+            );
+            let texts = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>();
+            for expected in [
+                "Search",
+                "Skills only",
+                "Sky Replacement",
+                "Portrait rig",
+                "Download guide",
+                "Read guide",
+                "2D",
+                "3D",
+            ] {
+                assert!(texts.contains(&expected), "missing {expected} at {width}");
+            }
+            assert!(!texts.contains(&"3D Animation"));
+            assert!(!texts.contains(&"Use template"));
+            assert!(!texts.contains(&"Download full pack"));
+            output.drop_without_applying_deltas();
+        }
+        browser.query = "sky 3d".into();
+        let output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(360., 800.))),
+                ..Default::default()
+            },
+            |ui| {
+                browser.render(ui, "");
+            },
+        );
+        let texts = output
+            .shapes
+            .iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = &s.shape {
+                    Some(t.galley.text())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        assert!(texts.contains(&"Sky Replacement"));
+        assert!(!texts.contains(&"Portrait rig"));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn skill_copy_text_is_source_qualified_and_multiple_selection_stable() {
+        let mut browser = Browser::default();
+        let a = "ChoruOfficial/org.exocore.skill.portrait";
+        let b = "ChoruOfficial/org.exocore.skill.sky";
+        let c = "ChoruOfficial/org.exocore.skill.effects";
+        let rows = json!({"templates":[
+            {"id":a,"name":"Portrait","kind":"skills","status":"installed","packReady":true},
+            {"id":b,"name":"Sky","kind":"skills","status":"update_available","packReady":true},
+            {"id":c,"name":"Effects","kind":"skills","status":"available","packReady":false}
+        ]});
+        browser.rows_from(&rows);
+        browser.toggle_guide(a);
+        browser.toggle_guide(b);
+        browser.toggle_guide(c);
+        assert_eq!(browser.selected_guides.len(), 2);
+        assert_eq!(
+            ids_text(browser.selected_guides.iter().map(String::as_str)),
+            format!("{a}\n{b}")
+        );
+        assert_eq!(ai_prompt(browser.selected_guides.iter().map(String::as_str)),format!("Can you read these ExoMotion skills using MCP?\n\n- {a}\n- {b}\n\nUse template_skill_read for each ID. Read and combine all the guides before editing my project. If I already have a project, continue it instead of creating a new one."));
+        browser.query = "sky".into();
+        assert_eq!(browser.selected_guides.len(), 2);
+        let mut damaged = rows.clone();
+        damaged["templates"][0]["packReady"] = json!(false);
+        browser.rows_from(&damaged);
+        assert_eq!(browser.selected_guides, BTreeSet::from([b.to_owned()]));
+        browser.rows_from(&json!({"templates":[]}));
+        assert!(browser.selected_guides.is_empty());
+    }
+
+    #[test]
+    fn skill_phone_long_press_select_and_copy_multiple_native() {
+        let mut browser = Browser::default();
+        let a = "ChoruOfficial/org.exocore.skill.portrait";
+        let b = "ChoruOfficial/org.exocore.skill.sky";
+        browser.rows_from(&json!({"templates":[
+            {"id":a,"name":"Portrait Guide","kind":"skills","tags":["skills","2d"],"status":"installed","version":"1.0.0","packReady":true},
+            {"id":b,"name":"Sky Guide","kind":"skills","tags":["skills","2d","3d"],"status":"installed","version":"1.0.0","packReady":true}
+        ]}));
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let size = vec2(360., 1100.);
+        let frame = |browser: &mut Browser, time: f64, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), size)),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    browser.render(ui, "");
+                },
+            )
+        };
+        let locate = |out: &egui::FullOutput, label: &str| -> egui::Pos2 {
+            out.shapes
+                .iter()
+                .find_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        (t.galley.text() == label).then(|| t.pos + t.galley.rect.center().to_vec2())
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| panic!("Missing {label}"))
+        };
+        let out = frame(&mut browser, 1., vec![]);
+        out.drop_without_applying_deltas();
+        let init = frame(&mut browser, 1.1, vec![]);
+        let p = locate(&init, "Portrait Guide");
+        init.drop_without_applying_deltas();
+        let btn = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut browser,
+            1.2,
+            vec![egui::Event::PointerMoved(p), btn(p, true)],
+        )
+        .drop_without_applying_deltas();
+        frame(&mut browser, 1.9, vec![]).drop_without_applying_deltas();
+        assert!(
+            browser.selected_guides.contains(a),
+            "long press should select the downloaded guide"
+        );
+        frame(&mut browser, 2.0, vec![btn(p, false)]).drop_without_applying_deltas();
+        assert_eq!(browser.selected_guides.len(), 1);
+        let out = frame(&mut browser, 2.1, vec![]);
+        let p = locate(&out, "Sky Guide");
+        out.drop_without_applying_deltas();
+        frame(
+            &mut browser,
+            2.2,
+            vec![egui::Event::PointerMoved(p), btn(p, true)],
+        )
+        .drop_without_applying_deltas();
+        frame(&mut browser, 2.3, vec![btn(p, false)]).drop_without_applying_deltas();
+        assert_eq!(browser.selected_guides.len(), 2);
+        let out = frame(&mut browser, 2.4, vec![]);
+        let p = locate(&out, "Copy AI prompt");
+        out.drop_without_applying_deltas();
+        frame(
+            &mut browser,
+            2.5,
+            vec![egui::Event::PointerMoved(p), btn(p, true)],
+        )
+        .drop_without_applying_deltas();
+        let out = frame(&mut browser, 2.6, vec![btn(p, false)]);
+        #[cfg(not(target_os = "android"))]
+        assert!(
+            out.platform_output.commands.iter().any(
+                |cmd| matches!(cmd,egui::OutputCommand::CopyText(text) if text == &ai_prompt([a,b]))
+            ),
+            "expected native clipboard prompt"
+        );
+        out.drop_without_applying_deltas();
     }
 
     #[test]

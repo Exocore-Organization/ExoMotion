@@ -468,11 +468,7 @@ impl Studio {
             );
         }
         let hint = if held[4] != held[5] {
-            if held[4] {
-                "Flying up"
-            } else {
-                "Flying down"
-            }
+            if held[4] { "Flying up" } else { "Flying down" }
         } else if phone {
             "Swipe to look  ·  Hold Up / Down to fly"
         } else if fly.locked {
@@ -485,11 +481,7 @@ impl Studio {
                 r.center_top() + Vec2::Y * 21.,
                 Vec2::new(
                     if phone {
-                        if held[4] != held[5] {
-                            120.
-                        } else {
-                            268.
-                        }
+                        if held[4] != held[5] { 120. } else { 268. }
                     } else {
                         310.
                     },
@@ -698,6 +690,10 @@ mod tests {
 }
 #[cfg(test)]
 impl Studio {
+    pub(crate) fn test_fly_eye(&self) -> Option<Point> {
+        self.views.fly.as_ref().map(|f| f.eye)
+    }
+
     pub(crate) fn fly_example(phone: bool) -> Self {
         let mut st = Self::camera_example(false);
         st.phone = phone;

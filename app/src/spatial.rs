@@ -7,6 +7,7 @@ use crate::{
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+pub(crate) mod environment;
 mod faces;
 mod flight;
 use faces::Mesh;
@@ -46,9 +47,13 @@ pub(crate) fn shader_presets() -> serde_json::Value {
                 .map(|settings| serde_json::json!({"id":id,"name":label,"settings":settings}))
         })
         .collect();
-    serde_json::json!({"materials":materials,"looks":looks,
-        "apply":"scene3d_edit with material/part/settings or look/settings. All values match human Studio controls.",
-        "notes":"Procedural presets are opt-in approximations; use actual imported texture support independently."})
+    let skies: Vec<_> = crate::sky::PRESETS
+        .iter()
+        .map(|p| serde_json::json!({"id":p.id,"name":p.name,"category":p.category}))
+        .collect();
+    serde_json::json!({"materials":materials,"looks":looks,"skies":skies,
+        "apply":"scene3d_edit with material/part/settings, look/settings, or sky/settings {preset,rotation,ambient}. All values match human Studio controls.",
+        "notes":"Procedural presets are opt-in approximations; sky uses world camera rays in native editable scenes, not sampled imported shots. Ambient is a color grade, not HDR reflections."})
 }
 pub(crate) fn shader_info() -> serde_json::Value {
     shader_finish::adapter_info()
@@ -76,6 +81,8 @@ pub(crate) struct Model {
     light: Option<Point>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     look: Option<look::Look>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sky: Option<environment::Environment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     practical: Option<practical::Light>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -730,6 +737,11 @@ impl Model {
                         *pixel = Color32::from_rgba_premultiplied(rgb[0], rgb[1], rgb[2], a);
                     }
                 }
+            }
+        }
+        if self.shot.is_none() {
+            if let Some(sky) = &self.sky {
+                environment::compose(&mut image, proj, sky);
             }
         }
         image

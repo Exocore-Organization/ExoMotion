@@ -4,6 +4,55 @@ use super::*;
 use crate::widgets::{self, Icon};
 
 impl Model {
+    /// Wrap an imported assembly in one identity group track without baking
+    /// vertices, flattening the character, or changing any authored keys.
+    pub(crate) fn as_group(mut self, name: &str) -> Result<Self, String> {
+        if self.parts.is_empty() || self.faces.is_empty() || !self.valid_parts() {
+            return Err("An empty or invalid model cannot be grouped".into());
+        }
+        self.migrate_members();
+        let roots = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.owner.is_none())
+            .collect::<Vec<_>>();
+        if roots.len() == 1 && roots[0].1.group {
+            return Ok(self); // Preserve existing native groups; no redundant wrapper.
+        }
+        if self.parts.len() >= MAX_PARTS {
+            return Err("No spare track for a model group (256 track scene limit). Import separate parts instead.".into());
+        }
+        let mut group = Part::new(0, &format!("{name} Group"));
+        group.group = true;
+        group.pivot = std::array::from_fn(|axis| {
+            roots.iter().map(|(_, p)| p.center()[axis]).sum::<f32>() / roots.len() as f32
+        });
+        for p in &mut self.parts {
+            p.owner = Some(p.owner.map_or(0, |i| i + 1));
+            p.parent = Some(p.parent.map_or(0, |i| i + 1));
+        }
+        self.parts.insert(0, group);
+        debug_assert!(self.valid_parts());
+        Ok(self)
+    }
+
+    /// Joint guides are allowed across collapsed group boundaries. The
+    /// ownership tree scopes what is shown, but never removes real joints.
+    pub(super) fn editable_joints(&self, level: Option<usize>) -> Vec<usize> {
+        let visible = self.targets(level);
+        let hidden = self.group_styles().0;
+        self.parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let linked = p.parent.is_some() || self.parts.iter().any(|c| c.parent == Some(i));
+                (!p.group && !p.hidden && !hidden[i] && visible[i] != u16::MAX && linked)
+                    .then_some(i)
+            })
+            .collect()
+    }
+
     // Older projects stored only the group transform, without an explicit
     // selection. Preserve the old linked assembly for these files.
     pub(super) fn migrate_members(&mut self) {
@@ -74,6 +123,31 @@ impl Model {
 }
 
 impl Studio {
+    pub(super) fn select_joint(&mut self, part: usize) {
+        let owner = self.model.parts[part].owner;
+        if owner != self.kit.level {
+            self.change_level(owner, part);
+        } else {
+            self.select(part);
+        }
+        self.tool = Tool::Rotate;
+    }
+
+    /// A drag on a descendant joint edits its native local Z channel while
+    /// leaving the collapsed group selected in the timeline. A tap can enter
+    /// the group for direct access to the individual joint's other tracks.
+    pub(super) fn rotate_joint(&mut self, part: usize, delta: f32) {
+        if part >= self.model.parts.len() || !delta.is_finite() {
+            return;
+        }
+        let active = self.active;
+        self.active = part;
+        self.model.parts[part].angles[2] =
+            (self.model.parts[part].angles[2] + delta).clamp(-360., 360.);
+        self.record(false);
+        self.active = active;
+    }
+
     pub(super) fn change_level(&mut self, level: Option<usize>, active: usize) {
         self.kit.level = level;
         self.kit.selected.clear();
@@ -172,6 +246,7 @@ impl Studio {
             };
         }
         parts.insert(at, group);
+        self.kit.rig = true;
         self.kit.selected.clear();
         self.select(at);
         self.track_reveal = true;
@@ -216,6 +291,7 @@ impl Studio {
         self.seq.graph = false;
         self.kit.selection_error = "";
         self.axis = None;
+        self.joint_drag = None;
         self.adjust = Default::default();
         self.search.clear();
         self.lanes.show_all();
@@ -302,6 +378,197 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn optional_import_group_preserves_meshes_poses_and_keys_without_duplicate_wrapper() {
+        let mut st = Studio::new("Character".into(), Model::figure());
+        st.select(3);
+        st.record(true);
+        st.seek(12);
+        st.model.parts[3].angles[2] = 35.;
+        st.record(true);
+        let original = st.model;
+        let m = original.clone().as_group("Traveler").unwrap();
+        assert_eq!(m.parts.len(), original.parts.len() + 1);
+        assert!(m.parts[0].group);
+        assert_eq!(m.parts[0].name, "Traveler Group");
+        assert_eq!(m.faces, original.faces);
+        for (i, part) in original.parts.iter().enumerate() {
+            let grouped = &m.parts[i + 1];
+            assert_eq!(grouped.owner, Some(0));
+            assert_eq!(grouped.parent, Some(part.parent.map_or(0, |p| p + 1)));
+            assert_eq!(grouped.pivot, part.pivot);
+            assert_eq!(grouped.keys, part.keys);
+        }
+        for t in [0., 0.2, 0.4] {
+            let a = original.transforms(Some(t));
+            let b = m.transforms(Some(t));
+            for (i, v) in a.iter().enumerate() {
+                assert_eq!(
+                    v.point([0.01, -0.02, 0.03]),
+                    b[i + 1].point([0.01, -0.02, 0.03])
+                );
+            }
+            let a = original.raster_at(Projection::new([0.; 3], 1.), 128, None, Some(t));
+            let b = m.raster_at(Projection::new([0.; 3], 1.), 128, None, Some(t));
+            assert_eq!(a, b);
+        }
+        let saved = kit::decode(&serde_json::to_vec(&m).unwrap()).unwrap();
+        let again = saved.as_group("Do not duplicate").unwrap();
+        assert_eq!(again.parts, m.parts);
+        assert_eq!(again.editable_joints(None).len(), original.parts.len());
+        assert_eq!(original.editable_joints(None).len(), original.parts.len());
+    }
+
+    #[test]
+    fn actual_collapsed_group_yellow_joint_drag_and_archive_roundtrip() {
+        use exomotion_shared::project::{FrameRate, Project};
+        let size = Vec2::new(390., 740.);
+        let mut project = Project::new(
+            "yellow-joints",
+            "Yellow joints",
+            390,
+            740,
+            FrameRate {
+                numerator: 30,
+                denominator: 1,
+            },
+        );
+        project.duration_frames = 90;
+        let mut state = EditorState::new(project, None);
+        open_import(
+            &mut state,
+            "Character".into(),
+            Model::figure().as_group("Character").unwrap(),
+        );
+        let arm = state
+            .studio
+            .as_ref()
+            .unwrap()
+            .model
+            .parts
+            .iter()
+            .position(|p| p.name == "Arm L")
+            .unwrap();
+        let studio = state.studio.as_mut().unwrap();
+        studio.select(arm);
+        studio.record(true);
+        studio.select(0);
+        assert!(studio.kit.rig);
+        let mut controls = FlyControls::default();
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        crate::theme::apply(&ctx);
+        let frame = |ctx: &egui::Context,
+                     state: &mut EditorState,
+                     controls: &mut FlyControls,
+                     events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| workspace(ui, state, controls),
+            )
+        };
+        let out = frame(&ctx, &mut state, &mut controls, vec![]);
+        let circles = out
+            .shapes
+            .iter()
+            .filter_map(|sh| match &sh.shape {
+                egui::Shape::Circle(c)
+                    if c.fill == Color32::YELLOW && (c.radius == 5. || c.radius == 7.) =>
+                {
+                    Some(c.center)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let indices = state.studio.as_ref().unwrap().model.editable_joints(None);
+        assert_eq!(
+            circles.len(),
+            indices.len(),
+            "actual yellow guides on collapsed group"
+        );
+        let pos = circles[indices.iter().position(|&i| i == arm).unwrap()];
+        if let Some(dir) = std::env::var_os("EXO_GROUPED_OUT") {
+            let mut textures = std::collections::HashMap::new();
+            for (&id, del) in &out.textures_delta.set {
+                let egui::ImageData::Color(image) = &del[0].image;
+                textures.insert(id, image.clone());
+            }
+            let meshes = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+            let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+            exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            image::DynamicImage::ImageRgba8(pixels)
+                .to_rgb8()
+                .save(std::path::PathBuf::from(dir).join("grouped-yellow-joints.jpg"))
+                .unwrap();
+        }
+        out.drop_without_applying_deltas();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &ctx,
+            &mut state,
+            &mut controls,
+            vec![egui::Event::PointerMoved(pos), button(pos, true)],
+        )
+        .drop_without_applying_deltas();
+        let goal = pos + Vec2::new(28., 0.);
+        frame(
+            &ctx,
+            &mut state,
+            &mut controls,
+            vec![egui::Event::PointerMoved(goal)],
+        )
+        .drop_without_applying_deltas();
+        frame(&ctx, &mut state, &mut controls, vec![button(goal, false)])
+            .drop_without_applying_deltas();
+        let st = state.studio.as_mut().unwrap();
+        assert_eq!(
+            st.active, 0,
+            "group track remains selected after joint drag"
+        );
+        assert_eq!(st.kit.level, None);
+        assert!(
+            st.model.parts[arm].angles[2].abs() > 1.,
+            "real yellow joint drag changes original part"
+        );
+        assert_eq!(st.model.parts[arm].keys.len(), 1);
+        assert_eq!(
+            st.model.parts[arm].keys[0].pose.angles,
+            st.model.parts[arm].angles
+        );
+        assert_eq!(st.model.parts[0].angles, [0.; 3]);
+        let angle = st.model.parts[arm].angles[2];
+        // One native editable scene layer, with one group and the same real arm key.
+        let mut st = state.studio.take().unwrap();
+        st.commit_to_main(&mut state).unwrap();
+        assert_eq!(state.layers.len(), 1);
+        state.sync_project().unwrap();
+        let archive = crate::archive::zip(&state.project).unwrap();
+        let mut reopened = EditorState::new(crate::archive::read(&archive).unwrap(), None);
+        let id = reopened.layers[0].id.clone();
+        reopened.select_layer(Some(id));
+        edit(&mut reopened);
+        let st = reopened.studio.as_mut().unwrap();
+        assert_eq!(st.model.parts[arm].angles[2], angle);
+        assert_eq!(st.model.parts[arm].keys.len(), 1);
+        assert!(st.kit.rig);
+        st.select_joint(arm);
+        assert_eq!(st.kit.level, Some(0));
+        assert_eq!(st.active, arm);
+        st.leave_group();
+        assert_eq!(st.kit.level, None);
+        assert_eq!(st.active, 0);
+    }
+
     #[test]
     fn delete_checked_objects_and_group_contents_without_removing_linked_parts() {
         let mut st = Studio::new("Test".into(), Model::figure());

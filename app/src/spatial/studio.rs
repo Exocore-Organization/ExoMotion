@@ -151,6 +151,7 @@ pub(crate) struct Studio {
     adjust: adjust::Adjust,
     views: camera::Views,
     axis: Option<(usize, Vec2)>,
+    joint_drag: Option<usize>,
     text: String,
     depth: f32,
     texture: Option<egui::TextureHandle>,
@@ -193,7 +194,9 @@ pub(crate) fn open_import(s: &mut EditorState, name: String, m: Model) {
             let n = st.model.surfaces().count();
             m.parts[0].offset[2] = 0.27 + n as f32 * 0.01;
         }
+        let grouped = m.parts.iter().any(|p| p.group);
         st.add(m);
+        st.kit.rig |= grouped;
     } else {
         let mut st = Studio::new(name, m);
         st.initialize(s);
@@ -215,6 +218,13 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
         .clicked()
     {
         s.media_browser.pick_model(ui.ctx());
+    }
+    if ui
+        .add_sized([w, 34.], egui::Button::new("Import model as group"))
+        .on_hover_text("One editable group track, with all original joints and body parts")
+        .clicked()
+    {
+        s.media_browser.pick_model_grouped(ui.ctx());
     }
     if ui
         .add_sized([w, 34.], egui::Button::new("Template Packs"))
@@ -246,6 +256,15 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
         .clicked()
     {
         open_import(s, "Character".into(), Model::figure());
+    }
+    if ui
+        .add_sized([w, 32.], egui::Button::new("3D Character as group"))
+        .clicked()
+    {
+        match Model::figure().as_group("Character") {
+            Ok(model) => open_import(s, "Character".into(), model),
+            Err(error) => s.status = Some(error),
+        }
     }
     if ui
         .add_sized([w, 34.], egui::Button::new("Media in 3D"))
@@ -440,9 +459,11 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                     for label in [
                         "Media",
                         "Import model",
+                        "Import model as group",
                         "Cube",
                         "3D Text",
                         "Character",
+                        "Character as group",
                         "Shapes & Draw",
                         "My Models",
                         "Template Packs",
@@ -463,6 +484,12 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                                 "Shapes & Draw" | "My Models" => st.kit.page = label,
                                 "Cube" => st.add(Model::cube()),
                                 "Character" => st.add(Model::figure()),
+                                "Character as group" => match Model::figure().as_group("Character")
+                                {
+                                    Ok(model) => st.add(model),
+                                    Err(error) => st.message = error,
+                                },
+                                "Import model as group" => s.media_browser.pick_model_grouped(&ctx),
                                 "3D Text" => {
                                     if let Ok(m) = lettering::make("Text", 0.16) {
                                         st.add(m);
@@ -777,6 +804,7 @@ impl Studio {
             adjust: adjust::Adjust::default(),
             views: Default::default(),
             axis: None,
+            joint_drag: None,
             text: String::new(),
             depth: 0.16,
             texture: None,
@@ -787,6 +815,7 @@ impl Studio {
             close_error: None,
             discard_confirm: false,
         };
+        s.kit.rig = s.model.parts.iter().any(|p| p.group);
         s.lanes.prepare(&s.model);
         if let Some(root) = s.model.parts.iter().position(|p| p.owner.is_none()) {
             s.select(root);
@@ -908,6 +937,7 @@ impl Studio {
             // Independent imports with compatible metric metadata were
             // converted above, while native primitives retain their scale.
         }
+        self.kit.rig |= m.parts.iter().any(|p| p.group);
         self.model.parts.extend(m.parts);
         self.model.textures.extend(m.textures);
         self.include_media();
@@ -1613,21 +1643,18 @@ impl Studio {
         let origin = screen(center);
         let mut joints = Vec::new();
         if self.kit.rig && !self.seq.camera_view {
-            for (i, p) in self.model.parts.iter().enumerate() {
-                if p.owner != self.kit.level {
-                    continue;
-                }
+            let scoped = self.model.targets(self.kit.level);
+            for i in self.model.editable_joints(self.kit.level) {
+                let p = &self.model.parts[i];
+                let b = screen(world[i].point(p.pivot));
                 if let Some(j) = p.parent.filter(|&j| {
-                    j < world.len()
-                        && (self.model.parts[j].owner == self.kit.level
-                            || Some(j) == self.kit.level)
+                    j < world.len() && !self.model.parts[j].group && scoped[j] != u16::MAX
                 }) {
                     let a = screen(world[j].point(self.model.parts[j].pivot));
-                    let b = screen(world[i].point(p.pivot));
                     paint.line_segment([a, b], Stroke::new(2., Color32::YELLOW));
-                    paint.circle_filled(b, if self.active == i { 7. } else { 5. }, Color32::YELLOW);
-                    joints.push((i, b));
                 }
+                paint.circle_filled(b, if self.active == i { 7. } else { 5. }, Color32::YELLOW);
+                joints.push((i, b));
             }
         }
         let mut handles = Vec::with_capacity(3);
@@ -1714,6 +1741,7 @@ impl Studio {
                 .map(|(i, _)| *i)
         };
         if response.drag_started() {
+            self.joint_drag = start.and_then(joint);
             self.axis = start.and_then(|pos| {
                 handles
                     .iter()
@@ -1721,16 +1749,22 @@ impl Studio {
                     .map(|(j, _, dir)| (*j, *dir))
             });
         }
-        if let Some(i) = start.and_then(joint).filter(|_| response.drag_started()) {
-            self.select(i);
-            self.tool = Tool::Rotate;
-            self.axis = Some((2, Vec2::X));
+        if response.drag_started() {
+            if let Some(i) = self.joint_drag {
+                if self.model.parts[i].owner == self.kit.level {
+                    self.select(i);
+                }
+                self.tool = Tool::Rotate;
+                self.axis = Some((2, Vec2::X));
+            }
         }
         if response.dragged_by(egui::PointerButton::Primary)
             && ui.input(|i| i.multi_touch().is_none())
         {
             let delta = response.drag_delta();
-            if let Some((j, dir)) = self.axis {
+            if let Some(i) = self.joint_drag {
+                self.rotate_joint(i, delta.x);
+            } else if let Some((j, dir)) = self.axis {
                 let d = delta.dot(dir);
                 let p = &mut self.model.parts[self.active];
                 match self.tool {
@@ -1758,12 +1792,14 @@ impl Studio {
                 let id =
                     self.ids[(v.y as usize).min(n - 1) * n + (v.x as usize).min(n - 1)] as usize;
                 if let Some(i) = joint(pos) {
-                    self.select(i);
-                    self.tool = Tool::Rotate;
+                    self.select_joint(i);
                 } else if id < self.model.parts.len() {
                     self.select(id);
                 }
             }
+        }
+        if response.drag_stopped() {
+            self.joint_drag = None;
         }
         if self.xray {
             let targets = self.model.targets(self.kit.level);

@@ -119,7 +119,7 @@ impl Picker {
             ctx.request_repaint();
         });
     }
-    pub(super) fn model(&mut self, ctx: &egui::Context) {
+    pub(super) fn model(&mut self, ctx: &egui::Context, grouped: bool) {
         if self.busy() {
             return;
         }
@@ -153,6 +153,11 @@ impl Picker {
                     return Ok(None);
                 }
                 let (name, model) = crate::spatial::load(&paths)?;
+                let model = if grouped {
+                    model.as_group(&name)?
+                } else {
+                    model
+                };
                 Ok(Some(Pick::Model(name, model)))
             };
             let result = std::panic::catch_unwind(choose)

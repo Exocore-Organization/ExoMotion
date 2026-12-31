@@ -42,6 +42,10 @@ The preflight/import result exposes `stats.import_normalization` for standalone 
 
 Inspect the sampled local/scene transforms and actual rendered frame together. Verify shared geometric endpoints and visible hand/foot contact, not just reported world pivots. Save, reopen, and compare rendered frames before claiming a working rig.
 
+### Optional organized rig import
+
+Use `scene3d_create` with `seed:"character_grouped"` for a native practice character in one identity group; use `seed:"character"` for separate parts. For `model_import`, optional `grouped:true` wraps imported parts in one native editable group (default false). All source geometry, authored pivots, parent links and keys are retained; refresh part indices from scene3d_get because the group adds one track. When adding to an existing scene, use scene3d_edit action `{"op":"character_grouped"}` or plain `character`. Existing group actions also work without flattening. Human users can drag the yellow joints on the collapsed group and tap to edit an individual group member.
+
 ## Animate a part and the actual scene camera
 
 Replace $PROJECT with the active ID and $SCENE and $REV with the layer_id and revision returned by scene3d_create. This example assumes frames 0–24 exist. Frame numbers are absolute project frames, including on trimmed layers.

@@ -164,7 +164,11 @@ impl Browser {
     }
     pub(crate) fn pick_model(&mut self, ctx: &egui::Context) {
         self.error = None;
-        self.picker.model(ctx);
+        self.picker.model(ctx, false);
+    }
+    pub(crate) fn pick_model_grouped(&mut self, ctx: &egui::Context) {
+        self.error = None;
+        self.picker.model(ctx, true);
     }
     pub(crate) fn reset_template_packs(&mut self) {
         self.packs.reset();

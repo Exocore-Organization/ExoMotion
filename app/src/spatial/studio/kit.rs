@@ -807,6 +807,15 @@ impl Studio {
                 self.add(Model::figure());
                 self.kit.page = "";
             }
+            if action(ui, Icon::Group, "Character as group").clicked() {
+                match Model::figure().as_group("Character") {
+                    Ok(model) => {
+                        self.add(model);
+                        self.kit.page = "";
+                    }
+                    Err(error) => self.kit.notice = error,
+                }
+            }
             if action(ui, Icon::Drawing, "Shapes & Draw").clicked() {
                 self.kit.page = "Shapes & Draw";
             }

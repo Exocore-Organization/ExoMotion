@@ -31,9 +31,11 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     library["model"] = text.clone();
     library["layer_id"] = text.clone();
     import["upload_ids"] = ids.clone();
+    import["grouped"] = json!({"type":"boolean"});
     import["background"] = json!({"type":"boolean"});
     import["layer_id"] = text.clone();
-    create["seed"] = json!({"type":"string","enum":["cube","character","actions"]});
+    create["seed"] =
+        json!({"type":"string","enum":["cube","character","character_grouped","actions"]});
     for params in [&mut create, &mut import, &mut build] {
         params["actions"] = actions();
     }
@@ -64,7 +66,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     tools
 });
 fn actions() -> Value {
-    json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["transform","camera","camera_track","aspect","mesh","key","marker","rename","visible","color","light","look","practical_light","finish","material","imported_surface","planar_reflection","pivot","parent","arrange","planar_ik","copy_pose","group","ungroup","delete","duplicate","cube","character","text","split_letters","extrude","media_start","fit"]}}}})
+    json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["transform","camera","camera_track","aspect","mesh","key","marker","rename","visible","color","light","look","practical_light","finish","material","imported_surface","planar_reflection","pivot","parent","arrange","planar_ik","copy_pose","group","ungroup","delete","duplicate","cube","character","character_grouped","text","split_letters","extrude","media_start","fit"]}}}})
 }
 pub(super) fn handles(name: &str) -> bool {
     TOOLS.iter().any(|t| t["name"] == name)
@@ -510,6 +512,11 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
                 story_assets::load(a["id"].as_str().ok_or("Missing story asset ID")?)?
             } else {
                 files()?
+            };
+            let m = if name == "model_import" && a["grouped"] == true {
+                m.as_group(&label)?
+            } else {
+                m
             };
             report = bridge::stats(&m);
             if layer.is_some() {

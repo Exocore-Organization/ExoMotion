@@ -134,6 +134,7 @@ pub(crate) enum Action {
     },
     Cube,
     Character,
+    CharacterGrouped,
     Text {
         text: String,
         depth: f32,
@@ -211,6 +212,7 @@ pub(crate) fn seed(kind: &str) -> Result<Model, String> {
         "cube" => Ok(Model::cube()),
         "actions" => Ok(Model::default()),
         "character" => Ok(Model::figure()),
+        "character_grouped" => Model::figure().as_group("Character"),
         _ => Err("Choose cube or character, or use model_import".into()),
     }
 }
@@ -330,6 +332,7 @@ pub(crate) fn edit(
             Some(
                 Action::Cube
                     | Action::Character
+                    | Action::CharacterGrouped
                     | Action::Text { part: None, .. }
                     | Action::Mesh { part: None, .. }
                     | Action::Extrude { .. }
@@ -885,6 +888,7 @@ impl Studio {
             }
             Cube => self.append_checked(Model::cube())?,
             Character => self.append_checked(Model::figure())?,
+            CharacterGrouped => self.append_checked(Model::figure().as_group("Character")?)?,
             Text {
                 text,
                 depth,

@@ -2,6 +2,7 @@
 """Plan or explicitly generate verified direct deltas from several official releases."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
 
@@ -268,7 +270,35 @@ def plan(args, bases):
     return jobs, total, existing
 
 
-def generate_group(args, tag, jobs, generator):
+def validation_helpers():
+    # Reuse the exact platform/signature checks from the existing generators.
+    def load(name, filename):
+        spec=importlib.util.spec_from_file_location(name,SCRIPTS/filename)
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    return load("multi_apk","generate-apk-deltas.py"),load("multi_desktop","desktop-deltas.py")
+
+
+def target_validation(args,jobs):
+    apk,desktop=validation_helpers()
+    default_sdk=Path(os.environ.get("ANDROID_SDK_ROOT",os.environ.get("ANDROID_HOME",Path.home()/"Android/Sdk")))
+    build_tools=Path(os.environ.get("EXOMOTION_ANDROID_BUILD_TOOLS",default_sdk/"build-tools"/os.environ.get("ANDROID_BUILD_TOOLS","35.0.0")))
+    pin=(ROOT/"packaging/android/release-cert.sha256").read_text().strip()
+    def inspect(kind,path,tag):
+        if kind in APKS:
+            return apk.inspect(path,tag,"release",apk.ABIS[kind[4:]],build_tools/"aapt2",build_tools/"apksigner",pin)
+        return desktop.artifact(path,kind,tag)
+    checked_targets={}
+    for _,kind,_,_,target,_ in jobs:
+        if kind not in checked_targets:
+            # Fail before fetching old installers if the target is not a
+            # correctly signed/versioned final release artifact.
+            checked_targets[kind]=inspect(kind,target,args.target)
+    return inspect,checked_targets
+
+
+def generate_group(args, tag, jobs, generator, inspect, targets):
     # Work in an isolated same-filesystem directory. Generators reconstruct
     # every result and their separate verifiers read final target bytes.
     with tempfile.TemporaryDirectory(prefix=".multibase-", dir=args.new_dir) as tmp:
@@ -277,7 +307,9 @@ def generate_group(args, tag, jobs, generator):
         output = stage / "verified"
         old_dir.mkdir()
         output.mkdir()
-        for _, _, asset, source, target, _ in jobs:
+        compatible=[]
+        for job in jobs:
+            _,kind,asset,source,target,_=job
             if not checked(source, asset):
                 raise ValueError(f"Base changed since planning: {source}")
             # Copy/hard-link only exact full artifacts. No old directory modified.
@@ -287,7 +319,16 @@ def generate_group(args, tag, jobs, generator):
                 shutil.copyfile(source, old_dir / asset["name"])
             if not checked(old_dir / asset["name"], asset):
                 raise ValueError("Base changed during staging")
+            try:
+                source_info=inspect(kind,old_dir/asset["name"],tag)
+                if kind in APKS and (source_info[0]!=targets[kind][0] or source_info[1]>=targets[kind][1]):
+                    raise ValueError("APK signer/versionCode mismatch")
+            except (ValueError,OSError,subprocess.CalledProcessError,zipfile.BadZipFile) as error:
+                print(f"SKIP {tag} {kind}: incompatible verified old artifact ({error}); full fallback")
+                continue
             os.link(target, output / target.name)
+            compatible.append(job)
+        jobs=compatible
         android = [kind[4:] for _, kind, *_ in jobs if kind in APKS]
         desktop = [kind for _, kind, *_ in jobs if kind in DESKTOP]
         families = []
@@ -436,6 +477,7 @@ def main():
         needed_output += download_bytes
     if shutil.disk_usage(args.new_dir).free < needed_output:
         raise ValueError("Insufficient target staging space (worst-case patch/reconstruction size)")
+    inspect,targets=target_validation(args,jobs)
     generator = get_generator()
     count = 0
     for tag, _ in bases:
@@ -445,7 +487,7 @@ def main():
         for _, _, asset, source, _, transfer in group:
             if transfer:
                 download_asset(asset, source)
-        count += generate_group(args, tag, group, generator)
+        count += generate_group(args, tag, group, generator, inspect, targets)
     print(f"Generated {count} verified patch/manifest assets. No upload performed. Review before release.")
     print("Publish only with existing release.sh and EXOMOTION_INCLUDE_DELTAS/EXOMOTION_INCLUDE_DESKTOP_DELTAS opt-ins.")
 

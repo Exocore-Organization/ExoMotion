@@ -116,6 +116,19 @@ def main():
         assert "Base checksum mismatch" in mismatch
         bad.write_bytes(old)
 
+        # An exact published-but-incompatible older architecture is a
+        # full fallback, not a corrupt patch nor a reason to alter other bases.
+        incompatible=paths["v1.2.0"]/NAME
+        incompatible_bytes=bytearray(incompatible.read_bytes())
+        incompatible_bytes[18:20]=(3).to_bytes(2,"little")
+        incompatible.write_bytes(incompatible_bytes)
+        changed_rows=[row("v1.2.0",incompatible) if r["tag_name"]=="v1.2.0" else r for r in json.loads(index.read_text())]
+        index.write_text(json.dumps(changed_rows))
+        skipped=invoke(TARGET,clean,"--release-index",index,"--last","0","--no-anchors","--include","v1.2.0","--kind","linux-amd64",
+                       "--base-dir",f"v1.2.0={paths['v1.2.0']}","--execute")
+        assert "incompatible verified old artifact" in skipped
+        assert sorted(p.name for p in clean.iterdir())==[NAME]
+
         # Broken generator makes a tiny corrupt patch; independent reconstruction
         # rejects it before any manifest or patch becomes a release asset.
         broken=root/"broken-generator"
@@ -126,7 +139,7 @@ def main():
                       "--base-dir",f"v1.1.7={paths['v1.1.7']}","--execute",env=env,ok=False)
         assert "Truncated patch" in failed or "Bad patch magic" in failed
         assert sorted(p.name for p in clean.iterdir())==[NAME]
-        print("PASS: stable/anchor selection, plan-only, 2 direct verified patches, low-saving skip, idempotent no-overwrite, budget/offline guard, tampered source, and failed reconstruction rollback.")
+        print("PASS: stable/anchor selection, plan-only, 2 direct verified patches, low-saving skip, idempotent no-overwrite, budget/offline guard, tampered source, incompatible source skip, and failed reconstruction rollback.")
 
 
 if __name__=="__main__":

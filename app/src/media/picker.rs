@@ -63,22 +63,6 @@ impl Picker {
         result.transpose()
     }
 
-    pub(super) fn template_model(&mut self, ctx: &egui::Context, id: String, path: String) {
-        if self.busy() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        self.pending = Some(rx);
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let result =
-                std::panic::catch_unwind(|| crate::server::template_cached_model_open(&id, &path))
-                    .unwrap_or_else(|_| Err("Unable to read downloaded template model".into()))
-                    .map(|(name, model)| Some(Pick::Model(name, model)));
-            let _ = tx.send(result);
-            ctx.request_repaint();
-        });
-    }
     pub(super) fn template_resource(
         &mut self,
         ctx: &egui::Context,
@@ -93,31 +77,27 @@ impl Picker {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(|| -> ResultItem {
-                let super::template_resources::Choice {
-                    id,
-                    path,
-                    kind,
-                    downloaded,
-                } = choice;
+                let _work = super::template_resources::RESOURCE_WORK
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let super::template_resources::Choice { id, path, kind } = choice;
                 if ResourceKind::from_path(&path) != Some(kind) {
                     return Err("Unsupported resource".into());
                 }
                 if kind == ResourceKind::Audio && scene.is_some() {
                     return Err("Insert audio on the main timeline".into());
                 }
-                if !downloaded {
-                    crate::server::template_action(
-                        "template_asset_download",
-                        &serde_json::json!({"id":id,"path":path}),
-                    )?;
-                }
                 let picked = match kind {
                     ResourceKind::Model => {
-                        let (name, model) = crate::server::template_cached_model_open(&id, &path)?;
+                        let (name, model) = super::template_resources::retry_pack(|| {
+                            crate::server::template_cached_model_open(&id, &path)
+                        })?;
                         Pick::Model(name, model)
                     }
                     ResourceKind::Visual => {
-                        let (name, data) = crate::server::template_cached_media_open(&id, &path)?;
+                        let (name, data) = super::template_resources::retry_pack(|| {
+                            crate::server::template_cached_media_open(&id, &path)
+                        })?;
                         let asset = Asset::read(&name, data)?;
                         if let Some(start) = scene {
                             Pick::Model(name, crate::spatial::Model::picture(asset, start))
@@ -126,7 +106,9 @@ impl Picker {
                         }
                     }
                     ResourceKind::Audio => {
-                        let (name, data) = crate::server::template_cached_media_open(&id, &path)?;
+                        let (name, data) = super::template_resources::retry_pack(|| {
+                            crate::server::template_cached_media_open(&id, &path)
+                        })?;
                         Pick::Audio(name, crate::audio::prepare(data)?)
                     }
                 };

@@ -423,6 +423,18 @@ impl Projection {
 }
 
 impl Model {
+    /// A bounded native preview from actual model geometry and textures.
+    pub(crate) fn resource_thumbnail(&self) -> egui::ColorImage {
+        self.raster_pictures(
+            Projection::new([12., -25., 0.], 1.),
+            144,
+            None,
+            &self.transforms(None),
+            None,
+            &Pictures::default(),
+            0.,
+        )
+    }
     #[cfg(test)]
     fn render(&self, orbit: Point, n: usize) -> egui::ColorImage {
         self.raster(Projection::new(orbit, 1.), n, None)

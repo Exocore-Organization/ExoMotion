@@ -25,9 +25,6 @@ pub(crate) struct Browser {
     posters: Posters,
     recent: VecDeque<Item>,
     last_media: (usize, String),
-    template_models: Option<Vec<(String, String, String)>>,
-    template_query: String,
-    template_models_error: Option<String>,
     packs: super::template_resources::Packs,
 }
 
@@ -191,58 +188,13 @@ impl Browser {
         }
         false
     }
-    pub(crate) fn template_models_menu(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Downloaded template models", |ui| {
-            ui.set_min_width(180.);
-            if self.template_models.is_none() || ui.button("Refresh downloaded models").clicked() {
-                match crate::server::template_cached_models() {
-                    Ok(models) => {
-                        self.template_models = Some(models);
-                        self.template_models_error = None;
-                    }
-                    Err(error) => {
-                        self.template_models = Some(vec![]);
-                        self.template_models_error = Some(error);
-                    }
-                }
-            }
-            if let Some(error) = &self.template_models_error {
-                ui.label(error);
-            }
-            let Some(models) = self.template_models.as_ref() else {
-                return;
-            };
-            if models.is_empty() {
-                ui.label("Download individual GLB or BLEND assets in Templates first.");
-                return;
-            }
-            ui.add(
-                egui::TextEdit::singleline(&mut self.template_query)
-                    .hint_text("Search saved models"),
-            );
-            let search = self.template_query.to_lowercase();
-            let mut selected = None;
-            egui::ScrollArea::vertical()
-                .max_height(240.)
-                .show(ui, |ui| {
-                    for (id, name, path) in models
-                        .iter()
-                        .filter(|(_, n, p)| format!("{n}/{p}").to_lowercase().contains(&search))
-                    {
-                        if ui
-                            .add_enabled(!self.busy(), egui::Button::new(format!("{name}: {path}")))
-                            .clicked()
-                        {
-                            selected = Some((id.clone(), path.clone()));
-                        }
-                    }
-                });
-            if let Some((id, path)) = selected {
-                self.error = None;
-                self.picker.template_model(ui.ctx(), id, path);
-                ui.close();
-            }
-        });
+    #[cfg(test)]
+    pub(crate) fn clear_pack_previews_for_capture(&mut self) {
+        self.packs.clear_previews_for_capture();
+    }
+    #[cfg(test)]
+    pub(crate) fn pack_preview_count(&self) -> usize {
+        self.packs.preview_count()
     }
     pub(crate) fn busy(&self) -> bool {
         self.picker.busy() || self.page.is_some()

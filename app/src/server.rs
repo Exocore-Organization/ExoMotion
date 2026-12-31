@@ -1176,6 +1176,9 @@ fn timeline_set_playhead(args: &Value) -> Result<Value, String> {
 }
 
 /// UI and MCP invoke precisely the same template implementation and validation.
+pub(crate) fn template_cached_pack_thumbnail(id: &str) -> Result<Vec<u8>, String> {
+    templates::cached_pack_thumbnail(id)
+}
 pub(crate) fn template_cached_models() -> Result<Vec<(String, String, String)>, String> {
     templates::cached_model_choices()
 }

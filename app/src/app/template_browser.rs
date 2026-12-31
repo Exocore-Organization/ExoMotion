@@ -26,9 +26,6 @@ pub(super) struct Browser {
     thumbnails: HashMap<String, (String, egui::TextureHandle)>,
     failed_images: HashSet<String>,
     expanded: Option<String>,
-    assets: Option<(String, Vec<Value>)>,
-    asset_query: String,
-    asset_limit: usize,
     confirm_delete: Option<(String, String)>,
     notice: String,
 }
@@ -67,28 +64,6 @@ impl Browser {
             match task.rx.try_recv() {
                 Ok(Ok(result)) => {
                     self.rows_from(&result);
-                    if task.op == "template_asset_list" {
-                        self.assets = Some((
-                            result["id"].as_str().unwrap_or_default().to_owned(),
-                            result["assets"].as_array().cloned().unwrap_or_default(),
-                        ));
-                        self.asset_limit = 12;
-                    } else if task.op == "template_asset_download" {
-                        if let Some((id, assets)) = &mut self.assets {
-                            if result["id"] == *id {
-                                if let Some(asset) =
-                                    assets.iter_mut().find(|a| a["path"] == result["path"])
-                                {
-                                    asset["downloaded"] = json!(true);
-                                }
-                            }
-                        }
-                    } else if matches!(
-                        task.op,
-                        "template_download" | "template_delete" | "template_refresh"
-                    ) {
-                        self.assets = None;
-                    }
                     let warnings = result["warnings"]
                         .as_array()
                         .map(|items| {
@@ -106,11 +81,9 @@ impl Browser {
                         } else {
                             match task.op {
                                 "template_refresh" => "Template catalog is up to date.",
-                                "template_asset_list" => {
-                                    "Optional assets are listed; files download individually."
+                                "template_download" => {
+                                    "Complete template pack verified and ready offline."
                                 }
-                                "template_asset_download" => "Selected asset verified and saved.",
-                                "template_download" => "Template saved on this device.",
                                 "template_delete" => {
                                     "Downloaded template removed. Your projects are unchanged."
                                 }
@@ -303,7 +276,7 @@ impl Browser {
         });
         ui.label(
             RichText::new(
-                "Download only the templates you want. Open a fresh editable copy anytime.",
+                "Download a complete pack once. Its resources appear in both editors and work offline.",
             )
             .size(13.)
             .color(p.text_muted),
@@ -314,9 +287,7 @@ impl Browser {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(match task.op {
-                    "template_download" => "Downloading and verifying...",
-                    "template_asset_list" => "Reading asset index...",
-                    "template_asset_download" => "Downloading selected asset...",
+                    "template_download" => "Downloading full pack and verifying every file…",
                     "template_open" => "Preparing editable project...",
                     "template_delete" => "Removing download...",
                     "template_refresh" => "Checking template repositories...",
@@ -361,11 +332,15 @@ impl Browser {
             let version = row["version"].as_str().unwrap_or("?");
             let status = row["status"].as_str().unwrap_or("available");
             let installed = matches!(status, "installed" | "update_available");
+            let indexed = row["hasAssets"].as_bool().unwrap_or(false)
+                || row["installedHasAssets"].as_bool().unwrap_or(false);
+            let pack_ready = row["packReady"].as_bool().unwrap_or(!indexed && installed);
             let mut action = None;
-            let mut asset_download = None;
             let mut details = false;
             let mut delete = false;
             let label = match status {
+                "installed" if indexed && !pack_ready => "Complete pack needed",
+                "installed" if indexed && pack_ready => "Ready offline",
                 "installed" => "Installed",
                 "update_available" => "Update available",
                 _ => "Available",
@@ -384,6 +359,7 @@ impl Browser {
                 for y in [-5.,0.,5.] {ui.painter().circle_filled(center+vec2(0.,y),1.7,p.text_muted);}
                 egui::Popup::menu(&menu).width(168.).show(|ui| {
                     if ui.button("Details").clicked() { details = true; ui.close(); }
+                    if ui.add_enabled(installed && indexed && self.task.is_none(),egui::Button::new("Verify / repair pack")).clicked() { action=Some("template_download");ui.close(); }
                     if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Delete download")).clicked() { delete = true; ui.close(); }
                 });
                 ui.add_space(3.);
@@ -413,16 +389,25 @@ impl Browser {
                 ui.add_space(3.);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.;
-                    let btn = match status {
-                        "installed" => ("Use template","template_open"),
-                        "update_available" => ("Update","template_download"),
-                        _ => ("Download","template_download"),
+                    let btn=match status {
+                        "installed" if indexed && !pack_ready=>("Complete pack","template_download"),
+                        "installed"=>("Use template","template_open"),
+                        "update_available" if indexed=>("Update full pack","template_download"),
+                        "update_available"=>("Update","template_download"),
+                        _ if indexed=>("Download full pack","template_download"),
+                        _=>("Download","template_download"),
                     };
                     if ui.add_enabled(self.task.is_none(),egui::Button::new(RichText::new(btn.0).color(p.upload_fg)).fill(p.upload_bg).min_size(vec2(114.,38.)).corner_radius(8)).clicked() {action=Some(btn.1);}
-                    if status == "update_available" && ui.add_enabled(self.task.is_none(),egui::Button::new("Use installed").min_size(vec2(102.,38.))).clicked() {
+                    if status == "update_available" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Use installed").min_size(vec2(102.,38.))).clicked() {
                         action=Some("template_open");
                     }
-                    if let Some(bytes)=row["sizeBytes"].as_u64() {
+                    if indexed {
+                        if let Some(bytes)=row["packBytes"].as_u64() {
+                            ui.label(RichText::new(format!("{:.2} MB full pack",bytes as f64 / 1_000_000.)).size(12.).color(p.text_muted));
+                        } else {
+                            ui.label(RichText::new("All resources included").size(12.).color(p.text_muted));
+                        }
+                    } else if let Some(bytes)=row["sizeBytes"].as_u64() {
                         ui.label(RichText::new(format!("{:.2} MB",bytes as f64 / 1_000_000.)).size(12.).color(p.text_muted));
                     }
                 });
@@ -434,32 +419,11 @@ impl Browser {
                     }
                     ui.label(RichText::new("Includes project and template-specific AI guidance. Review third-party instructions before following them.").size(12.).color(p.text_muted));
                     if row["packageFormat"] == "folder" {
-                        ui.label(RichText::new("Folder starter • verified individual files").color(p.text_muted).size(12.));
+                        ui.label(RichText::new("Folder pack • verified files (no ZIP)").color(p.text_muted).size(12.));
                     }
-                    if row["installedHasAssets"].as_bool().unwrap_or(false) {
-                        ui.add_space(6.);
-                        if let Some((asset_id, assets)) = self.assets.as_ref().filter(|(asset_id,_)| asset_id == id) {
-                            ui.label(RichText::new(format!("Optional assets • {}", assets.len())).strong().color(p.text));
-                            ui.add(egui::TextEdit::singleline(&mut self.asset_query).hint_text("Search models, props, worlds...").desired_width(ui.available_width()));
-                            let filter = self.asset_query.trim().to_lowercase();
-                            let matching: Vec<_> = assets.iter().filter(|a| a["path"].as_str().is_some_and(|path| path.to_lowercase().contains(&filter))).collect();
-                            for asset in matching.iter().take(self.asset_limit) {
-                                let path = asset["path"].as_str().unwrap_or_default();
-                                let saved = asset["downloaded"].as_bool().unwrap_or(false);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new(path).size(12.).color(p.text));
-                                    ui.label(RichText::new(format!("{:.2} MB",asset["sizeBytes"].as_u64().unwrap_or_default() as f64 / 1_000_000.)).size(11.).color(p.text_muted));
-                                    if ui.add_enabled(!saved && self.task.is_none(), egui::Button::new(if saved {"Saved"} else {"Download"})).clicked() {
-                                        asset_download = Some(path.to_owned());
-                                    }
-                                });
-                            }
-                            if matching.len() > self.asset_limit && ui.button("Show more").clicked() { self.asset_limit += 12; }
-                            let _ = asset_id;
-                        } else if ui.add_enabled(self.task.is_none(), egui::Button::new("Browse optional assets")).clicked() {
-                            action = Some("template_asset_list");
-                            self.asset_query.clear();
-                        }
+                    if indexed{
+                        ui.label(RichText::new(if pack_ready{"All verified pack resources are ready in the 2D and 3D editor. No further downloads required."}else{"Complete the entire pack first. Its resources will not appear in the editor until the full download verifies."}).size(12.).color(p.text_muted));
+                        if let Some(n)=row["packFiles"].as_u64(){ui.label(RichText::new(format!("{n} verified files")).color(p.text_muted).size(12.));}
                     }
 
                 }
@@ -473,13 +437,6 @@ impl Browser {
             }
             if delete {
                 self.confirm_delete = Some((id.to_owned(), name.to_owned()));
-            }
-            if let Some(path) = asset_download {
-                self.start(
-                    &ctx,
-                    "template_asset_download",
-                    json!({"id":id,"path":path}),
-                );
             }
             if let Some(op) = action {
                 self.start(&ctx, op, json!({"id":id}));

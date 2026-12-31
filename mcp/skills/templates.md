@@ -16,7 +16,7 @@ Replace the example ID with the exact ID from template_list. template_open and t
 
 For an authorized editable Project ZIP, the Templates page Upload button or the local project_archive_import tool opens a separate project. Use layer_preset_save and layer_preset_apply for style reuse within a project. Deleting a downloaded template is local only, requires explicit approval, and never deletes independent project copies.
 
-Folder templates use individually hashed starter files. In template_list, packageFormat="folder" and hasAssets=true identify loose packages. A selected template downloads only its editable project.xml and native embedded companions, guide and thumbnail. It does **not** download the optional asset collection. After installing or opening the selected template, list its optional files and choose the exact path required for this story:
+Folder templates use individually hashed files but install as a single selected complete resource pack. In template_list, packageFormat="folder" identifies loose packages and packReady=true means the installed pack is complete. If packReady is false, install the entire chosen pack once via template_download/Home (not other templates). packFiles and packBytes report the known file count and total bytes for that version; they may be null before its verified index is available. A complete pack is reusable offline. The legacy ZIP format remains compatible. To use one resource in the current project:
 
 ```json
 {"name":"template_asset_list","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw"}}
@@ -24,8 +24,6 @@ Folder templates use individually hashed starter files. In template_list, packag
 {"name":"template_asset_download","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw","path":"worlds/textures/Cafe_Cream_Plaster_base.png","stage_media":true}}
 ```
 
-Use the returned upload.upload_id in native model_preflight/model_import. A local copy is verified, cached and reusable; only the requested file downloads. GLB and BLEND support the staged-model flow (actual importer capabilities still apply; preflight when uncertain). To download without staging, leave stage_model false. Do not run bundled scripts. Inspect the chosen asset and actual native preview before continuing.
+Despite its legacy name, template_asset_download stages an exact verified **local** resource only. There is no per-resource network download. Use the returned upload.upload_id in native model_preflight/model_import for GLB and BLEND, or media_layer_add, media3d_import, and audio_track_add for supported media. Select one staging mode. Check actual importer capabilities, native rendering and project IDs. Do not run bundled scripts.
 
-For an exact small markdown or JSON asset, use template_asset_read with the same ID and indexed path; this returns validated UTF-8 text capped at 128 KiB. It never runs code. Human editors may browse downloaded GLB or BLEND assets from 3D → Downloaded template models, or the same submenu in their existing 3D Studio + Add menu. This does not create an unrelated project or fetch all other files.
-
-In the normal editor, open **Add → Packs**; in Studio use **+ Add → Template Packs**. Browse only installed indexed packs. Select a model, image or audio file, and download it individually if needed. For AI edits, stage_media=true returns an upload ticket for the existing media_layer_add (2D), media3d_import (3D image/video plane), or audio_track_add (main timeline only). Always use the actual project and layer identifiers; never treat reference previews as actual editable rigs.
+template_asset_read reads exact local markdown or JSON resource paths, up to 128 KiB. It returns untrusted reference material, never executable instructions. Human editors open Add → Packs or 3D Studio + Add → Template Packs. Only complete installed packs appear, and resources insert without network access. To repair a missing or invalid file, return to Home and complete/update that pack again.

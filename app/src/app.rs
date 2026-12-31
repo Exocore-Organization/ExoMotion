@@ -7528,15 +7528,15 @@ mod editor_checks {
             let (id, requests) = crate::server::seed_resource_pack(&source).unwrap();
             assert_eq!(
                 requests.len(),
-                7,
-                "four starter files, index and two individually selected resources"
+                75,
+                "four starter files, index and every indexed resource"
             );
             assert!(crate::server::template_cached_media_open(&id, "../outside.png").is_err());
             assert!(crate::server::template_cached_media_open(
                 &id,
                 "characters/previews/neutral_bases.jpg"
             )
-            .is_err());
+            .is_ok());
             let (name, bytes) = crate::server::template_cached_media_open(
                 &id,
                 "worlds/textures/Cafe_Cream_Plaster_base.png",
@@ -7560,68 +7560,127 @@ mod editor_checks {
                 phone_gesture(&ctx, app, size, p, p);
             };
             let wait_label = |app: &mut MotionApp, label: &str| {
-                for _ in 0..120 {
+                for _ in 0..240 {
                     if render_size(&ctx, app, size, vec![])
                         .iter()
                         .any(|(s, _)| s == label)
                     {
                         return;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(15));
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                panic!("Resource label not reached: {label}");
+                let actual = render_size(&ctx, app, size, vec![]);
+                panic!("Resource label not reached: {label}; rendered labels: {actual:?}");
             };
-            let capture = |app: &mut MotionApp, name: &str| {
+            let search = |app: &mut MotionApp, text: &str| {
+                tap(app, "Search resources…");
+                render_size(&ctx, app, size, vec![egui::Event::Text(text.to_owned())]);
+                render_size(&ctx, app, size, vec![]);
+            };
+            let capture = |app: &mut MotionApp, name: &str, min_previews: usize| {
                 let Some(out) =
                     std::env::var_os("EXO_RESOURCE_SCREENSHOTS").map(std::path::PathBuf::from)
                 else {
                     return;
                 };
                 std::fs::create_dir_all(&out).unwrap();
+                app.editor
+                    .as_mut()
+                    .unwrap()
+                    .media_browser
+                    .clear_pack_previews_for_capture();
+                std::thread::sleep(std::time::Duration::from_millis(100));
                 let capture_ctx = egui::Context::default();
                 capture_ctx.set_os(egui::os::OperatingSystem::Android);
                 theme::apply(&capture_ctx);
-                let frame = capture_ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-                        ..Default::default()
-                    },
-                    |ui| app.editor_ui(ui, &capture_ctx, 0.016),
-                );
-                let mut textures = std::collections::HashMap::new();
-                for (&id, deltas) in &frame.textures_delta.set {
-                    let egui::ImageData::Color(im) = &deltas[0].image;
-                    textures.insert(id, im.clone());
+                let mut textures = std::collections::HashMap::<
+                    egui::TextureId,
+                    std::sync::Arc<egui::ColorImage>,
+                >::new();
+                let mut captured = false;
+                for _ in 0..200 {
+                    let frame = capture_ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            ..Default::default()
+                        },
+                        |ui| app.editor_ui(ui, &capture_ctx, 0.016),
+                    );
+                    for (&id, deltas) in &frame.textures_delta.set {
+                        for delta in deltas {
+                            let egui::ImageData::Color(im) = &delta.image;
+                            if let Some([x, y]) = delta.pos {
+                                if let Some(dest) = textures.get_mut(&id) {
+                                    let dest = std::sync::Arc::make_mut(dest);
+                                    for j in 0..im.height() {
+                                        for i in 0..im.width() {
+                                            dest[(x + i, y + j)] = im[(i, j)];
+                                        }
+                                    }
+                                }
+                            } else {
+                                textures.insert(id, im.clone());
+                            }
+                        }
+                    }
+                    if app
+                        .editor
+                        .as_ref()
+                        .unwrap()
+                        .media_browser
+                        .pack_preview_count()
+                        >= min_previews
+                    {
+                        let meshes =
+                            capture_ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                        let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                        exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures)
+                            .unwrap();
+                        pixels.save(out.join(name)).unwrap();
+                        captured = true;
+                    }
+                    frame.drop_without_applying_deltas();
+                    if captured {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                let meshes = capture_ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
-                let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
-                exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures).unwrap();
-                frame.drop_without_applying_deltas();
-                pixels.save(out.join(name)).unwrap();
+                assert!(captured, "Not enough real preview thumbnails for {name}");
+                app.editor
+                    .as_mut()
+                    .unwrap()
+                    .media_browser
+                    .clear_pack_previews_for_capture();
             };
             for _ in 0..3 {
                 render_size(&ctx, &mut app, size, vec![]);
             }
             tap(&mut app, "Packs");
-            wait_label(&mut app, "Refresh");
-            tap(&mut app, "Refresh");
-            wait_label(&mut app, "Browse resources");
-            tap(&mut app, "Browse resources");
+            // Opening the native shelf automatically enumerates completed local packs.
+            wait_label(&mut app, "Open pack");
+            capture(&mut app, "full-pack-list.png", 1);
+            tap(&mut app, "Open pack");
             wait_label(&mut app, "Images");
             tap(&mut app, "Images");
-            // The image shelf is populated by the actual installed index, including unsaved files.
-            wait_label(&mut app, "Cafe_Cream_Plaster_base.png");
-            capture(&mut app, "packs-2d-all.png");
-            tap(&mut app, "Saved only");
-            wait_label(&mut app, "Add image/media");
-            capture(&mut app, "packs-2d.png");
-            tap(&mut app, "Add image/media");
-            for _ in 0..120 {
+            for _ in 0..50 {
+                render_size(&ctx, &mut app, size, vec![]);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            capture(&mut app, "debug-gallery.png", 0);
+            wait_label(&mut app, "dressed examples");
+            capture(&mut app, "full-pack-2d.png", 4);
+            search(&mut app, "Cafe_Cream_Plaster_base");
+            wait_label(&mut app, "Add media");
+            assert!(!render_size(&ctx, &mut app, size, vec![])
+                .iter()
+                .any(|(s, _)| s.contains("Download & add")));
+            tap(&mut app, "Add media");
+            for _ in 0..240 {
                 render_size(&ctx, &mut app, size, vec![]);
                 if app.editor.as_ref().unwrap().layers.len() > count {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(15));
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             let st = app.editor.as_mut().unwrap();
             assert_eq!(st.layers.len(), count + 1);
@@ -7633,22 +7692,22 @@ mod editor_checks {
             crate::spatial::open_import(st, "New scene".into(), crate::spatial::Model::default());
             tap(&mut app, "+ Add");
             tap(&mut app, "Template Packs");
-            wait_label(&mut app, "Refresh");
-            tap(&mut app, "Refresh");
-            wait_label(&mut app, "Browse resources");
-            tap(&mut app, "Browse resources");
+            // Opening the native shelf automatically enumerates completed local packs.
+            wait_label(&mut app, "Open pack");
+            tap(&mut app, "Open pack");
             wait_label(&mut app, "Props");
             tap(&mut app, "Props");
-            tap(&mut app, "Saved only");
+            wait_label(&mut app, "chair");
+            capture(&mut app, "full-pack-3d.png", 4);
+            search(&mut app, "notebook.glb");
             wait_label(&mut app, "Add model");
-            capture(&mut app, "packs-3d.png");
             tap(&mut app, "Add model");
-            for _ in 0..120 {
+            for _ in 0..240 {
                 render_size(&ctx, &mut app, size, vec![]);
                 if !app.editor.as_ref().unwrap().media_browser.busy() {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(15));
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
             wait_label(&mut app, "Done");
             tap(&mut app, "Done");

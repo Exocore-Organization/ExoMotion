@@ -214,7 +214,17 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
     {
         s.media_browser.pick_model(ui.ctx());
     }
-    s.media_browser.template_models_menu(ui);
+    if ui
+        .add_sized([w, 34.], egui::Button::new("Template Packs"))
+        .clicked()
+    {
+        s.media_browser.reset_template_packs();
+        let mut st = Studio::new("3D Scene".into(), Model::default());
+        st.initialize(s);
+        st.kit.page = "Template Packs";
+        s.studio = Some(Box::new(st));
+        s.playing = false;
+    }
     ui.horizontal(|ui| {
         let size = [(w - ui.spacing().item_spacing.x) / 2., 34.];
         if ui.add_sized(size, egui::Button::new("3D Text")).clicked() {

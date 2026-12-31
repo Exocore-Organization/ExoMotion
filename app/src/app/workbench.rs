@@ -5,20 +5,31 @@ use crate::widgets::Icon;
 
 pub(super) fn home_navigation(ui: &mut egui::Ui, app: &mut MotionApp) {
     let p = theme::palette();
-    egui::ScrollArea::horizontal().id_salt("exo-home-navigation").show(ui, |ui| {
-        ui.horizontal_centered(|ui| {
-            let (mark, _) = ui.allocate_exact_size(Vec2::splat(30.), egui::Sense::hover());
-            widgets::paint_icon(ui.painter(), Icon::Brand, mark.shrink(2.), p.text);
-            ui.label(RichText::new("ExoMotion").font(theme::font_bold(18.)).color(p.text));
-            ui.separator();
-            for (page, label) in [(ProjectPage::Home, "Studio"), (ProjectPage::Projects, "Projects"), (ProjectPage::Templates, "Resources"), (ProjectPage::Tutorials, "Learn")] {
-                if ui.add_sized([80.,36.], egui::Button::selectable(app.page == page, RichText::new(label).font(theme::font_semibold(13.)))).clicked() {
-                    if app.page != page { app.search_text.clear(); app.library.cancel(); app.status.clear(); }
-                    app.page = page;
+    let area = ui.available_rect_before_wrap();
+    let mut nav = area;
+    if app.remote.active() {
+        let badge_width = 174.0_f32.min(area.width()*0.32);
+        nav.max.x -= badge_width;
+        let badge=egui::Rect::from_min_max(egui::pos2(nav.right(),area.top()),area.max);
+        app.remote.badge(ui,badge,false);
+    }
+    ui.scope_builder(egui::UiBuilder::new().max_rect(nav),|ui| {
+        ui.set_clip_rect(nav.intersect(ui.clip_rect()));
+        egui::ScrollArea::horizontal().id_salt("exo-home-navigation").show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                let (mark, _) = ui.allocate_exact_size(Vec2::splat(30.), egui::Sense::hover());
+                widgets::paint_icon(ui.painter(), Icon::Brand, mark.shrink(2.), p.text);
+                ui.label(RichText::new("ExoMotion").font(theme::font_bold(18.)).color(p.text));
+                ui.separator();
+                for (page, label) in [(ProjectPage::Home, "Studio"), (ProjectPage::Projects, "Projects"), (ProjectPage::Templates, "Resources"), (ProjectPage::Tutorials, "Learn")] {
+                    if ui.add_sized([80.,36.], egui::Button::selectable(app.page == page, RichText::new(label).font(theme::font_semibold(13.)))).clicked() {
+                        if app.page != page { app.search_text.clear(); app.library.cancel(); app.status.clear(); }
+                        app.page = page;
+                    }
                 }
-            }
-            ui.separator();
-            if ui.add_sized([104.,36.], egui::Button::new(RichText::new("New project").color(p.accent_text).strong()).fill(p.accent).corner_radius(5)).clicked() { app.create_dialog = true; }
+                ui.separator();
+                if ui.add_sized([104.,36.], egui::Button::new(RichText::new("New project").color(p.accent_text).strong()).fill(p.accent).corner_radius(5)).clicked() { app.create_dialog = true; }
+            });
         });
     });
 }

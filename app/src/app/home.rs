@@ -62,10 +62,12 @@ fn exocore_header(ui: &mut Ui, app: &mut MotionApp) {
     let p=theme::palette();
     let painter=ui.painter_at(r);
     painter.rect_filled(r,0.,p.panel);
-    let brand = Rect::from_center_size(r.left_center()+Vec2::X*24.,Vec2::splat(28.));
+    let live = app.remote.active();
+    let lift = if live { Vec2::Y * -8. } else { Vec2::ZERO };
+    let brand = Rect::from_center_size(r.left_center()+Vec2::X*24.+lift,Vec2::splat(28.));
     widgets::paint_icon(&painter,widgets::Icon::Brand,brand,p.text);
     painter.text(brand.right_center()+Vec2::X*6.,Align2::LEFT_CENTER,if r.width()<320.{"Exo"}else{"ExoMotion"},theme::font_bold(17.),p.text);
-    let cell=|i:usize| Rect::from_center_size(r.right_center()-Vec2::X*(22.+i as f32*39.),Vec2::splat(36.));
+    let cell=|i:usize| Rect::from_center_size(r.right_center()-Vec2::X*(22.+i as f32*39.)+lift,Vec2::splat(36.));
     for (i,icon,tip) in [(0,widgets::Icon::Settings,"Settings"),(1,widgets::Icon::More,"Local workspace")] {
         let rect=cell(i);
         let response=ui.interact(rect,ui.make_persistent_id(("exo-home-header",i)),Sense::click());
@@ -78,8 +80,10 @@ fn exocore_header(ui: &mut Ui, app: &mut MotionApp) {
     painter.rect_filled(create.shrink(2.),6.,p.accent);
     painter.text(create.center(),Align2::CENTER_CENTER,"+",theme::font_regular(23.),p.accent_text);
     if button.on_hover_text("Create project").clicked(){app.create_dialog=true;}
-    app.connections.trigger(ui,cell(3));
-    if app.remote.active() && r.width()>=380. {app.remote.badge(ui,Rect::from_min_size(r.left_top()+vec2(8.,40.),vec2((r.width()-180.).min(125.),15.)),true);}
+    app.connections.trigger(ui,Rect::from_center_size(cell(3).center(),vec2(43.,30.)));
+    if live {
+        app.remote.badge(ui,Rect::from_min_size(r.left_top()+vec2(8.,38.),vec2((r.width()-16.).max(40.),16.)),true);
+    }
 }
 
 fn exocore_navigation(ui: &mut Ui, app: &mut MotionApp) {
@@ -1255,9 +1259,12 @@ mod tests {
             vec2(768., 1024.),
             vec2(1280., 800.),
         ] {
+            for workspace in [theme::WorkspaceTheme::Classic, theme::WorkspaceTheme::Exocore] {
             let ctx = egui::Context::default();
-            theme::apply(&ctx);
             let mut app = fixture(ProjectPage::Projects);
+            app.workspace_theme = workspace;
+            app.theme_mode = theme::ThemeMode::Dark;
+            app.apply_theme(&ctx);
             for n in 0..3 {
                 frame(&ctx, &mut app, size, vec![], n as f64 * 0.2).drop_without_applying_deltas();
             }
@@ -1268,7 +1275,7 @@ mod tests {
                     .find_map(|s| match &s.shape {
                         egui::Shape::Text(t)
                             if t.galley.text() == label
-                                && t.pos.x > if size.x >= 1200. { 244. } else { 0. } =>
+                                && t.pos.x > if workspace == theme::WorkspaceTheme::Classic && size.x >= 1200. { 244. } else { 0. } =>
                         {
                             Some(t.pos.y)
                         }
@@ -1282,6 +1289,7 @@ mod tests {
             assert!(top("Your projects") < top("First motion"));
             assert!(top("First motion") < size.y - 72.);
             out.drop_without_applying_deltas();
+            }
         }
     }
 

@@ -1061,7 +1061,7 @@ fn draw_header(
         );
         connections.trigger(ui, mcp);
         search_rect.max.x = search_rect.right().min(mcp.left() - 8.);
-        if remote.active() {
+        if remote.active() && !theme::is_exocore() {
             let right = mcp.left() - 8.;
             search_rect.max.x = search_rect
                 .right()

@@ -57,7 +57,52 @@ impl Feed {
     }
 }
 
+fn exocore_header(ui: &mut Ui, app: &mut MotionApp) {
+    let r=ui.available_rect_before_wrap();
+    let p=theme::palette();
+    let painter=ui.painter_at(r);
+    painter.rect_filled(r,0.,p.panel);
+    let brand = Rect::from_center_size(r.left_center()+Vec2::X*24.,Vec2::splat(28.));
+    widgets::paint_icon(&painter,widgets::Icon::Brand,brand,p.text);
+    painter.text(brand.right_center()+Vec2::X*6.,Align2::LEFT_CENTER,if r.width()<320.{"Exo"}else{"ExoMotion"},theme::font_bold(17.),p.text);
+    let cell=|i:usize| Rect::from_center_size(r.right_center()-Vec2::X*(22.+i as f32*39.),Vec2::splat(36.));
+    for (i,icon,tip) in [(0,widgets::Icon::Settings,"Settings"),(1,widgets::Icon::More,"Local workspace")] {
+        let rect=cell(i);
+        let response=ui.interact(rect,ui.make_persistent_id(("exo-home-header",i)),Sense::click());
+        if response.hovered(){painter.rect_filled(rect,6.,p.surface_hover);}
+        widgets::paint_icon(&painter,icon,rect.shrink(9.),p.text_muted);
+        if response.on_hover_text(tip).clicked(){if i==0{app.settings_open=true;}else{app.feed.profile=true;}}
+    }
+    let create=cell(2);
+    let button=ui.interact(create,ui.make_persistent_id("exo-header-new"),Sense::click());
+    painter.rect_filled(create.shrink(2.),6.,p.accent);
+    painter.text(create.center(),Align2::CENTER_CENTER,"+",theme::font_regular(23.),p.accent_text);
+    if button.on_hover_text("Create project").clicked(){app.create_dialog=true;}
+    app.connections.trigger(ui,cell(3));
+    if app.remote.active() && r.width()>=380. {app.remote.badge(ui,Rect::from_min_size(r.left_top()+vec2(8.,40.),vec2((r.width()-180.).min(125.),15.)),true);}
+}
+
+fn exocore_navigation(ui: &mut Ui, app: &mut MotionApp) {
+    let p=theme::palette();
+    let r=ui.available_rect_before_wrap();
+    let painter=ui.painter_at(r);
+    painter.rect_filled(r,0.,p.panel_alt);
+    painter.hline(r.x_range(),r.top(),Stroke::new(1.,p.border));
+    let col=r.width()/4.;
+    for (i,(target,label,icon)) in [(ProjectPage::Home,"Studio",LIBRARY_NAV[0].2),(ProjectPage::Projects,"Projects",LIBRARY_NAV[2].2),(ProjectPage::Templates,"Resources",LIBRARY_NAV[3].2),(ProjectPage::Tutorials,"Learn",LIBRARY_NAV[1].2)].into_iter().enumerate(){
+        let slot=Rect::from_min_size(r.min+Vec2::X*col*i as f32,vec2(col,r.height()));
+        let response=ui.interact(slot,ui.make_persistent_id(("exo-home-tab",i)),Sense::click());
+        let selected=app.page==target;
+        let color=if selected{p.accent}else{p.text_muted};
+        if selected {painter.rect_filled(slot.shrink2(vec2(6.,8.)),7.,p.nav_active_bg);painter.hline((slot.left()+9.)..=(slot.right()-9.),slot.top()+1.,Stroke::new(2.,p.accent));}
+        draw_mobile_nav_icon(&painter,icon,Rect::from_center_size(slot.center()-vec2(0.,10.),Vec2::splat(21.)),color);
+        painter.text(slot.center()+vec2(0.,15.),Align2::CENTER_CENTER,label,theme::font_semibold((col/7.).clamp(9.,12.)),color);
+        if response.clicked(){if app.page!=target{app.search_text.clear();app.library.cancel();app.status.clear();}app.page=target;}
+    }
+}
+
 pub(super) fn header(ui: &mut Ui, app: &mut MotionApp) {
+    if theme::is_exocore() { exocore_header(ui,app); return; }
     let r = ui.available_rect_before_wrap();
     let p = ui.painter_at(r);
     let mid = r.center();
@@ -130,6 +175,7 @@ pub(super) fn header(ui: &mut Ui, app: &mut MotionApp) {
 }
 
 pub(super) fn navigation(ui: &mut Ui, app: &mut MotionApp) {
+    if theme::is_exocore() { exocore_navigation(ui,app); return; }
     let p = theme::palette();
     let r = ui.available_rect_before_wrap();
     ui.set_clip_rect(r.expand2(vec2(0., 20.)));
@@ -607,8 +653,8 @@ fn exocore_start(ui: &mut Ui, app: &mut MotionApp) {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("EXOCORE STUDIO  /  WORKSPACE").font(theme::font_mono_semibold(10.)).color(p.accent));
         ui.add_space(5.);
-        ui.label(RichText::new("Make something move.").font(theme::font_bold(if ui.available_width() < 300. { 23. } else { 30. })).color(p.text));
-        ui.label(RichText::new("Create, animate and edit in 2D or 3D.").size(12.).color(p.text_muted));
+        ui.label(RichText::new("Your creative studio").font(theme::font_bold(if ui.available_width() < 300. { 23. } else { 30. })).color(p.text));
+        ui.label(RichText::new("One workspace for animation, motion graphics and editing.").size(12.).color(p.text_muted));
         ui.add_space(12.);
         let spacing = 7.;
         let w = ((ui.available_width() - spacing) * 0.5).max(1.);
@@ -632,32 +678,33 @@ pub(super) fn feed(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
     }
     if theme::is_exocore() {
         exocore_start(ui, app);
-        ui.add_space(20.);
-        recent(ui, ctx, app);
-        ui.add_space(20.);
-        // Keep every existing entry point, but give the projects priority.
-        if width >= 620. {
-            let left = (width * 0.50 - 10.).max(1.);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.;
-                ui.vertical(|ui| {
-                    ui.set_width(left);
-                    welcome(ui, app);
-                    ui.add_space(16.);
-                    feature(ui, app);
-                });
-                ui.vertical(|ui| {
-                    ui.set_width((width - left - 20.).max(1.));
-                    official_links(ui, app);
-                });
-            });
+        ui.add_space(18.);
+        if app.projects.is_empty() {
+            ui.label(RichText::new("Recent projects").font(theme::font_bold(19.)).color(ink()));
+            ui.label(RichText::new("Your edited projects appear here. Create one to get started.").size(12.).color(theme::palette().text_muted));
         } else {
-            welcome(ui, app);
-            ui.add_space(16.);
-            feature(ui, app);
-            ui.add_space(16.);
-            official_links(ui, app);
+            recent(ui,ctx,app);
         }
+        ui.add_space(22.);
+        let p=theme::palette();
+        ui.label(RichText::new("Explore ExoMotion").font(theme::font_bold(19.)).color(p.text));
+        for (label,desc,action) in [
+            ("Resource library","Templates, skills and animation packs",0),
+            ("Learn the basics","An eight-step native editing guide",1),
+            ("Open sample project","Try keyframes and easing on an editable example",2),
+            ("Tutorials","Browse all editor lessons",3),
+        ] {
+            egui::Frame::new().fill(p.panel).stroke(Stroke::new(1.,p.border)).inner_margin(10).corner_radius(6).show(ui,|ui|{
+                let (r,resp)=ui.allocate_exact_size(vec2(ui.available_width(),46.),Sense::click());
+                let pen=ui.painter_at(r);
+                pen.text(r.left_top()+vec2(0.,3.),Align2::LEFT_TOP,label,theme::font_semibold(14.),p.text);
+                pen.text(r.left_top()+vec2(0.,24.),Align2::LEFT_TOP,desc,theme::font_regular(10.),p.text_muted);
+                pen.text(r.right_center()-vec2(2.,0.),Align2::RIGHT_CENTER,"›",theme::font_regular(20.),p.accent);
+                if resp.clicked(){match action{0=>app.page=ProjectPage::Templates,1=>app.feed.lesson=Some(0),2=>sample(ctx,app,0),_=>app.page=ProjectPage::Tutorials}}
+            });
+        }
+        ui.add_space(20.);
+        official_links(ui, app);
         return;
     }
     if width >= 620. {

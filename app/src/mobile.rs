@@ -249,13 +249,178 @@ pub fn workspace(ui: &mut egui::Ui, state: &mut EditorState, videos: &mut crate:
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExocoreView {
+    #[default]
+    Canvas,
+    Timeline,
+    Properties,
+    Insert,
+}
+
+pub(crate) fn select_exocore_view(ctx: &egui::Context, state: &mut EditorState, view: ExocoreView) {
+    match view {
+        ExocoreView::Canvas | ExocoreView::Timeline => state.inspector_open=false,
+        ExocoreView::Properties => {
+            if state.tab == InspectorTab::Add || state.tab == InspectorTab::Browser { state.tab=InspectorTab::LayerActions; }
+            state.inspector_open=true;
+        }
+        ExocoreView::Insert => { state.tab=InspectorTab::Add; state.inspector_open=true; }
+    }
+    let key=egui::Id::unique(("exocore-workbench-tab",&state.project.id));
+    ctx.data_mut(|d|d.insert_temp(key,view));
+    ctx.request_repaint();
+}
+
+/// Original phone workbench. Unlike the Classic stacked sheet, tools live in
+/// explicit workspaces, and the timeline can be expanded independently.
+pub(crate) fn exocore_workspace(ui: &mut egui::Ui, state: &mut EditorState, videos: &mut crate::media::Videos) {
+    // Dedicated native text/effect and multi-select workspaces retain every
+    // existing interaction. They are presentation-specific, not render copies.
+    if crate::text_tool::editing(state)
+        || (state.inspector_open && state.tab == InspectorTab::Browser)
+        || state.is_multi()
+    {
+        workspace(ui, state, videos);
+        return;
+    }
+    let key = egui::Id::unique(("exocore-workbench-tab", &state.project.id));
+    let mut view = ui.ctx().data(|d| d.get_temp::<ExocoreView>(key)).unwrap_or_default();
+    if state.inspector_open && state.tab == InspectorTab::Add {
+        view = ExocoreView::Insert;
+    } else if state.inspector_open && (state.tab != InspectorTab::LayerActions || view == ExocoreView::Insert) {
+        view = ExocoreView::Properties;
+    } else if !state.inspector_open && matches!(view, ExocoreView::Properties | ExocoreView::Insert) {
+        view = ExocoreView::Canvas;
+    }
+    let area = ui.available_rect_before_wrap();
+    let p = theme::palette();
+    ui.painter_at(area).rect_filled(area, 0., p.outer);
+    let lane_height = 53_f32.min(area.height());
+    let lane = Rect::from_min_size(area.min, Vec2::new(area.width(), lane_height));
+    let body = Rect::from_min_max(Pos2::new(area.left(), lane.bottom()), area.max);
+    ui.painter_at(lane).rect_filled(lane, 0., p.panel);
+    let w = lane.width() / 4.;
+    for (index, (item, icon, title)) in [
+        (ExocoreView::Canvas, Icon::Camera, "Canvas"),
+        (ExocoreView::Timeline, Icon::Layers, "Timeline"),
+        (ExocoreView::Properties, Icon::Transform, "Properties"),
+        (ExocoreView::Insert, Icon::Square, "Insert"),
+    ].into_iter().enumerate() {
+        let rect = Rect::from_min_size(lane.min + Vec2::X * w * index as f32, Vec2::new(w, lane_height));
+        let response = ui.interact(rect, ui.make_persistent_id(("exocore-tab", index)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+        let active = view == item;
+        let painter = ui.painter_at(rect);
+        let color = if active { p.accent } else { p.text_muted };
+        if active { painter.rect_filled(rect.shrink2(Vec2::new(4.,4.)), 7., p.nav_active_bg); }
+        widgets::paint_icon(&painter, icon, Rect::from_center_size(rect.center() - Vec2::Y * 9., Vec2::splat(18.)), color);
+        painter.text(rect.center() + Vec2::Y * 12., Align2::CENTER_CENTER, title, theme::font_semibold((w/7.).clamp(9.,12.)), color);
+        if active { painter.hline((rect.left()+10.)..=(rect.right()-10.), rect.bottom()-1., Stroke::new(2.,p.accent)); }
+        if response.clicked() {
+            view = item;
+            select_exocore_view(ui.ctx(),state,item);
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(key, view));
+    // A scoped rectangle prevents controls from intercepting the canvas.
+    let mut section = |id, rect: Rect, state: &mut EditorState, draw: &mut dyn FnMut(&mut egui::Ui, &mut EditorState)| {
+        if rect.width() <= 1. || rect.height() <= 1. { return; }
+        ui.scope_builder(egui::UiBuilder::new().id_salt(id).max_rect(rect), |ui| {
+            ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+            draw(ui, state);
+        });
+    };
+    match view {
+        ExocoreView::Canvas => {
+            let mut stage = body;
+            stage.max.y = (body.bottom()-77.).max(body.top());
+            let controls = Rect::from_min_max(Pos2::new(body.left(),stage.bottom()), body.max);
+            section("exo-stage", stage, state, &mut |ui,s| viewport::draw_playback(ui,s,videos));
+            section("exo-stage-controls", controls,state,&mut canvas_controls);
+        }
+        ExocoreView::Timeline => {
+            let mut stage = body;
+            stage.max.y = body.top()+body.height()*0.30;
+            let tracks = Rect::from_min_max(Pos2::new(body.left(),stage.bottom()),body.max);
+            section("exo-tracks-preview",stage,state,&mut |ui,s| viewport::draw_playback(ui,s,videos));
+            section("exo-tracks",tracks,state,&mut |ui,s| transport_layout(ui,s,true));
+        }
+        ExocoreView::Properties | ExocoreView::Insert => {
+            // Live preview is kept beside every actual native property tool,
+            // including drawings, rigging, sky replacement and effect editing.
+            let mut stage = body;
+            let share = if state.tab == InspectorTab::Drawing { 0.52 } else if view == ExocoreView::Insert {0.23} else {0.36};
+            stage.max.y = body.top()+body.height()*share;
+            let scrub_height = if view == ExocoreView::Properties { 37. } else { 0. };
+            let scrub = Rect::from_min_size(Pos2::new(body.left(),stage.bottom()),Vec2::new(body.width(),scrub_height));
+            let tools = Rect::from_min_max(Pos2::new(body.left(),scrub.bottom()),body.max);
+            section("exo-tool-stage",stage,state,&mut |ui,s| viewport::draw_playback(ui,s,videos));
+            section("exo-tool-scrub",scrub,state,&mut property_scrub);
+            section("exo-tool-content",tools,state,&mut inspector::draw);
+        }
+    }
+}
+
+fn property_scrub(ui:&mut egui::Ui,state:&mut EditorState) {
+    let p=theme::palette();
+    let area=ui.available_rect_before_wrap();
+    let painter=ui.painter_at(area);
+    painter.rect_filled(area,0.,p.panel);
+    let prev=Rect::from_center_size(area.left_center()+Vec2::X*18.,Vec2::splat(32.));
+    let next=Rect::from_center_size(area.right_center()-Vec2::X*18.,Vec2::splat(32.));
+    if widgets::transport_button(ui,prev,Icon::Start,15.,false,"Previous marker or start").clicked(){state.jump_marker(false);}
+    if widgets::transport_button(ui,next,Icon::End,15.,false,"Next marker or end").clicked(){state.jump_marker(true);}
+    let track=Rect::from_min_max(Pos2::new(prev.right()+5.,area.top()+5.),Pos2::new(next.left()-5.,area.bottom()-5.));
+    let response=ui.interact(track,ui.make_persistent_id("exo-property-scrub"),Sense::click_and_drag());
+    if let Some(pos)=response.interact_pointer_pos().filter(|_|response.clicked()||response.dragged()){
+        state.playing=false;
+        let t=((pos.x-track.left())/track.width().max(1.)).clamp(0.,1.);
+        state.seek_frame(state.frame(t*state.duration_sec));
+    }
+    let t=(state.playhead_sec/state.duration_sec.max(0.001)).clamp(0.,1.);
+    painter.rect_filled(track,5.,p.surface);
+    painter.hline(track.x_range(),track.center().y,Stroke::new(2.,p.border));
+    painter.circle_filled(Pos2::new(track.left()+t*track.width(),track.center().y),4.,p.accent);
+    painter.text(track.center()-Vec2::Y*6.,Align2::CENTER_CENTER,state.timecode(),theme::font_mono(10.),p.text);
+}
+
+fn canvas_controls(ui: &mut egui::Ui, state: &mut EditorState) {
+    let area = ui.available_rect_before_wrap();
+    let p = theme::palette();
+    let painter = ui.painter_at(area);
+    painter.rect_filled(area, 0., p.panel);
+    painter.text(Pos2::new(area.left()+12.,area.top()+17.), Align2::LEFT_CENTER, "PLAYBACK",theme::font_mono(10.),p.text_muted);
+    painter.text(Pos2::new(area.right()-12.,area.top()+17.), Align2::RIGHT_CENTER,state.timecode(),theme::font_mono_semibold(12.),p.text);
+    let step = area.width()/7.;
+    let cell = |i:usize| Rect::from_center_size(Pos2::new(area.left()+step*(i as f32+0.5),area.top()+51.),Vec2::new(step.min(52.),40.));
+    for (i,(icon,tip,enabled)) in [
+        (Icon::Undo,"Undo",!state.undo_stack.is_empty()),
+        (Icon::Redo,"Redo",!state.redo_stack.is_empty()),
+        (Icon::Start,"Previous marker or start",true),
+        (if state.playing{Icon::Pause}else{Icon::Play},"Play / Pause",true),
+        (Icon::End,"Next marker or end",true),
+        (Icon::Layers,"Layer menu",true),
+    ].into_iter().enumerate() {
+        if !enabled {widgets::paint_icon(&painter,icon,Rect::from_center_size(cell(i).center(),Vec2::splat(19.)),p.text_dim);continue;}
+        let r = widgets::transport_button(ui,cell(i),icon,20.,i==3&&state.playing,tip);
+        if i==5 {timeline::layer_menu(&r,state);}
+        if r.clicked(){match i{0=>state.undo(),1=>state.redo(),2=>state.jump_marker(false),3=>state.toggle_playback(),4=>state.jump_marker(true),_=>{}}}
+    }
+    crate::preview::button(ui,state,cell(6));
+}
+
 fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
+    transport_layout(ui, state, false);
+}
+
+fn transport_layout(ui: &mut egui::Ui, state: &mut EditorState, expanded_tracks: bool) {
     timeline::update_drag(ui.ctx(), state);
     let panel = ui.available_rect_before_wrap();
     let p = theme::palette();
     let paint = ui.painter().clone();
     paint.rect_filled(panel, 0., p.tracks);
-    let focused = state.inspector_open
+    let focused = !expanded_tracks && state.inspector_open
         && !state.is_multi()
         && state.selected_layer.is_some()
         && state.tab != InspectorTab::Add;
@@ -356,7 +521,7 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
     if focused && body.height() >= 24. && state.timeline_reorder_drag.is_none() {
         body = Rect::from_center_size(body.center(), Vec2::new(body.width(), 24.));
     }
-    if body.height() > 0. && !(state.inspector_open && state.tab == InspectorTab::Add) {
+    if body.height() > 0. && (expanded_tracks || !(state.inspector_open && state.tab == InspectorTab::Add)) {
         let tracks = Rect::from_min_max(ruler.min + Vec2::new(62., 0.), ruler.max);
         timeline::draw_layers(
             ui,

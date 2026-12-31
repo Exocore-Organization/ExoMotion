@@ -178,7 +178,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
         sky_ui::draw(ui, state);
         return;
     }
-    if mobile && compact::draw(ui, state) {
+    if mobile && !(theme::is_exocore() && matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add)) && compact::draw(ui, state) {
         return;
     }
     let sheet_area = ui.available_rect_before_wrap();
@@ -213,6 +213,9 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                 })
                 .show(ui, |ui| {
                     ui.add_space(if mobile { 6. } else { 12. });
+                    if theme::is_exocore() && state.tab == InspectorTab::Add {
+                        exocore_insert_navigation(ui, state);
+                    }
                     match state.tab {
                         InspectorTab::LayerActions => layer_actions(ui, state),
                         InspectorTab::ColorFill => color_fill(ui, state),
@@ -510,6 +513,35 @@ impl TimingButton {
     }
 }
 
+/// Readable full-width controls in the original workbench, with native actions.
+fn exocore_action_row(ui: &mut egui::Ui, icon: Icon, name: &str) -> bool {
+    let p=theme::palette();
+    let (r,response)=ui.allocate_exact_size(Vec2::new(ui.available_width(),39.),Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button,true,name));
+    let painter=ui.painter_at(r);
+    painter.rect_filled(r,5.,if response.hovered(){p.surface_hover}else{p.surface});
+    widgets::paint_icon(&painter,icon,Rect::from_center_size(r.left_center()+Vec2::X*18.,Vec2::splat(17.)),p.accent);
+    painter.text(r.left_center()+Vec2::X*34.,Align2::LEFT_CENTER,name,theme::font_medium(12.),p.text);
+    painter.text(r.right_center()-Vec2::X*10.,Align2::RIGHT_CENTER,"›",theme::font_regular(17.),p.text_muted);
+    response.clicked()
+}
+
+fn exocore_insert_navigation(ui: &mut egui::Ui, state: &mut EditorState) {
+    let p=theme::palette();
+    ui.label(egui::RichText::new("INSERT / RESOURCE TYPE").font(theme::font_mono_semibold(10.)).color(p.text_muted));
+    ui.horizontal_wrapped(|ui| {
+        for (tab,label) in [(AddSubTab::Shape,"Shapes"),(AddSubTab::Media,"Media"),(AddSubTab::Audio,"Audio"),(AddSubTab::Object,"Objects"),(AddSubTab::Scene,"3D"),(AddSubTab::Template,"Text FX"),(AddSubTab::Packs,"Packs")] {
+            if ui.add(egui::Button::selectable(state.add_tab==tab && insert_menu::active(ui.ctx(),state).is_none(),label).min_size(Vec2::new(51.,31.))).clicked(){insert_menu::select_tab(ui.ctx(),state,tab);}
+        }
+    });
+    ui.separator();
+    ui.label(egui::RichText::new("CREATE / TOOLS").font(theme::font_mono_semibold(10.)).color(p.text_muted));
+    for row in insert_menu::Group::ALL.chunks(3) {
+        ui.columns(3,|cols|{for (index,group) in row.iter().enumerate(){insert_menu::rail_header(&mut cols[index],state,*group,45.);}});
+    }
+    ui.separator();
+}
+
 fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     let Some(layer) = state.selected() else {
         ui.label("Select a layer in the timeline to see its editing tools.");
@@ -540,6 +572,36 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     if camera && ui.button("Camera Options").clicked() {
         state.tab = InspectorTab::Camera;
+    }
+    if theme::is_exocore() {
+        let is_model = state.selected().is_some_and(|l| l.model.is_some());
+        ui.label(egui::RichText::new("TIMING").font(theme::font_mono_semibold(10.)).color(theme::palette().text_muted));
+        for button in TimingButton::row(state) {
+            let (icon,label)=button.appearance(muted);
+            if exocore_action_row(ui,icon,label) { button.apply(state); state.inspector_open=true; }
+        }
+        ui.add_space(7.);
+        ui.label(egui::RichText::new("LAYER PROPERTIES").font(theme::font_mono_semibold(10.)).color(theme::palette().text_muted));
+        if is_model && exocore_action_row(ui,Icon::Polygon,"Edit 3D scene") { crate::spatial::edit(state); return; }
+        if !audio {
+            let edit_label = if selected_is_group { "Edit group" } else if vector { "Edit points" } else if text_layer { "Edit text" } else { "Edit shape" };
+            for (icon,label,tab,show) in [
+                (Icon::Transform,"Move & Transform",InspectorTab::Transform,true),
+                (Icon::ColorFill,"Color & Fill",InspectorTab::ColorFill,true),
+                (Icon::Blend,"Blending & Opacity",InspectorTab::Blending,true),
+                (Icon::BorderShadow,"Border & Shadow",InspectorTab::BorderShadow,!is_model),
+                (Icon::EditShape,edit_label,InspectorTab::EditShape,!is_model),
+                (Icon::Effects,"Effects",InspectorTab::Effects,true),
+            ] {
+                if show && exocore_action_row(ui,icon,label) {
+                    if selected_is_group && tab == InspectorTab::EditShape { let _ = state.enter_selected_group(); } else { state.tab=tab; }
+                    state.inspector_open=true;
+                }
+            }
+        }
+        if exocore_action_row(ui,Icon::Star,"Presets") { state.tab=InspectorTab::Presets; }
+        if exocore_action_row(ui,Icon::More,"Layer info") { state.tab=InspectorTab::Info; }
+        return;
     }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.x = 6.4;

@@ -15,6 +15,7 @@ mod session;
 mod shortcuts;
 mod startup;
 mod template_browser;
+mod workbench;
 use crate::state::{EditorState, InspectorTab, ProjectPage};
 use crate::{inspector, state, theme, timeline, viewport, widgets};
 use eframe::egui::{self, Color32, RichText, Vec2};
@@ -2392,13 +2393,13 @@ fn responsive_editor_widths(editor_width: f32) -> EditorPanelWidths {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum EditorPanel { Rails, Header, Timeline }
+enum EditorPanel { Rails, Header, CommandBar, Timeline }
 
-fn editor_panel_order(workspace: theme::WorkspaceTheme) -> [EditorPanel; 3] {
+fn editor_panel_order(workspace: theme::WorkspaceTheme) -> [EditorPanel; 4] {
     use EditorPanel::*;
     match workspace {
-        theme::WorkspaceTheme::Exocore => [Header, Timeline, Rails],
-        theme::WorkspaceTheme::Classic => [Rails, Header, Timeline],
+        theme::WorkspaceTheme::Exocore => [Header, CommandBar, Timeline, Rails],
+        theme::WorkspaceTheme::Classic => [Rails, Header, Timeline, CommandBar],
     }
 }
 
@@ -2920,6 +2921,15 @@ impl MotionApp {
                 .resizable(false)
                 .frame(egui::Frame::NONE.fill(home::paper()))
                 .show(root_ui, |ui| home::header(ui, self));
+        } else if self.workspace_theme == theme::WorkspaceTheme::Exocore {
+            egui::Panel::top("exo_library_navigation")
+                .default_size(54.).size_range(54.0..=54.0).resizable(false)
+                .frame(egui::Frame::NONE.fill(palette.panel).inner_margin(egui::Margin::symmetric(16, 0)))
+                .show(root_ui, |ui| workbench::home_navigation(ui, self));
+            egui::Panel::top("exo_library_search")
+                .default_size(54.).size_range(54.0..=54.0).resizable(false)
+                .frame(egui::Frame::NONE.fill(palette.panel_alt))
+                .show(root_ui, |ui| { header_action = draw_header(ui, &self.remote, &mut self.connections, &mut self.search_text, &mut self.settings_open); });
         } else {
             let collapsed_target = sidebar_collapsed_for_width(root_width, self.sidebar_override);
             let mut sidebar_target = collapsed_target;
@@ -3219,6 +3229,17 @@ impl MotionApp {
         for phase in editor_panel_order(self.workspace_theme) {
             match phase {
                 EditorPanel::Rails => {
+                    if !mobile_layout && self.workspace_theme == theme::WorkspaceTheme::Exocore {
+                        if state.inspector_open {
+                            egui::Panel::left("exocore_properties")
+                                .default_size((editor_width * 0.29).clamp(260., 360.))
+                                .size_range(240.0..=390.0)
+                                .resizable(true)
+                                .frame(egui::Frame::NONE.fill(theme::palette().panel))
+                                .show(root_ui, |ui| inspector::draw(ui, state));
+                        }
+                        continue;
+                    }
                     if !mobile_layout {
                         egui::Panel::left("left_tool_rail")
                             .default_size(editor_widths.left_rail)
@@ -3826,6 +3847,14 @@ impl MotionApp {
                         });
 
                 }
+                EditorPanel::CommandBar => {
+                    if !mobile_layout && self.workspace_theme == theme::WorkspaceTheme::Exocore {
+                        egui::Panel::top("exocore_commands")
+                            .default_size(45.).size_range(45.0..=45.0).resizable(false)
+                            .frame(egui::Frame::NONE.fill(theme::palette().panel_alt).inner_margin(egui::Margin::symmetric(9,0)))
+                            .show(root_ui, |ui| workbench::command_bar(ui, state, &mut self.exit.to_library, &mut self.inspector_open));
+                    }
+                }
                 EditorPanel::Timeline => {
                     if !mobile_layout {
                         let min_height = if editor_rect.height() < 480. && root_ui.available_width() >= 368. {
@@ -3853,7 +3882,11 @@ impl MotionApp {
             .frame(egui::Frame::NONE)
             .show(root_ui, |ui| {
                 if mobile_layout {
-                    crate::mobile::workspace(ui, state, &mut self.videos)
+                    if self.workspace_theme == theme::WorkspaceTheme::Exocore {
+                        crate::mobile::exocore_workspace(ui, state, &mut self.videos)
+                    } else {
+                        crate::mobile::workspace(ui, state, &mut self.videos)
+                    }
                 } else {
                     viewport::draw_playback(ui, state, &mut self.videos)
                 }
@@ -11147,8 +11180,8 @@ mod editor_checks {
     #[test]
     fn workspace_switch_preserves_layers_and_draws_both_layouts() {
         assert_eq!(MotionApp::default().workspace_theme, theme::WorkspaceTheme::Exocore);
-        assert_eq!(editor_panel_order(theme::WorkspaceTheme::Exocore), [EditorPanel::Header, EditorPanel::Timeline, EditorPanel::Rails]);
-        assert_eq!(editor_panel_order(theme::WorkspaceTheme::Classic), [EditorPanel::Rails, EditorPanel::Header, EditorPanel::Timeline]);
+        assert_eq!(editor_panel_order(theme::WorkspaceTheme::Exocore), [EditorPanel::Header, EditorPanel::CommandBar, EditorPanel::Timeline, EditorPanel::Rails]);
+        assert_eq!(editor_panel_order(theme::WorkspaceTheme::Classic), [EditorPanel::Rails, EditorPanel::Header, EditorPanel::Timeline, EditorPanel::CommandBar]);
         for size in [Vec2::new(360., 780.), Vec2::new(768., 1024.), Vec2::new(1280., 800.)] {
             let ctx = egui::Context::default();
             let mut app = editor();
@@ -11172,13 +11205,41 @@ mod editor_checks {
     }
 
     #[test]
+    fn workspace_original_phone_tabs_use_real_native_editor_state() {
+        use crate::mobile::ExocoreView;
+        let ctx=egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        let mut app=editor();
+        app.workspace_theme=theme::WorkspaceTheme::Exocore;
+        app.theme_mode=theme::ThemeMode::Dark;
+        app.apply_theme(&ctx);
+        let size=Vec2::new(360.,780.);
+        let layers=serde_json::to_value(&app.editor.as_ref().unwrap().layers).unwrap();
+        let key=egui::Id::unique(("exocore-workbench-tab", &app.editor.as_ref().unwrap().project.id));
+        for (title,expected) in [("Timeline",ExocoreView::Timeline),("Properties",ExocoreView::Properties),("Insert",ExocoreView::Insert),("Canvas",ExocoreView::Canvas)] {
+            let labels=render_size(&ctx,&mut app,size,vec![]);
+            let pos=labels.iter().find(|(s,_)|s==title).unwrap_or_else(||panic!("missing tab {title}")).1.center();
+            phone_gesture(&ctx,&mut app,size,pos,pos);
+            assert_eq!(ctx.data(|d|d.get_temp::<ExocoreView>(key)),Some(expected));
+        }
+        assert_eq!(serde_json::to_value(&app.editor.as_ref().unwrap().layers).unwrap(),layers);
+    }
+
+    #[test]
     fn workspace_native_previews() {
         use std::{collections::HashMap, sync::Arc};
         let Some(folder) = std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from) else { return; };
         std::fs::create_dir_all(&folder).unwrap();
         for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
             for workspace in [theme::WorkspaceTheme::Exocore, theme::WorkspaceTheme::Classic] {
-                for page in ["home", "settings", "editor"] {
+                let pages: &[&str] = if workspace == theme::WorkspaceTheme::Exocore && size.x < 500. {
+                     &["home","settings","editor","timeline","properties","insert"]
+                } else if workspace == theme::WorkspaceTheme::Exocore {
+                     &["home","settings","editor","insert"]
+                } else {
+                     &["home","settings","editor"]
+                };
+                for &page in pages {
                     let ctx = egui::Context::default();
                     if size.x < 500. { ctx.set_os(egui::os::OperatingSystem::Android); }
                     let mut app = editor();
@@ -11186,13 +11247,20 @@ mod editor_checks {
                     app.theme_mode = theme::ThemeMode::Dark;
                     app.feed.reduced = true;
                     app.apply_theme(&ctx);
-                    if page != "editor" { app.page = ProjectPage::Home; }
+                    let editing = matches!(page,"editor"|"timeline"|"properties"|"insert");
+                    if !editing { app.page = ProjectPage::Home; }
                     app.settings_open = page == "settings";
+                    if editing && workspace == theme::WorkspaceTheme::Exocore {
+                        use crate::mobile::ExocoreView;
+                        let view=match page {"timeline"=>ExocoreView::Timeline,"properties"=>ExocoreView::Properties,"insert"=>ExocoreView::Insert,_=>ExocoreView::Canvas};
+                        if size.x<500. { crate::mobile::select_exocore_view(&ctx,app.editor.as_mut().unwrap(),view); }
+                        else if page=="insert" {let st=app.editor.as_mut().unwrap();st.tab=InspectorTab::Add;st.inspector_open=true;app.inspector_selection=st.selected_layer.clone();}
+                    }
                     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
                     let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
                     for i in 0..6 {
                         let frame = ctx.run_ui(egui::RawInput {screen_rect: Some(screen), time: Some(i as f64 * 0.16), ..Default::default()}, |ui| {
-                            if page == "editor" { app.editor_ui(ui, &ctx, 0.016); } else { app.home_ui(ui, &ctx); }
+                            if editing { app.editor_ui(ui, &ctx, 0.016); } else { app.home_ui(ui, &ctx); }
                         });
                         for (&id, deltas) in &frame.textures_delta.set {
                             for delta in deltas {

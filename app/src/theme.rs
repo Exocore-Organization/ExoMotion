@@ -243,65 +243,65 @@ fn palette_for_theme(theme: egui::Theme) -> Palette {
     }
 }
 
-// Original Exocore identity: charcoal, warm paper, acid-green controls and
+// Original Exocore identity: graphite, frost-blue paper, periwinkle controls and
 // quiet neutral dividers. Keep semantic colors separate from the project.
 fn exocore_palette(mode: egui::Theme) -> Palette {
     let mut p = palette_for_theme(mode);
     let rgb = Color32::from_rgb;
     let light = mode == egui::Theme::Light;
     if light {
-        p.outer = rgb(239, 241, 235);
-        p.canvas = rgb(233, 236, 228);
-        p.stage = rgb(250, 251, 247);
-        p.viewport = rgb(221, 226, 216);
+        p.outer = rgb(239, 242, 249);
+        p.canvas = rgb(232, 237, 249);
+        p.stage = rgb(250, 251, 255);
+        p.viewport = rgb(219, 226, 240);
         p.panel = Color32::WHITE;
-        p.panel_alt = rgb(242, 245, 238);
+        p.panel_alt = rgb(242, 245, 252);
         p.header = Color32::WHITE;
-        p.tracks = rgb(235, 239, 230);
+        p.tracks = rgb(235, 239, 249);
         p.card = Color32::WHITE;
-        p.card_hover = rgb(244, 247, 240);
-        p.surface = rgb(235, 239, 230);
-        p.surface_hover = rgb(221, 230, 211);
-        p.nav_active_bg = rgb(221, 234, 208);
-        p.border = rgb(210, 217, 204);
-        p.border_dashed = rgb(164, 176, 159);
-        p.input_bg = rgb(247, 249, 244);
-        p.accent = rgb(49, 108, 24);
-        p.accent_dark = rgb(49, 108, 24);
-        p.accent_soft = rgb(218, 237, 202);
+        p.card_hover = rgb(244, 247, 253);
+        p.surface = rgb(235, 239, 249);
+        p.surface_hover = rgb(221, 229, 248);
+        p.nav_active_bg = rgb(222, 231, 255);
+        p.border = rgb(207, 215, 234);
+        p.border_dashed = rgb(163, 174, 202);
+        p.input_bg = rgb(247, 249, 254);
+        p.accent = rgb(49, 82, 175);
+        p.accent_dark = rgb(49, 82, 175);
+        p.accent_soft = rgb(218, 229, 253);
         p.accent_text = Color32::WHITE;
-        p.segmented_active_bg = rgb(225, 237, 216);
+        p.segmented_active_bg = rgb(225, 233, 252);
         p.toggle_on = p.accent;
-        p.text = rgb(23, 34, 25);
-        p.text_muted = rgb(73, 89, 73);
-        p.text_dim = rgb(104, 118, 102);
-        p.mint = rgb(183, 231, 103);
+        p.text = rgb(23, 34, 58);
+        p.text_muted = rgb(73, 89, 123);
+        p.text_dim = rgb(104, 118, 149);
+        p.mint = rgb(177, 200, 255);
     } else {
-        p.outer = rgb(16, 19, 17);
-        p.canvas = rgb(17, 21, 18);
-        p.stage = rgb(11, 14, 12);
-        p.viewport = rgb(25, 29, 25);
-        p.panel = rgb(27, 31, 28);
-        p.panel_alt = rgb(21, 25, 22);
-        p.header = rgb(31, 37, 32);
-        p.tracks = rgb(20, 25, 21);
-        p.card = rgb(34, 40, 35);
-        p.card_hover = rgb(41, 49, 42);
-        p.surface = rgb(38, 45, 39);
-        p.surface_hover = rgb(48, 57, 48);
-        p.nav_active_bg = rgb(45, 60, 39);
-        p.border = rgb(54, 64, 55);
-        p.border_dashed = rgb(91, 105, 90);
-        p.input_bg = rgb(20, 25, 21);
-        p.accent = rgb(196, 244, 111);
-        p.accent_dark = rgb(173, 220, 92);
-        p.accent_soft = rgb(51, 71, 38);
-        p.accent_text = rgb(22, 32, 16);
-        p.segmented_active_bg = rgb(43, 60, 36);
+        p.outer = rgb(17, 20, 28);
+        p.canvas = rgb(18, 23, 33);
+        p.stage = rgb(11, 14, 22);
+        p.viewport = rgb(24, 30, 45);
+        p.panel = rgb(26, 32, 46);
+        p.panel_alt = rgb(20, 25, 37);
+        p.header = rgb(30, 38, 56);
+        p.tracks = rgb(20, 26, 40);
+        p.card = rgb(35, 43, 63);
+        p.card_hover = rgb(42, 52, 76);
+        p.surface = rgb(38, 46, 65);
+        p.surface_hover = rgb(48, 58, 82);
+        p.nav_active_bg = rgb(48, 61, 94);
+        p.border = rgb(54, 65, 87);
+        p.border_dashed = rgb(91, 106, 139);
+        p.input_bg = rgb(20, 26, 40);
+        p.accent = rgb(171, 195, 255);
+        p.accent_dark = rgb(149, 177, 249);
+        p.accent_soft = rgb(49, 65, 103);
+        p.accent_text = rgb(18, 27, 51);
+        p.segmented_active_bg = rgb(43, 55, 89);
         p.toggle_on = p.accent;
-        p.text = rgb(240, 245, 235);
-        p.text_muted = rgb(169, 183, 166);
-        p.text_dim = rgb(131, 147, 129);
+        p.text = rgb(240, 245, 255);
+        p.text_muted = rgb(169, 183, 211);
+        p.text_dim = rgb(131, 147, 179);
         p.mint = p.accent;
     }
     p.upload_bg = p.nav_active_bg;

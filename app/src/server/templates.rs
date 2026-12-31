@@ -1372,6 +1372,16 @@ fn install_inner(
     let (remote, local) = remote_and_installed(root, id)?;
     let mut target = match (&remote, &local) {
         (_, Some(installed)) if !update => installed.clone(),
+        // Even if an unrelated/latest commit has identical bytes, a requested
+        // full redownload can use its current pinned URLs (old commits may be gone).
+        (Some(remote), Some(installed))
+            if force
+                && remote.entry.version == installed.entry.version
+                && remote.entry.format == installed.entry.format
+                && remote.entry.payload_key() == installed.entry.payload_key() =>
+        {
+            remote.clone()
+        }
         (Some(remote), Some(installed)) if !updated(remote, installed) => installed.clone(),
         (Some(remote), _) => remote.clone(),
         (_, Some(installed)) => installed.clone(),
@@ -1461,6 +1471,9 @@ fn verify_thumb_bytes(r: &Record, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 fn thumb(root: &Path, id: &str) -> Result<Value, String> {
+    // Read the installed generation while holding its transaction lock. A
+    // concurrent update cannot remove its path mid-read.
+    let generation_lock = lock(root)?;
     let (remote, local) = remote_and_installed(root, id)?;
     let remote = remote
         .as_ref()
@@ -1488,6 +1501,7 @@ fn thumb(root: &Path, id: &str) -> Result<Value, String> {
         };
         (l, data)
     } else {
+        drop(generation_lock);
         let r = remote.unwrap();
         let _guard = lock_named(root, ".thumbnail.lock")?;
         let cache = root.join("thumbs");
@@ -1879,7 +1893,9 @@ pub(super) fn call(name: &str, args: &Value) -> Result<Value, String> {
         }
         "template_skill_read" => {
             require_id()?;
-            let r = install(&root, id, false)?;
+            install(&root, id, false)?;
+            let _guard = lock(&root)?;
+            let r = ready_local(&root, id)?;
             let bytes = if r.entry.is_folder() {
                 read_verified(
                     &r.payload(&root),
@@ -1897,8 +1913,12 @@ pub(super) fn call(name: &str, args: &Value) -> Result<Value, String> {
         }
         "template_open" => {
             require_id()?;
-            let r = install(&root, id, false)?;
-            let mut p = project_from_payload(&r, &r.payload(&root))?;
+            install(&root, id, false)?;
+            let mut p = {
+                let _guard = lock(&root)?;
+                let r = ready_local(&root, id)?;
+                project_from_payload(&r, &r.payload(&root))?
+            };
             p.metadata.remove("exoalign.library.template");
             let _guard = session_lock()?;
             let p = import_project(p)?;
@@ -2865,7 +2885,7 @@ mod tests {
                 "available"
             );
             let mut fetched = 0;
-            install_with(root.path(), &id, true, |url, limit, path| {
+            let first_installed = install_with(root.path(), &id, true, |url, limit, path| {
                 fetched += 1;
                 assert_eq!(url, a.url(&a.entry.archive).unwrap());
                 assert_eq!(limit, archive.len() as u64);
@@ -2926,7 +2946,7 @@ mod tests {
                 call("template_get", json!({"id":id}))["installedVersion"],
                 "1.0.0"
             );
-            install_with(root.path(), &id, true, |_, _, path| {
+            let upgraded = install_with(root.path(), &id, true, |_, _, path| {
                 fs::write(path, &archive2).map_err(io_error)
             })
             .unwrap();
@@ -2934,8 +2954,17 @@ mod tests {
                 call("template_skill_read", json!({"id":id}))["markdown"],
                 "# Upgrade guide"
             );
-            assert!(!a.payload(root.path()).exists());
-            assert!(newer.payload(root.path()).exists());
+            assert!(!first_installed.payload(root.path()).exists());
+            assert!(upgraded.payload(root.path()).exists());
+            assert_eq!(
+                call("project_resume", json!({"project_id":first}))["project"]["id"],
+                first
+            );
+            assert!(call("layer_list", json!({}))["layers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["name"] == "Editable test shape"));
             assert_eq!(
                 crate::server::test_mcp("template_delete", json!({"id":id,"confirm_id":"wrong"}))
                     ["isError"],

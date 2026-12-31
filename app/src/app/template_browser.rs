@@ -160,9 +160,22 @@ impl Browser {
                     if task.op != "template_list" || !warnings.is_empty() {
                         self.notice = if !warnings.is_empty() {
                             warnings
+                        } else if task.op == "template_refresh" {
+                            let count = self
+                                .rows
+                                .iter()
+                                .filter(|r| r["status"] == "update_available")
+                                .count();
+                            if count == 0 {
+                                "No pack updates available.".into()
+                            } else {
+                                format!(
+                                    "{count} template {} available.",
+                                    if count == 1 { "update" } else { "updates" }
+                                )
+                            }
                         } else {
                             match task.op {
-                                "template_refresh" => "Template catalog is up to date.",
                                 "template_download" => {
                                     "Complete template pack verified and ready offline."
                                 }
@@ -226,8 +239,25 @@ impl Browser {
                         ctx.load_texture("Community template", image, egui::TextureOptions::LINEAR);
                     self.thumbnails.insert(task.id, (task.version, texture));
                 }
-                Ok(Err(_)) | Err(mpsc::TryRecvError::Disconnected) => {
-                    self.failed_images.insert(task.id);
+                Ok(Err(error)) => {
+                    // Discard old-generation failures; otherwise a stale
+                    // response can prevent downloading the newly advertised thumbnail.
+                    if !error.contains("Another template operation")
+                        && self.rows.iter().any(|row| {
+                            row["id"] == task.id && Self::thumbnail_key(row) == task.version
+                        })
+                    {
+                        self.failed_images.insert(task.id);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    if self
+                        .rows
+                        .iter()
+                        .any(|row| row["id"] == task.id && Self::thumbnail_key(row) == task.version)
+                    {
+                        self.failed_images.insert(task.id);
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => self.thumb = Some(task),
             }

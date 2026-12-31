@@ -94,7 +94,14 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, active: bool, tooltip: &str) -
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(rect, 7.0, bg);
+    if theme::is_exocore() {
+        ui.painter().rect_filled(rect, 6., if active { palette.nav_active_bg } else { bg });
+        if active {
+            ui.painter().rect_stroke(rect, 6., Stroke::new(1., palette.accent), egui::StrokeKind::Inside);
+        }
+    } else {
+        ui.painter().rect_filled(rect, 7.0, bg);
+    }
     paint_icon(
         ui.painter(),
         icon,
@@ -217,10 +224,15 @@ pub fn transport_button(
 ) -> Response {
     let palette = theme::palette();
     let response = ui.interact(rect, ui.make_persistent_id(tooltip), Sense::click());
-    if response.hovered() {
+    let primary = theme::is_exocore() && matches!(icon, Icon::Play | Icon::Pause);
+    if primary {
+        ui.painter().rect_filled(rect.shrink(1.), 7., if response.hovered() { palette.accent_dark } else { palette.accent });
+    } else if response.hovered() {
         ui.painter().rect_filled(rect, 5.0, palette.surface_hover);
     }
-    let color = if active {
+    let color = if primary {
+        palette.accent_text
+    } else if active {
         palette.accent
     } else if response.hovered() {
         palette.text

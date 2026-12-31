@@ -7,7 +7,9 @@ const NAVY: Color32 = Color32::from_rgb(30, 33, 58);
 const MINT: Color32 = Color32::from_rgb(0, 250, 182);
 pub(super) fn paper() -> Color32 {
     let p = theme::palette();
-    if p.panel == Color32::WHITE {
+    if theme::is_exocore() {
+        p.outer
+    } else if p.panel == Color32::WHITE {
         Color32::from_gray(246)
     } else {
         p.outer
@@ -15,7 +17,9 @@ pub(super) fn paper() -> Color32 {
 }
 pub(super) fn ink() -> Color32 {
     let p = theme::palette();
-    if p.panel == Color32::WHITE {
+    if theme::is_exocore() {
+        p.text
+    } else if p.panel == Color32::WHITE {
         NAVY
     } else {
         p.text
@@ -165,7 +169,12 @@ pub(super) fn navigation(ui: &mut Ui, app: &mut MotionApp) {
         };
         let center = pos2(slot.center().x, r.top() + 24. - 2. * t);
         let bounds = Rect::from_center_size(center, Vec2::splat(23. + t));
-        if active {
+        if theme::is_exocore() {
+            if active {
+                painter.rect_filled(Rect::from_center_size(center, vec2((col - 9.).clamp(33., 58.), 34.)), 8., p.nav_active_bg);
+            }
+            draw_mobile_nav_icon(&painter, icon, bounds, if active { p.accent } else { p.text_muted });
+        } else if active {
             match dest {
                 ProjectPage::Home => {
                     painter.rect_filled(
@@ -224,7 +233,7 @@ pub(super) fn navigation(ui: &mut Ui, app: &mut MotionApp) {
         }
     }
     let size = (col - 2.).clamp(39., 56.);
-    let center = pos2(r.center().x, r.top() + 12.);
+    let center = pos2(r.center().x, r.top() + if theme::is_exocore() { 29. } else { 12. });
     let button = Rect::from_center_size(center, Vec2::splat(size));
     let response = ui
         .interact(button, ui.scope_id().with("home-new"), Sense::click())
@@ -232,19 +241,14 @@ pub(super) fn navigation(ui: &mut Ui, app: &mut MotionApp) {
     let press =
         ui.ctx()
             .animate_bool_with_time(response.id, response.is_pointer_button_down_on(), 0.11);
-    painter.circle_filled(
-        center + vec2(0., 2.),
-        size / 2. + 1.,
-        Color32::from_black_alpha(15),
-    );
-    painter.circle_filled(center, size / 2. - press * 2., MINT);
-    painter.text(
-        center - vec2(0., 1.),
-        Align2::CENTER_CENTER,
-        "+",
-        theme::font_regular(size * 0.61),
-        Color32::BLACK,
-    );
+    if theme::is_exocore() {
+        painter.rect_filled(button.shrink(press * 2.), 12., p.accent);
+    } else {
+        painter.circle_filled(center + vec2(0., 2.), size / 2. + 1., Color32::from_black_alpha(15));
+        painter.circle_filled(center, size / 2. - press * 2., MINT);
+    }
+    painter.text(center - vec2(0., 1.), Align2::CENTER_CENTER, "+", theme::font_regular(size * 0.61),
+        if theme::is_exocore() { p.accent_text } else { Color32::BLACK });
     if response.clicked() {
         app.create_dialog = true;
     }
@@ -594,10 +598,66 @@ fn recent(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
     draw_project_grid(ui, ctx, app, true, Some(3));
 }
 
+/// Exocore puts making and returning to work ahead of promotional content.
+/// These buttons invoke the same native actions as the Classic workspace.
+fn exocore_start(ui: &mut Ui, app: &mut MotionApp) {
+    let p = theme::palette();
+    ui.add_space(10.);
+    egui::Frame::new().fill(p.panel).stroke(Stroke::new(1., p.border)).inner_margin(14).corner_radius(12).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("EXOCORE STUDIO  /  WORKSPACE").font(theme::font_mono_semibold(10.)).color(p.accent));
+        ui.add_space(5.);
+        ui.label(RichText::new("Make something move.").font(theme::font_bold(if ui.available_width() < 300. { 23. } else { 30. })).color(p.text));
+        ui.label(RichText::new("Create, animate and edit in 2D or 3D.").size(12.).color(p.text_muted));
+        ui.add_space(12.);
+        let spacing = 7.;
+        let w = ((ui.available_width() - spacing) * 0.5).max(1.);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = spacing;
+            if ui.add_sized([w, 44.], egui::Button::new(RichText::new("+ New project").font(theme::font_semibold(13.)).color(p.accent_text)).fill(p.accent).stroke(Stroke::NONE).corner_radius(7)).clicked() {
+                app.create_dialog = true;
+            }
+            if ui.add_sized([w, 44.], egui::Button::new(RichText::new("Import ZIP").font(theme::font_semibold(13.)).color(p.text)).fill(p.surface).stroke(Stroke::new(1., p.border)).corner_radius(7)).clicked() {
+                app.open_project(ui.ctx());
+            }
+        });
+    });
+}
+
 pub(super) fn feed(ui: &mut Ui, ctx: &egui::Context, app: &mut MotionApp) {
     let width = ui.available_width();
     if !app.search_text.is_empty() {
         recent(ui, ctx, app);
+        return;
+    }
+    if theme::is_exocore() {
+        exocore_start(ui, app);
+        ui.add_space(20.);
+        recent(ui, ctx, app);
+        ui.add_space(20.);
+        // Keep every existing entry point, but give the projects priority.
+        if width >= 620. {
+            let left = (width * 0.50 - 10.).max(1.);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 20.;
+                ui.vertical(|ui| {
+                    ui.set_width(left);
+                    welcome(ui, app);
+                    ui.add_space(16.);
+                    feature(ui, app);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width((width - left - 20.).max(1.));
+                    official_links(ui, app);
+                });
+            });
+        } else {
+            welcome(ui, app);
+            ui.add_space(16.);
+            feature(ui, app);
+            ui.add_space(16.);
+            official_links(ui, app);
+        }
         return;
     }
     if width >= 620. {

@@ -370,6 +370,8 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
     timeline::timing_readout(ui, state, bar);
     let playhead_color = if state.has_marker_at_playhead() {
         p.marker
+    } else if theme::is_exocore() {
+        p.accent
     } else {
         p.text
     };
@@ -412,10 +414,15 @@ fn transport(ui: &mut egui::Ui, state: &mut EditorState) {
             ui.scope_id().with("add"),
             Sense::click(),
         );
-        paint.circle_filled(c, 23., p.panel);
-        paint.circle_stroke(c, 22., Stroke::new(1.8, p.accent));
+        if theme::is_exocore() {
+            paint.rect_filled(Rect::from_center_size(c, Vec2::splat(46.)), 9., p.accent);
+        } else {
+            paint.circle_filled(c, 23., p.panel);
+            paint.circle_stroke(c, 22., Stroke::new(1.8, p.accent));
+        }
+        let fg = if theme::is_exocore() { p.accent_text } else { p.accent };
         for v in [Vec2::X, Vec2::Y] {
-            paint.line_segment([c - v * 10., c + v * 10.], Stroke::new(2., p.accent));
+            paint.line_segment([c - v * 10., c + v * 10.], Stroke::new(2., fg));
         }
         if add.on_hover_text("Add layer").clicked() {
             state.tab = InspectorTab::Add;

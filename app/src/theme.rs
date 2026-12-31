@@ -1,7 +1,34 @@
 use eframe::egui::{self, Color32, FontData, FontFamily, FontId, Stroke};
 use std::cell::Cell;
 
-thread_local! { static LIGHT_MODE: Cell<bool> = const { Cell::new(false) }; }
+thread_local! {
+    static LIGHT_MODE: Cell<bool> = const { Cell::new(false) };
+    static WORKSPACE: Cell<WorkspaceTheme> = const { Cell::new(WorkspaceTheme::Classic) };
+}
+
+/// A workspace changes editor presentation only. Project colors, rendering,
+/// export, shortcuts and the MCP protocol never depend on this preference.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceTheme {
+    #[default]
+    Exocore,
+    Classic,
+}
+
+impl WorkspaceTheme {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Exocore => "Exocore",
+            Self::Classic => "Classic",
+        }
+    }
+}
+
+pub fn is_exocore() -> bool {
+    WORKSPACE.get() == WorkspaceTheme::Exocore
+}
+
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -85,11 +112,11 @@ pub struct Palette {
 }
 
 pub fn palette() -> Palette {
-    palette_for_theme(if LIGHT_MODE.get() {
-        egui::Theme::Light
-    } else {
-        egui::Theme::Dark
-    })
+    let theme = if LIGHT_MODE.get() { egui::Theme::Light } else { egui::Theme::Dark };
+    match WORKSPACE.get() {
+        WorkspaceTheme::Exocore => exocore_palette(theme),
+        WorkspaceTheme::Classic => palette_for_theme(theme),
+    }
 }
 
 fn palette_for_theme(theme: egui::Theme) -> Palette {
@@ -214,6 +241,91 @@ fn palette_for_theme(theme: egui::Theme) -> Palette {
             effect_accent_dark: Color32::from_rgb(0, 200, 150),
         }
     }
+}
+
+// Original Exocore identity: charcoal, warm paper, acid-green controls and
+// quiet neutral dividers. Keep semantic colors separate from the project.
+fn exocore_palette(mode: egui::Theme) -> Palette {
+    let mut p = palette_for_theme(mode);
+    let rgb = Color32::from_rgb;
+    let light = mode == egui::Theme::Light;
+    if light {
+        p.outer = rgb(239, 241, 235);
+        p.canvas = rgb(233, 236, 228);
+        p.stage = rgb(250, 251, 247);
+        p.viewport = rgb(221, 226, 216);
+        p.panel = Color32::WHITE;
+        p.panel_alt = rgb(242, 245, 238);
+        p.header = Color32::WHITE;
+        p.tracks = rgb(235, 239, 230);
+        p.card = Color32::WHITE;
+        p.card_hover = rgb(244, 247, 240);
+        p.surface = rgb(235, 239, 230);
+        p.surface_hover = rgb(221, 230, 211);
+        p.nav_active_bg = rgb(221, 234, 208);
+        p.border = rgb(210, 217, 204);
+        p.border_dashed = rgb(164, 176, 159);
+        p.input_bg = rgb(247, 249, 244);
+        p.accent = rgb(49, 108, 24);
+        p.accent_dark = rgb(49, 108, 24);
+        p.accent_soft = rgb(218, 237, 202);
+        p.accent_text = Color32::WHITE;
+        p.segmented_active_bg = rgb(225, 237, 216);
+        p.toggle_on = p.accent;
+        p.text = rgb(23, 34, 25);
+        p.text_muted = rgb(73, 89, 73);
+        p.text_dim = rgb(104, 118, 102);
+        p.mint = rgb(183, 231, 103);
+    } else {
+        p.outer = rgb(16, 19, 17);
+        p.canvas = rgb(17, 21, 18);
+        p.stage = rgb(11, 14, 12);
+        p.viewport = rgb(25, 29, 25);
+        p.panel = rgb(27, 31, 28);
+        p.panel_alt = rgb(21, 25, 22);
+        p.header = rgb(31, 37, 32);
+        p.tracks = rgb(20, 25, 21);
+        p.card = rgb(34, 40, 35);
+        p.card_hover = rgb(41, 49, 42);
+        p.surface = rgb(38, 45, 39);
+        p.surface_hover = rgb(48, 57, 48);
+        p.nav_active_bg = rgb(45, 60, 39);
+        p.border = rgb(54, 64, 55);
+        p.border_dashed = rgb(91, 105, 90);
+        p.input_bg = rgb(20, 25, 21);
+        p.accent = rgb(196, 244, 111);
+        p.accent_dark = rgb(173, 220, 92);
+        p.accent_soft = rgb(51, 71, 38);
+        p.accent_text = rgb(22, 32, 16);
+        p.segmented_active_bg = rgb(43, 60, 36);
+        p.toggle_on = p.accent;
+        p.text = rgb(240, 245, 235);
+        p.text_muted = rgb(169, 183, 166);
+        p.text_dim = rgb(131, 147, 129);
+        p.mint = p.accent;
+    }
+    p.upload_bg = p.nav_active_bg;
+    p.upload_hover = p.surface_hover;
+    p.upload_fg = p.text;
+    p.effect_panel = p.panel;
+    p.effect_header = p.header;
+    p.effect_card = p.card;
+    p.effect_surface = p.surface;
+    p.effect_input = p.input_bg;
+    p.effect_border = p.border;
+    p.effect_text_muted = p.text_muted;
+    p.effect_accent_dark = p.accent_dark;
+    p
+}
+
+/// Apply before drawing any workspace, including modal and floating tools.
+pub fn apply_workspace(ctx: &egui::Context, mode: ThemeMode, system: Option<egui::Theme>, workspace: WorkspaceTheme) {
+    install_fonts(ctx);
+    WORKSPACE.set(workspace);
+    let resolved = mode.resolve(system);
+    LIGHT_MODE.set(resolved == egui::Theme::Light);
+    let visuals = if resolved == egui::Theme::Light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    apply_visual_palette(ctx, visuals, palette());
 }
 
 fn template_circle_gradients() -> [[Color32; 2]; 6] {
@@ -381,12 +493,14 @@ pub fn font_mono_semibold(size: f32) -> FontId {
 
 pub fn apply(ctx: &egui::Context) {
     install_fonts(ctx);
+    WORKSPACE.set(WorkspaceTheme::Classic);
     LIGHT_MODE.set(false);
     apply_visual_palette(ctx, egui::Visuals::dark(), palette());
 }
 
 pub fn apply_light(ctx: &egui::Context) {
     install_fonts(ctx);
+    WORKSPACE.set(WorkspaceTheme::Classic);
     LIGHT_MODE.set(true);
     apply_visual_palette(ctx, egui::Visuals::light(), palette());
 }
@@ -432,7 +546,7 @@ pub fn apply_mode(ctx: &egui::Context, mode: ThemeMode, system_theme: Option<egu
 
 #[cfg(test)]
 mod tests {
-    use super::{palette_for_theme, ThemeMode};
+    use super::{exocore_palette, palette_for_theme, ThemeMode, WorkspaceTheme};
     use eframe::egui::{self, Color32};
 
     #[test]
@@ -457,6 +571,20 @@ mod tests {
         assert_eq!(dark.effect_accent_dark, Color32::from_rgb(0, 200, 150));
         assert_ne!(dark.text, Color32::WHITE);
         assert_ne!(dark.surface, Color32::WHITE);
+    }
+
+    #[test]
+    fn exocore_default_and_classic_have_distinct_semantic_palettes() {
+        assert_eq!(WorkspaceTheme::default(), WorkspaceTheme::Exocore);
+        for mode in [egui::Theme::Light, egui::Theme::Dark] {
+            let original = exocore_palette(mode);
+            let classic = palette_for_theme(mode);
+            assert_ne!(original.accent, classic.accent);
+            assert_ne!(original.outer, classic.outer);
+            assert_eq!(original.effect_accent_dark, original.accent_dark);
+            assert_ne!(original.text, original.panel);
+            assert_ne!(original.accent_text, original.accent);
+        }
     }
 
     #[test]

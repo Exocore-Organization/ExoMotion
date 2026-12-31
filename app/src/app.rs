@@ -1929,6 +1929,31 @@ fn draw_settings_link_row(ui: &mut egui::Ui, label: &str) -> egui::Response {
     response
 }
 
+fn draw_workspace_choice(ui: &mut egui::Ui, workspace: &mut theme::WorkspaceTheme) {
+    let p = theme::palette();
+    ui.label(RichText::new("Editor theme").font(theme::font_bold(15.)).color(p.text));
+    ui.label(RichText::new("Choose a workspace. All tools and projects work in both.").size(12.).color(p.text_muted));
+    for (option, description) in [
+        (theme::WorkspaceTheme::Exocore, "Original workspace · default"),
+        (theme::WorkspaceTheme::Classic, "Previous ExoMotion layout"),
+    ] {
+        let selected = *workspace == option;
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 54.), egui::Sense::click());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 8., if selected { p.nav_active_bg } else { p.panel });
+        painter.rect_stroke(rect, 8., egui::Stroke::new(1., if selected { p.accent } else { p.border }), egui::StrokeKind::Inside);
+        painter.text(rect.left_top() + Vec2::new(12., 10.), egui::Align2::LEFT_TOP, option.label(), theme::font_semibold(14.), p.text);
+        painter.text(rect.left_top() + Vec2::new(12., 30.), egui::Align2::LEFT_TOP, description, theme::font_regular(10.), p.text_muted);
+        let center = rect.right_center() - Vec2::new(15., 0.);
+        painter.circle_stroke(center, 7., egui::Stroke::new(1.4, if selected { p.accent } else { p.text_dim }));
+        if selected { painter.circle_filled(center, 3.5, p.accent); }
+        if response.clicked() {
+            *workspace = option;
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 fn draw_settings_appearance(ui: &mut egui::Ui, mode: &mut theme::ThemeMode) {
     let palette = theme::palette();
     ui.label(
@@ -2092,6 +2117,11 @@ fn draw_settings_drawer(
                                         );
                                     });
 
+                                    egui::Frame::new()
+                                        .fill(palette.surface)
+                                        .inner_margin(12.0)
+                                        .corner_radius(12.0)
+                                        .show(ui, |ui| draw_workspace_choice(ui, &mut app.workspace_theme));
                                     app.connections.update_card(ui);
                                     egui::Frame::new()
                                         .fill(palette.surface)
@@ -2355,6 +2385,17 @@ fn responsive_editor_widths(editor_width: f32) -> EditorPanelWidths {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum EditorPanel { Rails, Header, Timeline }
+
+fn editor_panel_order(workspace: theme::WorkspaceTheme) -> [EditorPanel; 3] {
+    use EditorPanel::*;
+    match workspace {
+        theme::WorkspaceTheme::Exocore => [Header, Timeline, Rails],
+        theme::WorkspaceTheme::Classic => [Rails, Header, Timeline],
+    }
+}
+
 fn selection_header(ui: &mut egui::Ui, state: &mut EditorState) -> bool {
     use state::{GroupMode::*, LayerAlignment::*};
     use widgets::{Icon, header_button as action};
@@ -2604,6 +2645,7 @@ pub(crate) struct MotionApp {
     inspector_selection: Option<String>,
     status: String,
     theme_mode: theme::ThemeMode,
+    workspace_theme: theme::WorkspaceTheme,
     previous_frame: Instant,
     sound: crate::audio::Playback,
     videos: crate::media::Videos,
@@ -2650,6 +2692,7 @@ impl Default for MotionApp {
             inspector_selection: None,
             status: String::new(),
             theme_mode: theme::ThemeMode::System,
+            workspace_theme: Default::default(),
             previous_frame: Instant::now(),
             sound: Default::default(),
             videos: Default::default(),
@@ -2773,7 +2816,7 @@ impl MotionApp {
 
     fn apply_theme(&self, ctx: &egui::Context) {
         let system_theme = ctx.input(|input| input.raw.system_theme);
-        theme::apply_mode(ctx, self.theme_mode, system_theme);
+        theme::apply_workspace(ctx, self.theme_mode, system_theme, self.workspace_theme);
     }
 
     fn open_shared_project(&mut self, ctx: &egui::Context) {
@@ -3165,619 +3208,640 @@ impl MotionApp {
             state.project.title = self.project_name.trim().to_owned();
         }
 
-        if !mobile_layout {
-            egui::Panel::left("left_tool_rail")
-                .default_size(editor_widths.left_rail)
-                .size_range(editor_widths.left_rail..=editor_widths.left_rail)
-                .resizable(false)
-                .frame(
-                    egui::Frame::NONE
-                        .fill(theme::palette().panel)
-                        .inner_margin(egui::Margin {
-                            left: if compact_layout { 4 } else { 7 },
-                            right: if compact_layout { 4 } else { 7 },
-                            top: 10,
-                            bottom: 12,
-                        }),
-                )
-                .show(root_ui, |ui| {
-                    let short = ui.available_height() < 600.;
-                    let mut tools = |ui: &mut egui::Ui| {
-                        ui.spacing_mut().item_spacing.y = 7.0;
-                        if widgets::icon_button(ui, widgets::Icon::Back, false, "Back to Projects")
-                            .clicked()
-                        {
-                            self.exit.to_library = true;
-                        }
-                        ui.add_space(11.0);
-                        if widgets::icon_button(ui, widgets::Icon::Mask, false, "Open Drawing Mode")
-                            .clicked()
-                        {
-                            inspector::open_drawing(state);
-                        }
-                        if widgets::icon_button(
-                            ui,
-                            widgets::Icon::Grid,
-                            state.show_grid,
-                            "Toggle Grid Overlay",
-                        )
-                        .clicked()
-                        {
-                            state.show_grid = !state.show_grid;
-                        }
-                        let menu =
-                            widgets::icon_button(ui, widgets::Icon::Layers, false, "Layer Menu");
-                        timeline::layer_menu(&menu, state);
-                        if widgets::icon_button(
-                            ui,
-                            crate::preview::camera_icon(state.camera_view && !state.null_preview),
-                            state.camera_view && !state.null_preview,
-                            "Active Camera View",
-                        )
-                        .clicked()
-                        {
-                            state.camera_view = state.null_preview || !state.camera_view;
-                            state.exit_null_preview();
-                        }
-                        let (null, _) =
-                            ui.allocate_exact_size(Vec2::new(34., 30.), egui::Sense::hover());
-                        let (quality, _) =
-                            ui.allocate_exact_size(Vec2::new(34., 30.), egui::Sense::hover());
-                        crate::preview::view_modes(ui, state, null, quality);
-                        let (zoom_in, zoom_out) = widgets::zoom_pill(ui, state.zoom_pct);
-                        if zoom_in && !state.canvas_locked {
-                            state.zoom_pct = state.zoom_pct.saturating_add(10).min(800);
-                        }
-                        if zoom_out && !state.canvas_locked {
-                            state.zoom_pct = state.zoom_pct.saturating_sub(10).max(40);
-                            if state.zoom_pct <= 100 {
-                                state.canvas_pan = [0., 0.];
-                            }
-                        }
-                        ui.add_space(11.0);
-                        let can_undo = !state.undo_stack.is_empty();
-                        if ui
-                            .add_enabled_ui(can_undo, |ui| {
-                                widgets::icon_button(
-                                    ui,
-                                    widgets::Icon::Undo,
-                                    false,
-                                    if can_undo { "Undo" } else { "Nothing to undo" },
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            state.undo();
-                        }
-                        let can_redo = !state.redo_stack.is_empty();
-                        if ui
-                            .add_enabled_ui(can_redo, |ui| {
-                                widgets::icon_button(
-                                    ui,
-                                    widgets::Icon::Redo,
-                                    false,
-                                    if can_redo { "Redo" } else { "Nothing to redo" },
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            state.redo();
-                        }
-                        if widgets::icon_button(
-                            ui,
-                            widgets::Icon::Keyframe,
-                            false,
-                            "Toggle keyframe (K)",
-                        )
-                        .clicked()
-                        {
-                            inspector::keyframe(state);
-                        }
-                        if widgets::icon_button(
-                            ui,
-                            widgets::Icon::Curve,
-                            state.transform_curve_open,
-                            "Curve editor",
-                        )
-                        .clicked()
-                        {
-                            inspector::open_curve(state);
-                        }
-                        if short {
-                            ui.add_space(4.);
-                        }
-                        let layout = if short {
-                            egui::Layout::top_down(egui::Align::Center)
-                        } else {
-                            egui::Layout::bottom_up(egui::Align::Center)
-                        };
-                        ui.with_layout(layout, |ui| {
-                            if widgets::icon_button(
-                                ui,
-                                if state.playing {
-                                    widgets::Icon::Pause
-                                } else {
-                                    widgets::Icon::PlayOutline
-                                },
-                                state.playing,
-                                "Play / Pause (Space)  •  Shortcuts (F1)",
+        // Exocore puts the full-width project bar and timeline around the
+        // central workbench. Classic retains the previous slim side rails.
+        for phase in editor_panel_order(self.workspace_theme) {
+            match phase {
+                EditorPanel::Rails => {
+                    if !mobile_layout {
+                        egui::Panel::left("left_tool_rail")
+                            .default_size(editor_widths.left_rail)
+                            .size_range(editor_widths.left_rail..=editor_widths.left_rail)
+                            .resizable(false)
+                            .frame(
+                                egui::Frame::NONE
+                                    .fill(theme::palette().panel)
+                                    .inner_margin(egui::Margin {
+                                        left: if compact_layout { 4 } else { 7 },
+                                        right: if compact_layout { 4 } else { 7 },
+                                        top: 10,
+                                        bottom: 12,
+                                    }),
                             )
-                            .clicked()
-                            {
-                                state.toggle_playback();
-                            }
-                        });
-                    };
-                    if short {
-                        egui::ScrollArea::vertical()
-                            .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
-                            )
-                            .show(ui, tools);
-                    } else {
-                        tools(ui);
-                    }
-                    let rail_rect = ui.clip_rect();
-                    ui.painter().line_segment(
-                        [
-                            egui::Pos2::new(rail_rect.right() - 1.0, rail_rect.top()),
-                            egui::Pos2::new(rail_rect.right() - 1.0, rail_rect.bottom()),
-                        ],
-                        egui::Stroke::new(1.0, theme::palette().border),
-                    );
-                });
-
-            egui::Panel::right("right_tab_rail")
-                .default_size(editor_widths.right_rail)
-                .size_range(editor_widths.right_rail..=editor_widths.right_rail)
-                .frame(egui::Frame::NONE.fill(theme::palette().panel_alt))
-                .resizable(false)
-                .show(root_ui, |ui| {
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
-                        ui.add_space(10.0);
-                        ui.spacing_mut().item_spacing.y =
-                            if ui.available_height() < 360. { 1. } else { 7. };
-                        if widgets::icon_button(
-                            ui,
-                            widgets::Icon::Next(state.inspector_open),
-                            false,
-                            "Toggle inspector",
-                        )
-                        .clicked()
-                        {
-                            state.inspector_open = !state.inspector_open;
-                            self.inspector_open = state.inspector_open;
-                        }
-                        use state::LayerKind;
-                        use widgets::Icon;
-                        if state.tab == InspectorTab::Add && state.inspector_open {
-                            use state::AddSubTab;
-                            egui::ScrollArea::vertical()
-                                .id_salt("desktop-insert-tool-rail")
-                                .show(ui, |ui| {
-                                    for (tab, icon, label) in [
-                                        (AddSubTab::Shape, Icon::EditShape, "Shape"),
-                                        (AddSubTab::Media, Icon::Media, "Media"),
-                                        (AddSubTab::Audio, Icon::Music, "Audio"),
-                                        (AddSubTab::Object, Icon::Null, "Object"),
-                                        (AddSubTab::Scene, Icon::Polygon, "3D"),
-                                        (AddSubTab::Template, Icon::Template, "Text FX"),
-                                        (AddSubTab::Packs, Icon::Layers, "Packs"),
-                                    ] {
-                                        if widgets::tab_button(
+                            .show(root_ui, |ui| {
+                                let short = ui.available_height() < 600.;
+                                let mut tools = |ui: &mut egui::Ui| {
+                                    ui.spacing_mut().item_spacing.y = 7.0;
+                                    if widgets::icon_button(ui, widgets::Icon::Back, false, "Back to Projects")
+                                        .clicked()
+                                    {
+                                        self.exit.to_library = true;
+                                    }
+                                    ui.add_space(11.0);
+                                    if widgets::icon_button(ui, widgets::Icon::Mask, false, "Open Drawing Mode")
+                                        .clicked()
+                                    {
+                                        inspector::open_drawing(state);
+                                    }
+                                    if widgets::icon_button(
+                                        ui,
+                                        widgets::Icon::Grid,
+                                        state.show_grid,
+                                        "Toggle Grid Overlay",
+                                    )
+                                    .clicked()
+                                    {
+                                        state.show_grid = !state.show_grid;
+                                    }
+                                    let menu =
+                                        widgets::icon_button(ui, widgets::Icon::Layers, false, "Layer Menu");
+                                    timeline::layer_menu(&menu, state);
+                                    if widgets::icon_button(
+                                        ui,
+                                        crate::preview::camera_icon(state.camera_view && !state.null_preview),
+                                        state.camera_view && !state.null_preview,
+                                        "Active Camera View",
+                                    )
+                                    .clicked()
+                                    {
+                                        state.camera_view = state.null_preview || !state.camera_view;
+                                        state.exit_null_preview();
+                                    }
+                                    let (null, _) =
+                                        ui.allocate_exact_size(Vec2::new(34., 30.), egui::Sense::hover());
+                                    let (quality, _) =
+                                        ui.allocate_exact_size(Vec2::new(34., 30.), egui::Sense::hover());
+                                    crate::preview::view_modes(ui, state, null, quality);
+                                    let (zoom_in, zoom_out) = widgets::zoom_pill(ui, state.zoom_pct);
+                                    if zoom_in && !state.canvas_locked {
+                                        state.zoom_pct = state.zoom_pct.saturating_add(10).min(800);
+                                    }
+                                    if zoom_out && !state.canvas_locked {
+                                        state.zoom_pct = state.zoom_pct.saturating_sub(10).max(40);
+                                        if state.zoom_pct <= 100 {
+                                            state.canvas_pan = [0., 0.];
+                                        }
+                                    }
+                                    ui.add_space(11.0);
+                                    let can_undo = !state.undo_stack.is_empty();
+                                    if ui
+                                        .add_enabled_ui(can_undo, |ui| {
+                                            widgets::icon_button(
+                                                ui,
+                                                widgets::Icon::Undo,
+                                                false,
+                                                if can_undo { "Undo" } else { "Nothing to undo" },
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
+                                        state.undo();
+                                    }
+                                    let can_redo = !state.redo_stack.is_empty();
+                                    if ui
+                                        .add_enabled_ui(can_redo, |ui| {
+                                            widgets::icon_button(
+                                                ui,
+                                                widgets::Icon::Redo,
+                                                false,
+                                                if can_redo { "Redo" } else { "Nothing to redo" },
+                                            )
+                                        })
+                                        .inner
+                                        .clicked()
+                                    {
+                                        state.redo();
+                                    }
+                                    if widgets::icon_button(
+                                        ui,
+                                        widgets::Icon::Keyframe,
+                                        false,
+                                        "Toggle keyframe (K)",
+                                    )
+                                    .clicked()
+                                    {
+                                        inspector::keyframe(state);
+                                    }
+                                    if widgets::icon_button(
+                                        ui,
+                                        widgets::Icon::Curve,
+                                        state.transform_curve_open,
+                                        "Curve editor",
+                                    )
+                                    .clicked()
+                                    {
+                                        inspector::open_curve(state);
+                                    }
+                                    if short {
+                                        ui.add_space(4.);
+                                    }
+                                    let layout = if short {
+                                        egui::Layout::top_down(egui::Align::Center)
+                                    } else {
+                                        egui::Layout::bottom_up(egui::Align::Center)
+                                    };
+                                    ui.with_layout(layout, |ui| {
+                                        if widgets::icon_button(
                                             ui,
-                                            icon,
-                                            label,
-                                            state.add_tab == tab
-                                                && inspector::insert_menu::active(ui.ctx(), state)
-                                                    .is_none(),
+                                            if state.playing {
+                                                widgets::Icon::Pause
+                                            } else {
+                                                widgets::Icon::PlayOutline
+                                            },
+                                            state.playing,
+                                            "Play / Pause (Space)  •  Shortcuts (F1)",
                                         )
                                         .clicked()
                                         {
-                                            inspector::insert_menu::select_tab(
-                                                ui.ctx(),
-                                                state,
-                                                tab,
-                                            );
+                                            state.toggle_playback();
+                                        }
+                                    });
+                                };
+                                if short {
+                                    egui::ScrollArea::vertical()
+                                        .scroll_bar_visibility(
+                                            egui::scroll_area::ScrollBarVisibility::AlwaysHidden,
+                                        )
+                                        .show(ui, tools);
+                                } else {
+                                    tools(ui);
+                                }
+                                let rail_rect = ui.clip_rect();
+                                ui.painter().line_segment(
+                                    [
+                                        egui::Pos2::new(rail_rect.right() - 1.0, rail_rect.top()),
+                                        egui::Pos2::new(rail_rect.right() - 1.0, rail_rect.bottom()),
+                                    ],
+                                    egui::Stroke::new(1.0, theme::palette().border),
+                                );
+                            });
+
+                        egui::Panel::right("right_tab_rail")
+                            .default_size(editor_widths.right_rail)
+                            .size_range(editor_widths.right_rail..=editor_widths.right_rail)
+                            .frame(egui::Frame::NONE.fill(theme::palette().panel_alt))
+                            .resizable(false)
+                            .show(root_ui, |ui| {
+                                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                                    ui.add_space(10.0);
+                                    ui.spacing_mut().item_spacing.y =
+                                        if ui.available_height() < 360. { 1. } else { 7. };
+                                    if widgets::icon_button(
+                                        ui,
+                                        widgets::Icon::Next(state.inspector_open),
+                                        false,
+                                        "Toggle inspector",
+                                    )
+                                    .clicked()
+                                    {
+                                        state.inspector_open = !state.inspector_open;
+                                        self.inspector_open = state.inspector_open;
+                                    }
+                                    use state::LayerKind;
+                                    use widgets::Icon;
+                                    if state.tab == InspectorTab::Add && state.inspector_open {
+                                        use state::AddSubTab;
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("desktop-insert-tool-rail")
+                                            .show(ui, |ui| {
+                                                for (tab, icon, label) in [
+                                                    (AddSubTab::Shape, Icon::EditShape, "Shape"),
+                                                    (AddSubTab::Media, Icon::Media, "Media"),
+                                                    (AddSubTab::Audio, Icon::Music, "Audio"),
+                                                    (AddSubTab::Object, Icon::Null, "Object"),
+                                                    (AddSubTab::Scene, Icon::Polygon, "3D"),
+                                                    (AddSubTab::Template, Icon::Template, "Text FX"),
+                                                    (AddSubTab::Packs, Icon::Layers, "Packs"),
+                                                ] {
+                                                    if widgets::tab_button(
+                                                        ui,
+                                                        icon,
+                                                        label,
+                                                        state.add_tab == tab
+                                                            && inspector::insert_menu::active(ui.ctx(), state)
+                                                                .is_none(),
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        inspector::insert_menu::select_tab(
+                                                            ui.ctx(),
+                                                            state,
+                                                            tab,
+                                                        );
+                                                    }
+                                                }
+                                                ui.separator();
+                                                ui.spacing_mut().item_spacing.y = 3.;
+                                                for group in inspector::insert_menu::Group::ALL {
+                                                    inspector::insert_menu::rail_header(ui, state, group, 43.);
+                                                }
+                                            });
+                                        return;
+                                    }
+                                    let kind = state.selected().map(|l| l.kind);
+                                    let visual =
+                                        !matches!(kind, None | Some(LayerKind::Null | LayerKind::Camera));
+                                    let short = ui.available_height() < 475.;
+                                    let mut tabs = |ui: &mut egui::Ui| {
+                                        for (tab, icon, label, show) in [
+                                            (InspectorTab::Info, Icon::More, "Info", kind.is_some()),
+                                            (
+                                                InspectorTab::BorderShadow,
+                                                Icon::BorderShadow,
+                                                "Border",
+                                                visual,
+                                            ),
+                                            (InspectorTab::ColorFill, Icon::ColorFill, "Fill", visual),
+                                            (InspectorTab::Blending, Icon::Blend, "Blend", visual),
+                                            (
+                                                InspectorTab::Effects,
+                                                Icon::Effects,
+                                                "Effects",
+                                                kind.is_some(),
+                                            ),
+                                            (
+                                                InspectorTab::Camera,
+                                                Icon::Camera,
+                                                "Camera",
+                                                kind == Some(LayerKind::Camera),
+                                            ),
+                                            (
+                                                InspectorTab::EditShape,
+                                                Icon::EditShape,
+                                                "Edit",
+                                                matches!(kind, Some(LayerKind::Shape | LayerKind::Text)),
+                                            ),
+                                            (
+                                                InspectorTab::Transform,
+                                                Icon::Transform,
+                                                "Move",
+                                                kind.is_some(),
+                                            ),
+                                            (InspectorTab::LayerActions, Icon::Layers, "Layer", true),
+                                        ] {
+                                            if !show || state.is_multi() {
+                                                continue;
+                                            }
+                                            let active = state.inspector_open && state.tab == tab;
+                                            let response = if short {
+                                                widgets::icon_button(ui, icon, active, label)
+                                            } else {
+                                                widgets::tab_button(ui, icon, label, active)
+                                            };
+                                            if response.clicked() {
+                                                state.tab = tab;
+                                                state.transform_curve_open = false;
+                                                state.inspector_open = true;
+                                                self.inspector_open = true;
+                                            }
+                                        }
+                                    };
+                                    if theme::is_exocore() {
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("exocore-inspector-tabs")
+                                            .show(ui, tabs);
+                                    } else {
+                                        tabs(ui);
+                                    }
+                                    if ui.available_height() < 52. {
+                                        return;
+                                    }
+                                    ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                                        ui.add_space(10.);
+                                        let (rect, _) =
+                                            ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                                        widgets::paint_icon(
+                                            ui.painter(),
+                                            widgets::Icon::Brand,
+                                            rect.shrink(8.0),
+                                            theme::palette().text_dim,
+                                        );
+                                    });
+                                });
+                            });
+                    }
+
+                    if self.inspector_open && state.inspector_open && !mobile_layout {
+                        egui::Panel::right(inspector_panel_id)
+                            .default_size(editor_widths.inspector_default)
+                            .size_range(editor_widths.inspector_min..=editor_widths.inspector_max)
+                            .resizable(true)
+                            .frame(egui::Frame::NONE)
+                            .show(root_ui, |ui| inspector::draw(ui, state));
+                    }
+
+                }
+                EditorPanel::Header => {
+                    egui::Panel::top("editor_header")
+                        .default_size(42.0)
+                        .size_range(42.0..=42.0)
+                        .frame(
+                            egui::Frame::NONE
+                                .fill(if state.is_multi() {
+                                    theme::palette().mint
+                                } else if mobile_layout
+                                    && state.inspector_open
+                                    && !matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add)
+                                {
+                                    theme::palette().surface
+                                } else {
+                                    theme::palette().panel
+                                })
+                                .inner_margin(egui::Margin::symmetric(
+                                    if mobile_layout {
+                                        5
+                                    } else if state.is_multi() {
+                                        8
+                                    } else {
+                                        14
+                                    },
+                                    0,
+                                )),
+                        )
+                        .show(root_ui, |ui| {
+                            let palette = theme::palette();
+                            ui.horizontal_centered(|ui| {
+                                // On the smallest phones let the live MCP badge double as
+                                // the connection control so the action still fits.
+                                let badge_button = mobile_layout && editor_width < 310. && self.remote.active();
+                                if mobile_layout {
+                                    ui.spacing_mut().item_spacing.x = 2.;
+                                    if crate::text_tool::editing(state) {
+                                        crate::text_tool::header(ui, state);
+                                        return;
+                                    }
+                                    state.text_ui = Default::default();
+                                    if state.is_multi() {
+                                        selection_header(ui, state);
+                                        return;
+                                    }
+                                    if widgets::icon_button(ui, widgets::Icon::ArrowLeft, false, "Back")
+                                        .clicked()
+                                    {
+                                        self.exit.to_library |= crate::mobile::navigate_back(state);
+                                    }
+                                    let focused = state.inspector_open;
+                                    let selected = state.selected_layer.is_some();
+                                    let tool = focused
+                                        && !matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add);
+                                    let title = if tool {
+                                        inspector::panel_title(state)
+                                    } else if let Some(layer) = state.selected() {
+                                        layer.name.as_str()
+                                    } else if let Some(id) = state.group_path.last() {
+                                        state.layer_name(id).unwrap_or("Group")
+                                    } else {
+                                        &self.project_name
+                                    };
+                                    let browser = focused && state.tab == InspectorTab::Browser;
+                                    if browser && state.effect_browser_category.is_some() {
+                                        ui.painter().text(
+                                            ui.max_rect().center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            title,
+                                            theme::font_regular(16.),
+                                            palette.text,
+                                        );
+                                        return;
+                                    }
+                                    let media = state
+                                        .selected()
+                                        .is_some_and(|layer| layer.kind == state::LayerKind::Media);
+                                    let show_delete = media || editor_width >= 300.;
+                                    let vector = crate::vector::editing(state);
+                                    let reserve = if vector {
+                                        82.
+                                    } else if tool && state.tab != InspectorTab::Transform {
+                                        0.
+                                    } else if focused && media && state.tab != InspectorTab::Add {
+                                        112.
+                                    } else if focused
+                                        && selected
+                                        && state.tab != InspectorTab::Add
+                                        && !show_delete
+                                    {
+                                        40.
+                                    } else {
+                                        76.
+                                    };
+                                    let main_controls = !vector
+                                        && !browser
+                                        && (!tool || state.tab == InspectorTab::Transform)
+                                        && (!focused || !selected || state.tab == InspectorTab::Add);
+                                    let width = (ui.available_width()
+                                        - reserve
+                                        - if main_controls && !badge_button {
+                                            52.
+                                        } else {
+                                            0.
+                                        })
+                                    .max(24.);
+                                    if badge_button && main_controls {
+                                        let slot = ui.available_rect_before_wrap();
+                                        let badge = egui::Rect::from_min_size(
+                                            egui::pos2(slot.left(), slot.center().y + 2.),
+                                            Vec2::new(width.min(132.), 18.),
+                                        );
+                                        if ui
+                                            .interact(
+                                                badge,
+                                                ui.scope_id().with("live-mcp"),
+                                                egui::Sense::click(),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.connections.open_panel();
                                         }
                                     }
-                                    ui.separator();
-                                    ui.spacing_mut().item_spacing.y = 3.;
-                                    for group in inspector::insert_menu::Group::ALL {
-                                        inspector::insert_menu::rail_header(ui, state, group, 43.);
-                                    }
-                                });
-                            return;
-                        }
-                        let kind = state.selected().map(|l| l.kind);
-                        let visual =
-                            !matches!(kind, None | Some(LayerKind::Null | LayerKind::Camera));
-                        let short = ui.available_height() < 475.;
-                        for (tab, icon, label, show) in [
-                            (InspectorTab::Info, Icon::More, "Info", kind.is_some()),
-                            (
-                                InspectorTab::BorderShadow,
-                                Icon::BorderShadow,
-                                "Border",
-                                visual,
-                            ),
-                            (InspectorTab::ColorFill, Icon::ColorFill, "Fill", visual),
-                            (InspectorTab::Blending, Icon::Blend, "Blend", visual),
-                            (
-                                InspectorTab::Effects,
-                                Icon::Effects,
-                                "Effects",
-                                kind.is_some(),
-                            ),
-                            (
-                                InspectorTab::Camera,
-                                Icon::Camera,
-                                "Camera",
-                                kind == Some(LayerKind::Camera),
-                            ),
-                            (
-                                InspectorTab::EditShape,
-                                Icon::EditShape,
-                                "Edit",
-                                matches!(kind, Some(LayerKind::Shape | LayerKind::Text)),
-                            ),
-                            (
-                                InspectorTab::Transform,
-                                Icon::Transform,
-                                "Move",
-                                kind.is_some(),
-                            ),
-                            (InspectorTab::LayerActions, Icon::Layers, "Layer", true),
-                        ] {
-                            if !show || state.is_multi() {
-                                continue;
-                            }
-                            let active = state.inspector_open && state.tab == tab;
-                            let response = if short {
-                                widgets::icon_button(ui, icon, active, label)
-                            } else {
-                                widgets::tab_button(ui, icon, label, active)
-                            };
-                            if response.clicked() {
-                                state.tab = tab;
-                                state.transform_curve_open = false;
-                                state.inspector_open = true;
-                                self.inspector_open = true;
-                            }
-                        }
-                        if ui.available_height() < 52. {
-                            return;
-                        }
-                        ui.with_layout(egui::Layout::bottom_up(egui::Align::Center), |ui| {
-                            ui.add_space(10.);
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
-                            widgets::paint_icon(
-                                ui.painter(),
-                                widgets::Icon::Brand,
-                                rect.shrink(8.0),
-                                theme::palette().text_dim,
-                            );
-                        });
-                    });
-                });
-        }
-
-        if self.inspector_open && state.inspector_open && !mobile_layout {
-            egui::Panel::right(inspector_panel_id)
-                .default_size(editor_widths.inspector_default)
-                .size_range(editor_widths.inspector_min..=editor_widths.inspector_max)
-                .resizable(true)
-                .frame(egui::Frame::NONE)
-                .show(root_ui, |ui| inspector::draw(ui, state));
-        }
-
-        egui::Panel::top("editor_header")
-            .default_size(42.0)
-            .size_range(42.0..=42.0)
-            .frame(
-                egui::Frame::NONE
-                    .fill(if state.is_multi() {
-                        theme::palette().mint
-                    } else if mobile_layout
-                        && state.inspector_open
-                        && !matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add)
-                    {
-                        theme::palette().surface
-                    } else {
-                        theme::palette().panel
-                    })
-                    .inner_margin(egui::Margin::symmetric(
-                        if mobile_layout {
-                            5
-                        } else if state.is_multi() {
-                            8
-                        } else {
-                            14
-                        },
-                        0,
-                    )),
-            )
-            .show(root_ui, |ui| {
-                let palette = theme::palette();
-                ui.horizontal_centered(|ui| {
-                    // On the smallest phones let the live MCP badge double as
-                    // the connection control so the action still fits.
-                    let badge_button = mobile_layout && editor_width < 310. && self.remote.active();
-                    if mobile_layout {
-                        ui.spacing_mut().item_spacing.x = 2.;
-                        if crate::text_tool::editing(state) {
-                            crate::text_tool::header(ui, state);
-                            return;
-                        }
-                        state.text_ui = Default::default();
-                        if state.is_multi() {
-                            selection_header(ui, state);
-                            return;
-                        }
-                        if widgets::icon_button(ui, widgets::Icon::ArrowLeft, false, "Back")
-                            .clicked()
-                        {
-                            self.exit.to_library |= crate::mobile::navigate_back(state);
-                        }
-                        let focused = state.inspector_open;
-                        let selected = state.selected_layer.is_some();
-                        let tool = focused
-                            && !matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add);
-                        let title = if tool {
-                            inspector::panel_title(state)
-                        } else if let Some(layer) = state.selected() {
-                            layer.name.as_str()
-                        } else if let Some(id) = state.group_path.last() {
-                            state.layer_name(id).unwrap_or("Group")
-                        } else {
-                            &self.project_name
-                        };
-                        let browser = focused && state.tab == InspectorTab::Browser;
-                        if browser && state.effect_browser_category.is_some() {
-                            ui.painter().text(
-                                ui.max_rect().center(),
-                                egui::Align2::CENTER_CENTER,
-                                title,
-                                theme::font_regular(16.),
-                                palette.text,
-                            );
-                            return;
-                        }
-                        let media = state
-                            .selected()
-                            .is_some_and(|layer| layer.kind == state::LayerKind::Media);
-                        let show_delete = media || editor_width >= 300.;
-                        let vector = crate::vector::editing(state);
-                        let reserve = if vector {
-                            82.
-                        } else if tool && state.tab != InspectorTab::Transform {
-                            0.
-                        } else if focused && media && state.tab != InspectorTab::Add {
-                            112.
-                        } else if focused
-                            && selected
-                            && state.tab != InspectorTab::Add
-                            && !show_delete
-                        {
-                            40.
-                        } else {
-                            76.
-                        };
-                        let main_controls = !vector
-                            && !browser
-                            && (!tool || state.tab == InspectorTab::Transform)
-                            && (!focused || !selected || state.tab == InspectorTab::Add);
-                        let width = (ui.available_width()
-                            - reserve
-                            - if main_controls && !badge_button {
-                                52.
-                            } else {
-                                0.
-                            })
-                        .max(24.);
-                        if badge_button && main_controls {
-                            let slot = ui.available_rect_before_wrap();
-                            let badge = egui::Rect::from_min_size(
-                                egui::pos2(slot.left(), slot.center().y + 2.),
-                                Vec2::new(width.min(132.), 18.),
-                            );
-                            if ui
-                                .interact(
-                                    badge,
-                                    ui.scope_id().with("live-mcp"),
-                                    egui::Sense::click(),
-                                )
-                                .clicked()
-                            {
-                                self.connections.open_panel();
-                            }
-                        }
-                        if !tool && !selected && state.group_path.is_empty() {
-                            composition::title(
-                                ui,
-                                width,
-                                &mut self.project_name,
-                                state,
-                                Some(&self.remote),
-                            );
-                        } else {
-                            let label = egui::Label::new(
-                                RichText::new(title)
-                                    .font(theme::font_medium(14.))
-                                    .color(palette.text),
-                            )
-                            .truncate();
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(width, 36.),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    if self.remote.active() {
-                                        let r = ui.max_rect();
-                                        let mut line = r;
-                                        line.max.y = r.center().y + 2.;
-                                        ui.scope_builder(
-                                            egui::UiBuilder::new().max_rect(line).layout(
-                                                egui::Layout::left_to_right(egui::Align::Center),
-                                            ),
-                                            |ui| ui.add(label),
+                                    if !tool && !selected && state.group_path.is_empty() {
+                                        composition::title(
+                                            ui,
+                                            width,
+                                            &mut self.project_name,
+                                            state,
+                                            Some(&self.remote),
                                         );
-                                        let status = egui::Rect::from_min_size(
-                                            line.left_bottom(),
-                                            Vec2::new(r.width().min(132.), 16.),
-                                        );
-                                        self.remote.badge(ui, status, true);
                                     } else {
-                                        ui.add(label);
+                                        let label = egui::Label::new(
+                                            RichText::new(title)
+                                                .font(theme::font_medium(14.))
+                                                .color(palette.text),
+                                        )
+                                        .truncate();
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(width, 36.),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                if self.remote.active() {
+                                                    let r = ui.max_rect();
+                                                    let mut line = r;
+                                                    line.max.y = r.center().y + 2.;
+                                                    ui.scope_builder(
+                                                        egui::UiBuilder::new().max_rect(line).layout(
+                                                            egui::Layout::left_to_right(egui::Align::Center),
+                                                        ),
+                                                        |ui| ui.add(label),
+                                                    );
+                                                    let status = egui::Rect::from_min_size(
+                                                        line.left_bottom(),
+                                                        Vec2::new(r.width().min(132.), 16.),
+                                                    );
+                                                    self.remote.badge(ui, status, true);
+                                                } else {
+                                                    ui.add(label);
+                                                }
+                                            },
+                                        );
                                     }
-                                },
-                            );
-                        }
-                        if vector {
-                            let r = egui::Rect::from_center_size(
-                                ui.max_rect().right_center() - Vec2::X * 40.,
-                                Vec2::new(78., 32.),
-                            );
-                            crate::vector::header(ui, state, r);
-                            return;
-                        }
-                        if browser || (tool && state.tab != InspectorTab::Transform) {
-                            return;
-                        }
-                        if focused && selected && state.tab != InspectorTab::Add {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
+                                    if vector {
+                                        let r = egui::Rect::from_center_size(
+                                            ui.max_rect().right_center() - Vec2::X * 40.,
+                                            Vec2::new(78., 32.),
+                                        );
+                                        crate::vector::header(ui, state, r);
+                                        return;
+                                    }
+                                    if browser || (tool && state.tab != InspectorTab::Transform) {
+                                        return;
+                                    }
+                                    if focused && selected && state.tab != InspectorTab::Add {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if media {
+                                                    crate::media_actions::menu(ui, state);
+                                                }
+                                                crate::rig::parent_button(ui, state, 34.);
+                                                if show_delete
+                                                    && widgets::icon_button(
+                                                        ui,
+                                                        widgets::Icon::Delete,
+                                                        false,
+                                                        "Delete layer",
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    state.delete_selected_layers();
+                                                }
+                                            },
+                                        );
+                                        return;
+                                    }
+                                } else {
+                                    if selection_header(ui, state) {
+                                        return;
+                                    }
+                                    let media = state
+                                        .selected()
+                                        .is_some_and(|layer| layer.kind == state::LayerKind::Media);
+                                    let reserve = if media { 262. } else { 237. };
+                                    let width = (ui.available_width() - reserve).clamp(45., 245.);
+                                    composition::title(ui, width, &mut self.project_name, state, None);
+                                    let label = state
+                                        .selected()
+                                        .map_or("No layer selected", |l| l.name.as_str());
+                                    let text_width = ui
+                                        .painter()
+                                        .layout_no_wrap(
+                                            label.to_owned(),
+                                            theme::font_semibold(10.5),
+                                            palette.accent,
+                                        )
+                                        .size()
+                                        .x;
+                                    let width = (ui.available_width()
+                                        - if media {
+                                            228.
+                                        } else if state.selected_layer.is_some() {
+                                            184.
+                                        } else {
+                                            150.
+                                        })
+                                    .min(text_width + 18.)
+                                    .clamp(30.0, 175.0);
+                                    if ui
+                                        .add_sized(
+                                            [width, 20.0],
+                                            egui::Button::new(
+                                                RichText::new(label)
+                                                    .font(theme::font_semibold(10.5))
+                                                    .color(palette.accent),
+                                            )
+                                            .truncate()
+                                            .fill(palette.accent.gamma_multiply(0.10))
+                                            .stroke(egui::Stroke::new(1., palette.accent.gamma_multiply(0.3)))
+                                            .corner_radius(12.0),
+                                        )
+                                        .on_hover_text("Layer Info")
+                                        .clicked()
+                                    {
+                                        state.tab = InspectorTab::Info;
+                                        state.inspector_open = true;
+                                    }
                                     if media {
                                         crate::media_actions::menu(ui, state);
                                     }
-                                    crate::rig::parent_button(ui, state, 34.);
-                                    if show_delete
-                                        && widgets::icon_button(
-                                            ui,
-                                            widgets::Icon::Delete,
-                                            false,
-                                            "Delete layer",
-                                        )
-                                        .clicked()
-                                    {
-                                        state.delete_selected_layers();
+                                    if state.selected_layer.is_some() && ui.available_width() >= 114. {
+                                        crate::rig::parent_button(ui, state, 34.);
                                     }
-                                },
-                            );
-                            return;
-                        }
-                    } else {
-                        if selection_header(ui, state) {
-                            return;
-                        }
-                        let media = state
-                            .selected()
-                            .is_some_and(|layer| layer.kind == state::LayerKind::Media);
-                        let reserve = if media { 262. } else { 237. };
-                        let width = (ui.available_width() - reserve).clamp(45., 245.);
-                        composition::title(ui, width, &mut self.project_name, state, None);
-                        let label = state
-                            .selected()
-                            .map_or("No layer selected", |l| l.name.as_str());
-                        let text_width = ui
-                            .painter()
-                            .layout_no_wrap(
-                                label.to_owned(),
-                                theme::font_semibold(10.5),
-                                palette.accent,
-                            )
-                            .size()
-                            .x;
-                        let width = (ui.available_width()
-                            - if media {
-                                228.
-                            } else if state.selected_layer.is_some() {
-                                184.
-                            } else {
-                                150.
-                            })
-                        .min(text_width + 18.)
-                        .clamp(30.0, 175.0);
-                        if ui
-                            .add_sized(
-                                [width, 20.0],
-                                egui::Button::new(
-                                    RichText::new(label)
-                                        .font(theme::font_semibold(10.5))
-                                        .color(palette.accent),
-                                )
-                                .truncate()
-                                .fill(palette.accent.gamma_multiply(0.10))
-                                .stroke(egui::Stroke::new(1., palette.accent.gamma_multiply(0.3)))
-                                .corner_radius(12.0),
-                            )
-                            .on_hover_text("Layer Info")
-                            .clicked()
-                        {
-                            state.tab = InspectorTab::Info;
-                            state.inspector_open = true;
-                        }
-                        if media {
-                            crate::media_actions::menu(ui, state);
-                        }
-                        if state.selected_layer.is_some() && ui.available_width() >= 114. {
-                            crate::rig::parent_button(ui, state, 34.);
-                        }
-                        if self.remote.active() {
-                            let mut area = ui.available_rect_before_wrap();
-                            area.max.x -= 140.;
-                            self.remote.badge(ui, area, area.width() < 187.);
-                        }
-                    }
-                    ui.scope(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            self.composition.buttons(ui, state);
-                            if badge_button {
-                                if self.connections.open {
-                                    state.playing = false;
+                                    if self.remote.active() {
+                                        let mut area = ui.available_rect_before_wrap();
+                                        area.max.x -= 140.;
+                                        self.remote.badge(ui, area, area.width() < 187.);
+                                    }
                                 }
-                                return;
-                            }
-                            let (_, rect) = ui.allocate_space(egui::vec2(44., 32.));
-                            if self.connections.trigger(ui, rect) {
-                                state.playing = false;
-                            }
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        self.composition.buttons(ui, state);
+                                        if badge_button {
+                                            if self.connections.open {
+                                                state.playing = false;
+                                            }
+                                            return;
+                                        }
+                                        let (_, rect) = ui.allocate_space(egui::vec2(44., 32.));
+                                        if self.connections.trigger(ui, rect) {
+                                            state.playing = false;
+                                        }
+                                    });
+                                });
+                            });
+                            let clip_rect = ui.clip_rect();
+                            let bottom = ui.max_rect().bottom();
+                            ui.painter().line_segment(
+                                [
+                                    egui::Pos2::new(clip_rect.left(), bottom),
+                                    egui::Pos2::new(clip_rect.right(), bottom),
+                                ],
+                                egui::Stroke::new(1.0, palette.border),
+                            );
                         });
-                    });
-                });
-                let clip_rect = ui.clip_rect();
-                let bottom = ui.max_rect().bottom();
-                ui.painter().line_segment(
-                    [
-                        egui::Pos2::new(clip_rect.left(), bottom),
-                        egui::Pos2::new(clip_rect.right(), bottom),
-                    ],
-                    egui::Stroke::new(1.0, palette.border),
-                );
-            });
 
-        if !mobile_layout {
-            let min_height = if editor_rect.height() < 480. && root_ui.available_width() >= 368. {
-                148.
-            } else {
-                190.
-            };
-            let tablet = editor_rect.width() <= 1100. && editor_rect.height() >= 610.;
-            let initial_height = if tablet {
-                (editor_rect.height() * 0.44).min(360.)
-            } else {
-                (editor_rect.height() * 0.34).min(268.)
-            };
-            egui::Panel::bottom("timeline_panel")
-                .default_size(initial_height.max(min_height))
-                .frame(egui::Frame::NONE)
-                .size_range(min_height..=(editor_rect.height() * 0.55).max(min_height))
-                .resizable(true)
-                .show(root_ui, |ui| timeline::draw(ui, state));
+                }
+                EditorPanel::Timeline => {
+                    if !mobile_layout {
+                        let min_height = if editor_rect.height() < 480. && root_ui.available_width() >= 368. {
+                            148.
+                        } else {
+                            190.
+                        };
+                        let tablet = editor_rect.width() <= 1100. && editor_rect.height() >= 610.;
+                        let initial_height = if tablet {
+                            (editor_rect.height() * 0.44).min(360.)
+                        } else {
+                            (editor_rect.height() * 0.34).min(268.)
+                        };
+                        egui::Panel::bottom("timeline_panel")
+                            .default_size(initial_height.max(min_height))
+                            .frame(egui::Frame::NONE)
+                            .size_range(min_height..=(editor_rect.height() * 0.55).max(min_height))
+                            .resizable(true)
+                            .show(root_ui, |ui| timeline::draw(ui, state));
+                    }
+                }
+            }
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -6374,6 +6438,8 @@ mod editor_checks {
             editor: Some(state),
             page: ProjectPage::Editor,
             project_name: "Laptop check".into(),
+            // Existing gesture/location regressions describe the previous workspace.
+            workspace_theme: theme::WorkspaceTheme::Classic,
             ..Default::default()
         }
     }
@@ -11067,6 +11133,80 @@ mod editor_checks {
                             .unwrap();
                     }
                     frame.drop_without_applying_deltas();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_switch_preserves_layers_and_draws_both_layouts() {
+        assert_eq!(MotionApp::default().workspace_theme, theme::WorkspaceTheme::Exocore);
+        assert_eq!(editor_panel_order(theme::WorkspaceTheme::Exocore), [EditorPanel::Header, EditorPanel::Timeline, EditorPanel::Rails]);
+        assert_eq!(editor_panel_order(theme::WorkspaceTheme::Classic), [EditorPanel::Rails, EditorPanel::Header, EditorPanel::Timeline]);
+        for size in [Vec2::new(360., 780.), Vec2::new(768., 1024.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            let mut app = editor();
+            let layers = serde_json::to_value(&app.editor.as_ref().unwrap().layers).unwrap();
+            for workspace in [theme::WorkspaceTheme::Exocore, theme::WorkspaceTheme::Classic, theme::WorkspaceTheme::Exocore] {
+                app.workspace_theme = workspace;
+                for mode in [theme::ThemeMode::Dark, theme::ThemeMode::Light] {
+                    app.theme_mode = mode;
+                    app.apply_theme(&ctx);
+                    for _ in 0..2 { render_size(&ctx, &mut app, size, vec![]); }
+                    for tab in [InspectorTab::LayerActions, InspectorTab::Transform, InspectorTab::Effects, InspectorTab::Add] {
+                        let st = app.editor.as_mut().unwrap();
+                        st.tab = tab;
+                        st.inspector_open = true;
+                        render_size(&ctx, &mut app, size, vec![]);
+                    }
+                    assert_eq!(serde_json::to_value(&app.editor.as_ref().unwrap().layers).unwrap(), layers);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_native_previews() {
+        use std::{collections::HashMap, sync::Arc};
+        let Some(folder) = std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from) else { return; };
+        std::fs::create_dir_all(&folder).unwrap();
+        for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
+            for workspace in [theme::WorkspaceTheme::Exocore, theme::WorkspaceTheme::Classic] {
+                for page in ["home", "settings", "editor"] {
+                    let ctx = egui::Context::default();
+                    if size.x < 500. { ctx.set_os(egui::os::OperatingSystem::Android); }
+                    let mut app = editor();
+                    app.workspace_theme = workspace;
+                    app.theme_mode = theme::ThemeMode::Dark;
+                    app.feed.reduced = true;
+                    app.apply_theme(&ctx);
+                    if page != "editor" { app.page = ProjectPage::Home; }
+                    app.settings_open = page == "settings";
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                    let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+                    for i in 0..6 {
+                        let frame = ctx.run_ui(egui::RawInput {screen_rect: Some(screen), time: Some(i as f64 * 0.16), ..Default::default()}, |ui| {
+                            if page == "editor" { app.editor_ui(ui, &ctx, 0.016); } else { app.home_ui(ui, &ctx); }
+                        });
+                        for (&id, deltas) in &frame.textures_delta.set {
+                            for delta in deltas {
+                                let egui::ImageData::Color(im) = &delta.image;
+                                if let Some([x, y]) = delta.pos {
+                                    if let Some(dst) = textures.get_mut(&id) {
+                                        let dst = Arc::make_mut(dst);
+                                        for j in 0..im.height() { for k in 0..im.width() { dst[(x+k, y+j)] = im[(k,j)]; } }
+                                    }
+                                } else { textures.insert(id, im.clone()); }
+                            }
+                        }
+                        if i == 5 {
+                            let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                            let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                            exomotion_raster::compose(&mut pixels, [0,0,0,255], &meshes, &textures).unwrap();
+                            image::DynamicImage::ImageRgba8(pixels).to_rgb8().save(folder.join(format!("{}-{page}-{}.jpg", workspace.label(), size.x as u32))).unwrap();
+                        }
+                        frame.drop_without_applying_deltas();
+                    }
                 }
             }
         }

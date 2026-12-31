@@ -1,5 +1,5 @@
 //! Settings live beside the library, independent of the active project.
-use super::{theme::ThemeMode, MotionApp};
+use super::{theme::{ThemeMode, WorkspaceTheme}, MotionApp};
 use std::{
     fs,
     io::{self, Write},
@@ -9,6 +9,8 @@ use std::{
 #[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq)]
 pub(super) struct Settings {
     theme: ThemeMode,
+    #[serde(default)]
+    workspace_theme: WorkspaceTheme,
     reduce_motion: bool,
     low_quality_preview: bool,
     #[serde(default)]
@@ -29,6 +31,7 @@ impl Settings {
     fn from_app(app: &MotionApp) -> Self {
         Self {
             theme: app.theme_mode,
+            workspace_theme: app.workspace_theme,
             reduce_motion: app.feed.reduced,
             low_quality_preview: app.low_quality_preview,
             preview_mode: app.preview_mode,
@@ -69,6 +72,7 @@ impl MotionApp {
         match Settings::read(&crate::server::projects_dir()) {
             Ok(p) => {
                 self.theme_mode = p.theme;
+                self.workspace_theme = p.workspace_theme;
                 self.preview_3d_mode = p.preview_3d_mode;
                 self.fly_controls = p.fly_controls.bounded();
                 self.feed.reduced = p.reduce_motion;
@@ -93,6 +97,7 @@ impl MotionApp {
     pub(super) fn persist_preferences(&mut self) {
         let Some(old) = &self.preferences else { return };
         if old.theme == self.theme_mode
+            && old.workspace_theme == self.workspace_theme
             && old.reduce_motion == self.feed.reduced
             && old.preview_mode == self.preview_mode
             && old.preview_3d_mode == self.preview_3d_mode
@@ -128,6 +133,7 @@ mod tests {
             s.save(&root).unwrap();
             assert!(Settings::read(&root).unwrap() == s);
         }
+        app.workspace_theme = WorkspaceTheme::Classic;
         app.preview_mode = crate::playback::Quality::Half;
         app.preview_3d_mode = crate::playback::Quality::Quarter;
         app.ram_limit_mib = Some(768);
@@ -144,7 +150,9 @@ mod tests {
             crate::playback::Quality::Quarter
         );
         assert!(Settings::read(&root).unwrap().fly_controls == app.fly_controls);
+        assert_eq!(Settings::read(&root).unwrap().workspace_theme, WorkspaceTheme::Classic);
         let mut legacy = serde_json::to_value(prefs).unwrap();
+        legacy.as_object_mut().unwrap().remove("workspace_theme");
         legacy.as_object_mut().unwrap().remove("fly_controls");
         legacy.as_object_mut().unwrap().remove("preview_3d_mode");
         legacy.as_object_mut().unwrap().remove("preview_mode");
@@ -154,6 +162,7 @@ mod tests {
             Settings::read(&root).unwrap().fly_controls == crate::spatial::FlyControls::default()
         );
         assert_eq!(Settings::read(&root).unwrap().ram_limit_mib, None);
+        assert_eq!(Settings::read(&root).unwrap().workspace_theme, WorkspaceTheme::Exocore);
         assert_eq!(
             Settings::read(&root).unwrap().preview_3d_mode,
             crate::playback::Quality::Auto

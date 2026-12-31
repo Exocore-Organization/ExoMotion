@@ -738,22 +738,32 @@ impl Model {
                 .all(|n| n.children().len() == 0 && n.skin().is_none())
             && file.animations().len() == 0
             && file.skins().len() == 0;
-        let key = |node: &gltf::Node<'_>| -> String {
-            let fallback = format!("Mesh {}", node.index());
-            let name = node
+        let key = |node: &gltf::Node<'_>| -> (Option<String>, usize) {
+            let Some(name) = node
                 .name()
                 .map(str::to_owned)
-                .or_else(|| node.mesh().and_then(|m| m.name().map(str::to_owned)))
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or(fallback);
+                .or_else(|| {
+                    node.mesh()
+                        .and_then(|m| m.name().map(str::to_owned))
+                        .filter(|s| !s.trim().is_empty())
+                })
+            else {
+                // A generated fallback like "Mesh 42" must never be
+                // interpreted as a repeated authored object name.
+                return (None, node.index());
+            };
             let clean = name.trim_end_matches(|c: char| {
                 c.is_ascii_digit() || c == '_' || c == '.' || c == '-' || c == ' '
             });
-            if clean.is_empty() {
-                name
-            } else {
-                clean.to_owned()
-            }
+            (
+                Some(if clean.is_empty() {
+                    name
+                } else {
+                    clean.to_owned()
+                }),
+                0,
+            )
         };
         let mut stack: Vec<(_, [[f32; 4]; 4], Option<usize>)> =
             roots.into_iter().map(|n| (n, identity, None)).collect();
@@ -762,7 +772,7 @@ impl Model {
             stack.sort_by_cached_key(|(n, _, _)| (key(n), n.index()));
             stack.reverse();
         }
-        let mut batch_key: Option<String> = None;
+        let mut batch_key: Option<(Option<String>, usize)> = None;
         let mut batch_sizes = Vec::<usize>::new();
         while let Some((node, parent, parent_part)) = stack.pop() {
             if !seen.insert(node.index()) || seen.len() > 4096 {
@@ -1690,7 +1700,18 @@ pub(crate) mod fixtures {
         doc["nodes"][0]["children"] = json!([299]);
         doc["scenes"][0]["nodes"] = json!((0..299).collect::<Vec<_>>());
         std::fs::write(&path, glb_from(&doc, bytes)).unwrap();
-        assert!(load(&[path]).unwrap_err().contains("Object count"));
+        assert!(load(&[path.clone()]).unwrap_err().contains("Object count"));
+        // Anonymous flat nodes have no evidence of logical repeat identity.
+        // The generated display name must not bypass the track limit.
+        let (mut unnamed, bytes) = scene(false);
+        unnamed["nodes"] = json!((0..300)
+            .map(|i| json!({"mesh":0,"translation":[i as f32*0.1,0.,0.]}))
+            .collect::<Vec<_>>());
+        unnamed["scenes"][0]["nodes"] = json!((0..300).collect::<Vec<_>>());
+        std::fs::write(&path, glb_from(&unnamed, bytes)).unwrap();
+        assert!(load(&[path])
+            .unwrap_err()
+            .contains("Static named group count"));
     }
     #[test]
     fn expanded_gltf_material_and_large_mesh_roundtrip() {

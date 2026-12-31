@@ -157,6 +157,12 @@ impl Packs {
         }
     }
     fn refresh(&mut self, ctx: &egui::Context) {
+        // Reopening/refreshing the library can reveal a same-version replacement.
+        // Discard texture results and negative thumbnail cache from old generations.
+        self.thumbs.clear();
+        self.lru.clear();
+        self.failed.clear();
+        self.thumb = None;
         self.selected = None;
         self.files.clear();
         self.query.clear();
@@ -165,6 +171,10 @@ impl Packs {
     }
     pub(super) fn reset(&mut self) {
         if self.task.is_none() {
+            self.thumbs.clear();
+            self.lru.clear();
+            self.failed.clear();
+            self.thumb = None;
             self.rows = None;
             self.selected = None;
             self.files.clear();

@@ -67,7 +67,7 @@ After the user chooses a template, `template_download` installs or updates that 
 
 ## Loose-folder catalog
 
-Keep legacy `exo.json` unchanged for older ExoMotion builds. Publish a companion `exo-folder.json` at the repository root with the same schema version. New builds merge matching exact IDs/folders only when the companion version is newer. A folder template can also be declared directly in `exo.json` when no legacy clients need it.
+Keep legacy `exo.json` unchanged for older ExoMotion builds. Publish a companion `exo-folder.json` at the repository root with the same schema version. New builds merge matching exact IDs/folders when the companion version is newer or when a same-version folder supersedes the legacy ZIP. A folder template can also be declared directly in `exo.json` when no legacy clients need it.
 
 Set `format: "folder"`, remove `archive` and `sha256`, use `project: "examples/native-project/project.xml"` (any safe relative directory is allowed), and provide exact `files` descriptors with relative path, byte count and SHA-256 for the thumbnail, guide, XML and every referenced native project asset (sibling images, videos, audio and fonts directories). The entry sizeBytes is their sum, at most 64 MiB. Duplicate, case-aliased, absolute, traversal, unreferenced project asset and unexpected starter paths are rejected. [exo-folder.example.json](exo-folder.example.json) describes the real Exocore folder starter version 1.1.0; recalculate digests for each publication.
 
@@ -90,3 +90,10 @@ MCP template_asset_list is offline. The compatibility name template_asset_downlo
 Home displays actual transferred bytes and integer percentage on the selected card. The total remains indeterminate until the resource index has been verified and reusable local files have been checked. For repairs and updates, only missing or changed network bytes count; verified reused files do not inflate the transfer. At 100% the download has finished, not the install: verification and atomic installation have separate status labels.
 
 MCP's read-only `template_download_status` accepts the same selected template `id` while the synchronous `template_download` is running in another request. It reports `phase`, `downloadedBytes`, `totalBytes`, and `percent`; totals/percent may be null when unknown or no transfer is needed. Status is process-local and reflects the current or last transaction. Only a successful download response and ready installed record indicate a completed installation.
+
+
+### Update and repair
+
+Templates checks GitHub metadata on first open and every five minutes while the page is visible, or immediately with Check updates. A higher stable release version or changed verified payload hashes at the same version shows Update available. Unrelated commits and older versions do not trigger a reinstall. Only the chosen pack is fetched. Update/Repair reuses independently verified unchanged files, repairs missing/corrupt files, and replaces the previous generation only after the new complete pack validates. Redownload full pack forces every selected pack file to transfer even when the version matches; use it to repair a legacy ZIP or request a fresh copy. Existing editable projects are never deleted or rewritten.
+
+MCP: call `template_refresh`, inspect `template_list` or `template_get` and select the exact ID; call `template_download` for the update or integrity repair. Add `"force":true` for explicit full redownload. The real transfer byte progress and transaction status are available from `template_download_status`. A failed update leaves the previous installed generation intact.

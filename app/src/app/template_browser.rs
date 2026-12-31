@@ -73,6 +73,7 @@ fn download_progress(ui: &mut Ui, status: &Value) {
 #[derive(Default)]
 pub(super) struct Browser {
     started: bool,
+    last_refresh: Option<std::time::Instant>,
     refresh_after_cache: bool,
     rows: Vec<Value>,
     task: Option<Task>,
@@ -88,6 +89,9 @@ impl Browser {
     fn start(&mut self, ctx: &egui::Context, op: &'static str, args: Value) {
         if self.task.is_some() {
             return;
+        }
+        if op == "template_refresh" {
+            self.last_refresh = Some(std::time::Instant::now());
         }
         let id = args["id"].as_str().map(str::to_owned);
         let previous_serial = id
@@ -115,12 +119,24 @@ impl Browser {
         }
     }
 
+    fn thumbnail_key(row: &Value) -> &str {
+        row["thumbnailKey"]
+            .as_str()
+            .or_else(|| row["version"].as_str())
+            .unwrap_or("")
+    }
     fn rows_from(&mut self, result: &Value) {
         if let Some(rows) = result["templates"].as_array() {
+            self.failed_images.retain(|id| {
+                let old = self.rows.iter().find(|r| r["id"] == *id);
+                let new = rows.iter().find(|r| r["id"] == *id);
+                old.zip(new)
+                    .is_some_and(|(a, b)| Self::thumbnail_key(a) == Self::thumbnail_key(b))
+            });
             self.rows = rows.clone();
-            self.thumbnails.retain(|id, (version, _)| {
+            self.thumbnails.retain(|id, (key, _)| {
                 rows.iter()
-                    .any(|row| row["id"] == *id && row["version"] == *version)
+                    .any(|row| row["id"] == *id && Self::thumbnail_key(row) == key)
             });
         }
     }
@@ -167,6 +183,13 @@ impl Browser {
                         return result["id"].as_str().map(str::to_owned);
                     }
                     if matches!(task.op, "template_download" | "template_delete") {
+                        if let Some(id) = task.id.as_ref() {
+                            self.thumbnails.remove(id);
+                            self.failed_images.remove(id);
+                            if self.thumb.as_ref().is_some_and(|t| &t.id == id) {
+                                self.thumb = None;
+                            }
+                        }
                         self.start(ctx, "template_list", json!({}));
                     }
                 }
@@ -186,6 +209,13 @@ impl Browser {
         if let Some(task) = self.thumb.take() {
             match task.rx.try_recv() {
                 Ok(Ok(image)) => {
+                    if !self
+                        .rows
+                        .iter()
+                        .any(|row| row["id"] == task.id && Self::thumbnail_key(row) == task.version)
+                    {
+                        return None;
+                    }
                     // Limit GPU memory even when a catalog contains hundreds of entries.
                     if self.thumbnails.len() >= 16 {
                         if let Some(key) = self.thumbnails.keys().next().cloned() {
@@ -205,18 +235,18 @@ impl Browser {
         None
     }
 
-    fn request_thumb(&mut self, ctx: &egui::Context, id: &str, version: &str) {
+    fn request_thumb(&mut self, ctx: &egui::Context, id: &str, key: &str) {
         if self.thumb.is_some()
             || self.task.is_some()
             || self.failed_images.contains(id)
-            || self.thumbnails.get(id).is_some_and(|(v, _)| v == version)
+            || self.thumbnails.get(id).is_some_and(|(v, _)| v == key)
             || cfg!(test)
         {
             return;
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let request = id.to_owned();
-        let expected_version = version.to_owned();
+        let expected_key = key.to_owned();
         let repaint = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("exo-template-image".into())
@@ -226,8 +256,12 @@ impl Browser {
                         "template_thumbnail",
                         &json!({"id":request}),
                     )?;
-                    if data["version"].as_str() != Some(expected_version.as_str()) {
-                        return Err("Thumbnail version changed; refresh catalog".into());
+                    if data["thumbnailKey"]
+                        .as_str()
+                        .or_else(|| data["version"].as_str())
+                        != Some(expected_key.as_str())
+                    {
+                        return Err("Thumbnail content changed; refresh catalog".into());
                     }
                     let url = data["data_url"].as_str().ok_or("No thumbnail")?;
                     let (_, encoded) = url.split_once(',').ok_or("Invalid thumbnail")?;
@@ -259,7 +293,7 @@ impl Browser {
         if spawned.is_ok() {
             self.thumb = Some(ThumbnailTask {
                 id: id.to_owned(),
-                version: version.to_owned(),
+                version: key.to_owned(),
                 rx,
             });
         } else {
@@ -317,6 +351,17 @@ impl Browser {
             if !cfg!(test) {
                 self.refresh_after_cache = true;
                 self.start(&ctx, "template_list", json!({}));
+            }
+        }
+        // Poll metadata only while Templates is visible, at most every five
+        // minutes; check-now remains available. No pack bytes are auto-fetched.
+        if !cfg!(test) && self.task.is_none() {
+            let interval = std::time::Duration::from_secs(300);
+            if self.last_refresh.is_some_and(|at| at.elapsed() >= interval) {
+                self.start(&ctx, "template_refresh", json!({}));
+            }
+            if let Some(at) = self.last_refresh {
+                ctx.request_repaint_after(interval.saturating_sub(at.elapsed()));
             }
         }
         ui.add_space(24.);
@@ -427,10 +472,11 @@ impl Browser {
                 || row["installedHasAssets"].as_bool().unwrap_or(false);
             let pack_ready = row["packReady"].as_bool().unwrap_or(!indexed && installed);
             let mut action = None;
+            let mut force_download = false;
             let mut details = false;
             let mut delete = false;
             let label = match status {
-                "installed" if indexed && !pack_ready => "Complete pack needed",
+                "installed" if !pack_ready => "Repair needed",
                 "installed" if indexed && pack_ready => "Ready offline",
                 "installed" => "Installed",
                 "update_available" => "Update available",
@@ -450,7 +496,8 @@ impl Browser {
                 for y in [-5.,0.,5.] {ui.painter().circle_filled(center+vec2(0.,y),1.7,p.text_muted);}
                 egui::Popup::menu(&menu).width(168.).show(|ui| {
                     if ui.button("Details").clicked() { details = true; ui.close(); }
-                    if ui.add_enabled(installed && indexed && self.task.is_none(),egui::Button::new("Verify / repair pack")).clicked() { action=Some("template_download");ui.close(); }
+                    if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Verify / repair pack")).clicked() { action=Some("template_download");force_download=row["packageFormat"]=="zip";ui.close(); }
+                    if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Redownload full pack")).clicked() { action=Some("template_download");force_download=true;ui.close(); }
                     if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Delete download")).clicked() { delete = true; ui.close(); }
                 });
                 ui.add_space(3.);
@@ -465,7 +512,7 @@ impl Browser {
                         ui.painter().image(tex.id(), image_rect, Rect::from_min_max(pos2(0.,0.),pos2(1.,1.)), Color32::WHITE);
                     } else {
                         widgets::paint_icon(ui.painter(), widgets::Icon::Media, Rect::from_center_size(rect.center(), Vec2::splat(24.)), p.text_muted);
-                        if ui.is_rect_visible(rect) { self.request_thumb(&ctx,id,version); }
+                        if ui.is_rect_visible(rect) { self.request_thumb(&ctx,id,Self::thumbnail_key(&row)); }
                     }
                     ui.vertical(|ui| {
                         ui.set_max_width((width-thumb_w-12.).max(60.));
@@ -481,7 +528,7 @@ impl Browser {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.;
                     let btn=match status {
-                        "installed" if indexed && !pack_ready=>("Complete pack","template_download"),
+                        "installed" if !pack_ready=>("Repair pack","template_download"),
                         "installed"=>("Use template","template_open"),
                         "update_available" if indexed=>("Update full pack","template_download"),
                         "update_available"=>("Update","template_download"),
@@ -489,6 +536,12 @@ impl Browser {
                         _=>("Download","template_download"),
                     };
                     if ui.add_enabled(self.task.is_none(),egui::Button::new(RichText::new(btn.0).color(p.upload_fg)).fill(p.upload_bg).min_size(vec2(114.,38.)).corner_radius(8)).clicked() {action=Some(btn.1);}
+                    if status=="installed" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Repair pack").min_size(vec2(100.,38.))).clicked() {
+                        action=Some("template_download");force_download=row["packageFormat"]=="zip";
+                    }
+                    if status == "update_available" && row["installedVersion"]==row["version"] {
+                        ui.label(RichText::new("Revised files · same version").size(12.).color(p.accent_dark));
+                    }
                     if status == "update_available" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Use installed").min_size(vec2(102.,38.))).clicked() {
                         action=Some("template_open");
                     }
@@ -536,7 +589,12 @@ impl Browser {
                 self.confirm_delete = Some((id.to_owned(), name.to_owned()));
             }
             if let Some(op) = action {
-                self.start(&ctx, op, json!({"id":id}));
+                let args = if op == "template_download" && force_download {
+                    json!({"id":id,"force":true})
+                } else {
+                    json!({"id":id})
+                };
+                self.start(&ctx, op, args);
             }
             ui.add_space(8.);
         }
@@ -607,6 +665,43 @@ mod tests {
                 );
                 output.drop_without_applying_deltas();
             }
+        }
+    }
+
+    #[test]
+    fn revised_template_and_repair_actions_render_at_phone_and_desktop_widths() {
+        let mut browser = Browser::default();
+        browser.rows_from(&json!({"templates":[
+            {"id":"source/revised","name":"Revised Pack","version":"2.0.0","installedVersion":"2.0.0","status":"update_available","hasAssets":true,"packReady":true,"thumbnailKey":"new"},
+            {"id":"source/installed","name":"Installed Pack","version":"1.0.0","installedVersion":"1.0.0","status":"installed","hasAssets":true,"packReady":true,"thumbnailKey":"same"}
+        ]}));
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for width in [360., 960.] {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 1000.))),
+                    ..Default::default()
+                },
+                |ui| {
+                    browser.render(ui, "");
+                },
+            );
+            for text in [
+                "Update full pack",
+                "Use installed",
+                "Revised files · same version",
+                "Repair pack",
+            ] {
+                assert!(
+                    output
+                        .shapes
+                        .iter()
+                        .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==text)),
+                    "missing {text} at {width}"
+                );
+            }
+            output.drop_without_applying_deltas();
         }
     }
 

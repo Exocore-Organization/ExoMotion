@@ -653,6 +653,67 @@ impl Panel {
             self.load();
         }
         let busy = self.worker.is_some();
+        if !self.profiles.is_empty() && !self.adding {
+            card(ui, |ui| {
+                section(ui, "All account credits");
+                if let Some(summary) = &self.overview {
+                    if summary.verified_workspaces > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} remaining / {} limit",
+                                summary.total_remaining, summary.total_limit
+                            ))
+                            .size(20.)
+                            .strong()
+                            .color(theme::palette().accent_dark),
+                        );
+                        secondary(
+                            ui,
+                            format!(
+                                "{} used · {} verified workspace(s)",
+                                summary.total_used, summary.verified_workspaces
+                            ),
+                        );
+                        usage_bar(ui, summary.total_used, summary.total_limit);
+                    } else {
+                        secondary(
+                            ui,
+                            "No verified workspace totals available. Check each key individually.",
+                        );
+                    }
+                    if summary.unverified_profiles > 0 {
+                        secondary(
+                            ui,
+                            format!(
+                                "{} key(s) excluded: identity or quota unavailable.",
+                                summary.unverified_profiles
+                            ),
+                        );
+                    }
+                    if summary.inconsistent_workspaces > 0 {
+                        secondary(
+                            ui,
+                            "Shared workspace snapshots differ; conservative totals shown.",
+                        );
+                    }
+                    secondary(
+                        ui,
+                        "Verified distinct workspaces only; not a pooled spendable balance.",
+                    );
+                    secondary(ui, "Consolidated billing may share credits.");
+                } else {
+                    secondary(
+                        ui,
+                        "Refresh for combined quota across verified, distinct workspaces.",
+                    );
+                }
+                if secondary_button(ui, "Refresh all account usage", !busy).clicked() {
+                    self.start(ui.ctx(), move || {
+                        Ok(ResultData::Overview(api::quota_overview(false)?))
+                    });
+                }
+            });
+        }
         if self.adding {
             self.key_form(ui, busy);
         } else if primary(
@@ -826,63 +887,6 @@ impl Panel {
                     .clicked()
                 {
                     self.delete_pending = Some(profile.id.clone());
-                }
-            });
-        }
-        if !self.profiles.is_empty() {
-            card(ui, |ui| {
-                section(ui, "Included credits");
-                if let Some(summary) = &self.overview {
-                    if summary.verified_workspaces > 0 {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} remaining / {} total",
-                                summary.total_remaining, summary.total_limit
-                            ))
-                            .size(20.)
-                            .strong()
-                            .color(theme::palette().accent_dark),
-                        );
-                        secondary(
-                            ui,
-                            format!(
-                                "{} used · {} verified workspace(s)",
-                                summary.total_used, summary.verified_workspaces
-                            ),
-                        );
-                        usage_bar(ui, summary.total_used, summary.total_limit);
-                    } else {
-                        secondary(
-                            ui,
-                            "No verified workspace totals available. Check each key individually.",
-                        );
-                    }
-                    if summary.unverified_profiles > 0 {
-                        secondary(
-                            ui,
-                            format!(
-                                "{} key(s) excluded: identity or quota unavailable.",
-                                summary.unverified_profiles
-                            ),
-                        );
-                    }
-                    if summary.inconsistent_workspaces > 0 {
-                        secondary(
-                            ui,
-                            "Shared workspace snapshots differ; conservative totals shown.",
-                        );
-                    }
-                    secondary(ui, summary.note);
-                } else {
-                    secondary(
-                        ui,
-                        "Refresh for combined quota across verified, distinct workspaces.",
-                    );
-                }
-                if secondary_button(ui, "Refresh all account quotas", !busy).clicked() {
-                    self.start(ui.ctx(), move || {
-                        Ok(ResultData::Overview(api::quota_overview(false)?))
-                    });
                 }
             });
         }
@@ -1368,6 +1372,48 @@ mod tests {
                             next_reset_local: Some(api::reset_label(1801285536)),
                         }),
                     );
+                    let first = panel
+                        .account_info
+                        .get("mock-1")
+                        .unwrap()
+                        .as_ref()
+                        .unwrap()
+                        .clone();
+                    let second = api::Quota {
+                        tier: "starter".into(),
+                        used: 2000,
+                        limit: 30000,
+                        remaining: 28000,
+                        overage_disabled: true,
+                        next_reset_unix: None,
+                        next_reset_local: None,
+                    };
+                    panel
+                        .account_info
+                        .insert("mock-2".into(), Ok(second.clone()));
+                    panel.overview = Some(api::QuotaOverview {
+                        profiles: panel
+                            .profiles
+                            .iter()
+                            .zip([first, second])
+                            .map(|(p, q)| api::QuotaRow {
+                                profile_id: p.id.clone(),
+                                label: p.label.clone(),
+                                mcp_enabled: p.mcp_enabled,
+                                quota: Some(q),
+                                shared_with: None,
+                                counted_in_total: true,
+                                error: None,
+                            })
+                            .collect(),
+                        verified_workspaces: 2,
+                        total_limit: 40000,
+                        total_used: 3051,
+                        total_remaining: 36949,
+                        unverified_profiles: 0,
+                        inconsistent_workspaces: 0,
+                        note: "QA example only; distinct simulated workspaces.",
+                    });
                     panel.status = "QA example • simulated quota data".into();
                 }
                 let mut textures = std::collections::HashMap::<
@@ -1484,7 +1530,7 @@ mod tests {
 ",
             );
             assert!(
-                text.contains("Included credits")
+                text.contains("All account credits")
                     && text.contains("8949")
                     && text.contains("10000")
                     && text.contains("key-specific cap unavailable")
@@ -1492,6 +1538,7 @@ mod tests {
                 "{text}"
             );
             assert!(!text.contains("sk_"));
+            assert!(text.find("All account credits").unwrap() < text.find("Primary").unwrap());
         }
     }
 }

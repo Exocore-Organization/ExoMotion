@@ -46,9 +46,9 @@ impl Model {
             .iter()
             .enumerate()
             .filter_map(|(i, p)| {
-                let linked = p.parent.is_some() || self.parts.iter().any(|c| c.parent == Some(i));
-                (!p.group && !p.hidden && !hidden[i] && visible[i] != u16::MAX && linked)
-                    .then_some(i)
+                // Unlinked imported meshes still have authored editable
+                // pivots; draw their dots without inventing parent links.
+                (!p.group && !p.hidden && !hidden[i] && visible[i] != u16::MAX).then_some(i)
             })
             .collect()
     }
@@ -417,6 +417,7 @@ mod tests {
         assert_eq!(again.parts, m.parts);
         assert_eq!(again.editable_joints(None).len(), original.parts.len());
         assert_eq!(original.editable_joints(None).len(), original.parts.len());
+        assert_eq!(Model::cube().editable_joints(None), vec![0]);
     }
 
     #[test]

@@ -84,3 +84,9 @@ template_list/get return packReady for the installed local version, plus packFil
 Open Add → Packs in the main editor or + Add → Template Packs inside 3D Studio. The offline shelf lists only complete verified installed packs. Native GLB/BLEND imports, supported images/video and timeline audio use the existing native media/model import paths; they do not fetch individual resources. Reference images are distinguished from editable models. Documents and executable source are not insertable media.
 
 MCP template_asset_list is offline. The compatibility name template_asset_download stages one exact locally verified resource using stage_model=true or stage_media=true; it never accesses the network. template_asset_read returns exact local markdown/JSON up to 128 KiB. For missing or corrupt resources, repair the full pack from Home or template_download. Legacy ZIP templates without a resource index remain usable as native templates.
+
+### Download progress
+
+Home displays actual transferred bytes and integer percentage on the selected card. The total remains indeterminate until the resource index has been verified and reusable local files have been checked. For repairs and updates, only missing or changed network bytes count; verified reused files do not inflate the transfer. At 100% the download has finished, not the install: verification and atomic installation have separate status labels.
+
+MCP's read-only `template_download_status` accepts the same selected template `id` while the synchronous `template_download` is running in another request. It reports `phase`, `downloadedBytes`, `totalBytes`, and `percent`; totals/percent may be null when unknown or no transfer is needed. Status is process-local and reflects the current or last transaction. Only a successful download response and ready installed record indicate a completed installation.

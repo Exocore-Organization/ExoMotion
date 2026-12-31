@@ -1198,6 +1198,9 @@ pub(crate) fn template_cached_media_open(
 ) -> Result<(String, Vec<u8>), String> {
     templates::cached_media_open(id, path)
 }
+pub(crate) fn template_download_status(id: &str) -> Value {
+    templates::download_status(id)
+}
 pub(crate) fn template_action(name: &str, args: &Value) -> Result<Value, String> {
     if !templates::handles(name) {
         return Err("Unknown template action".into());

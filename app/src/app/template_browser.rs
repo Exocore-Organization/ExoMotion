@@ -9,6 +9,8 @@ use std::sync::mpsc::{self, Receiver};
 type Reply = Result<Value, String>;
 struct Task {
     op: &'static str,
+    id: Option<String>,
+    previous_serial: Option<u64>,
     rx: Receiver<Reply>,
 }
 struct ThumbnailTask {
@@ -16,6 +18,58 @@ struct ThumbnailTask {
     version: String,
     rx: Receiver<Result<egui::ColorImage, String>>,
 }
+/// Real staged bytes reported by the whole-pack transaction. On compact
+/// screens the two lines keep the phase and byte counter readable.
+fn download_progress(ui: &mut Ui, status: &Value) {
+    let p = theme::palette();
+    let phase = status["phase"].as_str().unwrap_or("preparing");
+    let n = status["downloadedBytes"].as_u64().unwrap_or(0);
+    let total = status["totalBytes"].as_u64();
+    let pct = status["percent"].as_u64();
+    let title = match phase {
+        "verifying" => "Verifying pack…",
+        "installing" => "Installing verified pack…",
+        "complete" => "Pack ready offline",
+        "failed" => "Download or installation failed",
+        "downloading" => "Downloading full pack…",
+        _ => "Preparing download…",
+    };
+    ui.label(RichText::new(title).size(13.).color(p.text));
+    if let (Some(total), Some(percent)) = (total.filter(|n| *n > 0), pct) {
+        ui.label(
+            RichText::new(format!(
+                "{percent}%  ·  {:.2} / {:.2} MB downloaded",
+                n as f64 / 1_000_000.,
+                total as f64 / 1_000_000.
+            ))
+            .size(12.)
+            .color(p.text_muted),
+        );
+        ui.add(
+            egui::ProgressBar::new(percent as f32 / 100.)
+                .desired_width(ui.available_width().max(1.))
+                .fill(p.accent_dark),
+        );
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            if !matches!(phase, "complete" | "failed") {
+                ui.spinner();
+            }
+            let label = if total == Some(0) {
+                "No new download needed; using verified files.".to_owned()
+            } else if n > 0 {
+                format!(
+                    "{:.2} MB downloaded · calculating total",
+                    n as f64 / 1_000_000.
+                )
+            } else {
+                "Waiting for verified pack size…".to_owned()
+            };
+            ui.label(RichText::new(label).size(12.).color(p.text_muted));
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Browser {
     started: bool,
@@ -35,6 +89,10 @@ impl Browser {
         if self.task.is_some() {
             return;
         }
+        let id = args["id"].as_str().map(str::to_owned);
+        let previous_serial = id
+            .as_ref()
+            .and_then(|id| crate::server::template_download_status(id)["serial"].as_u64());
         let (tx, rx) = mpsc::sync_channel(1);
         let repaint = ctx.clone();
         let result = std::thread::Builder::new()
@@ -44,7 +102,14 @@ impl Browser {
                 repaint.request_repaint();
             });
         match result {
-            Ok(_) => self.task = Some(Task { op, rx }),
+            Ok(_) => {
+                self.task = Some(Task {
+                    op,
+                    id,
+                    previous_serial,
+                    rx,
+                })
+            }
             Err(error) => self.notice = format!("Could not start: {error}"),
         }
     }
@@ -283,11 +348,28 @@ impl Browser {
         );
         #[cfg(target_os = "android")]
         ui.label(RichText::new("Private downloads survive updates. Clearing app data or uninstalling removes them; export projects you want to keep.").size(12.).color(p.text_muted));
-        if let Some(task) = self.task.as_ref() {
+        let active_download = self
+            .task
+            .as_ref()
+            .filter(|task| task.op == "template_download")
+            .and_then(|task| {
+                let id = task.id.clone()?;
+                let mut status = crate::server::template_download_status(&id);
+                if status["serial"].as_u64() == task.previous_serial {
+                    status = json!({"phase":"preparing"});
+                }
+                // Up to 10 refreshes per second, only while a transfer is active.
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                Some((id, status))
+            });
+        if let Some(task) = self
+            .task
+            .as_ref()
+            .filter(|task| task.op != "template_download")
+        {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(match task.op {
-                    "template_download" => "Downloading full pack and verifying every file…",
                     "template_open" => "Preparing editable project...",
                     "template_delete" => "Removing download...",
                     "template_refresh" => "Checking template repositories...",
@@ -317,6 +399,14 @@ impl Browser {
             })
             .cloned()
             .collect();
+        if let Some((id, status)) = &active_download {
+            if !visible
+                .iter()
+                .any(|row| row["id"].as_str() == Some(id.as_str()))
+            {
+                download_progress(ui, status);
+            }
+        }
         if visible.is_empty() && self.task.is_none() {
             egui::Frame::new().fill(p.panel).corner_radius(10).inner_margin(14).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -411,6 +501,12 @@ impl Browser {
                         ui.label(RichText::new(format!("{:.2} MB",bytes as f64 / 1_000_000.)).size(12.).color(p.text_muted));
                     }
                 });
+                if let Some((active,status))=&active_download {
+                    if active == id {
+                        ui.add_space(6.);
+                        download_progress(ui,status);
+                    }
+                }
                 if self.expanded.as_deref() == Some(id) {
                     ui.separator();
                     ui.label(RichText::new(format!("Source: {}",row["source"].as_str().unwrap_or("Unknown"))).size(12.).color(p.text_muted));
@@ -469,6 +565,49 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn template_download_progress_labels_render_at_phone_and_desktop_widths() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        for width in [360., 960.] {
+            for (status, expected) in [
+                (
+                    json!({"phase":"downloading","downloadedBytes":16_890_000,"totalBytes":35_940_000,"percent":46}),
+                    "46%  ·  16.89 / 35.94 MB downloaded",
+                ),
+                (
+                    json!({"phase":"preparing","downloadedBytes":1_020_000}),
+                    "1.02 MB downloaded · calculating total",
+                ),
+                (
+                    json!({"phase":"verifying","downloadedBytes":35_940_000,"totalBytes":35_940_000,"percent":100}),
+                    "Verifying pack…",
+                ),
+                (
+                    json!({"phase":"installing","downloadedBytes":35_940_000,"totalBytes":35_940_000,"percent":100}),
+                    "Installing verified pack…",
+                ),
+            ] {
+                let output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(pos2(0., 0.), vec2(width, 600.))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        download_progress(ui, &status);
+                    },
+                );
+                assert!(
+                    output.shapes.iter().any(
+                        |s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==expected)
+                    ),
+                    "missing {expected} at {width}"
+                );
+                output.drop_without_applying_deltas();
+            }
+        }
+    }
 
     #[test]
     fn catalog_rows_are_filtered_and_render_real_metadata() {

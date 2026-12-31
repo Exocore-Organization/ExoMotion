@@ -328,7 +328,18 @@ impl Studio {
             egui::ScrollArea::vertical()
                 .max_height((ui.ctx().content_rect().height() - 75.).max(150.))
                 .show(ui, |ui| {
-                    ui.small("OBJECTS");
+                    ui.horizontal(|ui| {
+                        ui.small("OBJECTS");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            // Keep the existing explicit, confirmed discard
+                            // reachable even in a short mobile Tools popup.
+                            // Back and Done retain the save behavior.
+                            if ui.small_button("Discard draft…").clicked() {
+                                self.discard_confirm = true;
+                                ui.close();
+                            }
+                        });
+                    });
                     if action(ui, Icon::Multi, "Select parts").clicked() {
                         self.toggle_part(self.active);
                         self.track_reveal = true;
@@ -374,11 +385,6 @@ impl Studio {
                             self.open_appearance(s, tab);
                             ui.close();
                         }
-                    }
-                    ui.separator();
-                    if action(ui, Icon::Delete, "Discard draft…").clicked() {
-                        self.discard_confirm = true;
-                        ui.close();
                     }
                 });
         });

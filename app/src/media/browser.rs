@@ -28,6 +28,7 @@ pub(crate) struct Browser {
     template_models: Option<Vec<(String, String, String)>>,
     template_query: String,
     template_models_error: Option<String>,
+    packs: super::template_resources::Packs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -167,6 +168,28 @@ impl Browser {
     pub(crate) fn pick_model(&mut self, ctx: &egui::Context) {
         self.error = None;
         self.picker.model(ctx);
+    }
+    pub(crate) fn reset_template_packs(&mut self) {
+        self.packs.reset();
+    }
+    /// Returns true after a resource is selected; Studio closes the resource shelf
+    /// while the normal background media picker inserts it into the same draft.
+    pub(crate) fn template_packs(&mut self, ui: &mut egui::Ui, scene: Option<f32>) -> bool {
+        let busy = self.picker.busy();
+        if let Some(choice) = self.packs.render(ui, scene.is_some(), busy) {
+            self.error = None;
+            self.picker.template_resource(ui.ctx(), choice, scene);
+            self.packs.reset();
+            return true;
+        }
+        if let Some(error) = &self.error {
+            ui.label(
+                egui::RichText::new(error)
+                    .size(12.)
+                    .color(theme::palette().text_muted),
+            );
+        }
+        false
     }
     pub(crate) fn template_models_menu(&mut self, ui: &mut egui::Ui) {
         ui.menu_button("Downloaded template models", |ui| {

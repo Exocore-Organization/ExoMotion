@@ -3,6 +3,7 @@
 mod browser;
 pub(crate) mod mp4;
 mod picker;
+mod template_resources;
 mod video;
 
 pub(crate) use browser::{overlay, poll, tray, Browser};
@@ -17,7 +18,7 @@ use exomotion_shared::project::{Clip, MediaKind, MediaRef, Rational, Track, Trac
 use image::ImageDecoder;
 use std::{io::Cursor, sync::Arc};
 
-const LIMIT: usize = 20 * 1024 * 1024;
+pub(crate) const LIMIT: usize = 20 * 1024 * 1024;
 const VIDEO: &str = "data:video/mp4;base64,";
 const SIZE_ERROR: &str = "Choose a file between 1 byte and 20 MiB";
 

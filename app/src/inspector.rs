@@ -235,6 +235,7 @@ pub(crate) fn panel_title(state: &EditorState) -> &str {
             AddSubTab::Scene => "3D",
             AddSubTab::Media => "Media",
             AddSubTab::Template => "Template",
+            AddSubTab::Packs => "Resource packs",
             AddSubTab::Audio => "Audio",
         };
     }
@@ -5435,6 +5436,9 @@ fn add_layer(ui: &mut egui::Ui, state: &mut EditorState) {
                     state.tab = InspectorTab::EditShape;
                 }
             }
+        }
+        AddSubTab::Packs => {
+            state.media_browser.template_packs(ui, None);
         }
         AddSubTab::Media | AddSubTab::Audio => crate::media::tray(ui, state),
     }

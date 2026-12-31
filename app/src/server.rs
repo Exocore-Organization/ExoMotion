@@ -1185,6 +1185,16 @@ pub(crate) fn template_cached_model_open(
 ) -> Result<(String, crate::spatial::Model), String> {
     templates::cached_model_open(id, path)
 }
+#[cfg(test)]
+pub(crate) fn seed_resource_pack(source: &Path) -> Result<(String, Vec<String>), String> {
+    templates::seed_resource_pack(source)
+}
+pub(crate) fn template_cached_media_open(
+    id: &str,
+    path: &str,
+) -> Result<(String, Vec<u8>), String> {
+    templates::cached_media_open(id, path)
+}
 pub(crate) fn template_action(name: &str, args: &Value) -> Result<Value, String> {
     if !templates::handles(name) {
         return Err("Unknown template action".into());

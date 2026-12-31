@@ -1327,12 +1327,16 @@ fn add(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         (AddSubTab::Audio, Icon::Music, "Audio"),
         (AddSubTab::Object, Icon::Null, "Object"),
         (AddSubTab::Scene, Icon::Polygon, "3D"),
-        (AddSubTab::Template, Icon::Template, "Template"),
+        (AddSubTab::Template, Icon::Template, "Text FX"),
+        (AddSubTab::Packs, Icon::Layers, "Packs"),
     ]
     .into_iter()
     .enumerate()
     {
-        if tile(ui, cell(top, 6, i), icon, label, s.add_tab == tab) {
+        if tile(ui, cell(top, 7, i), icon, label, s.add_tab == tab) {
+            if tab == AddSubTab::Packs {
+                s.media_browser.reset_template_packs();
+            }
             s.add_tab = tab;
         }
     }

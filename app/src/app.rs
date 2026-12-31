@@ -2996,6 +2996,57 @@ impl MotionApp {
             crate::spatial::workspace(root_ui, state, &mut self.fly_controls);
             return;
         }
+        if state.tab == InspectorTab::Add
+            && state.add_tab == state::AddSubTab::Packs
+            && state.inspector_open
+        {
+            state.playing = false;
+            let mut back = ctx.input(|i| {
+                i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::BrowserBack)
+            }) && !ctx.egui_wants_keyboard_input();
+            let palette = theme::palette();
+            root_ui
+                .painter()
+                .rect_filled(root_ui.max_rect(), 0., palette.surface);
+            let chosen = egui::Frame::new()
+                .inner_margin(12)
+                .show(root_ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        back |= ui
+                            .add(egui::Button::new("‹ Editor").min_size(Vec2::new(66., 36.)))
+                            .clicked();
+                        ui.label(
+                            RichText::new("Template resources")
+                                .strong()
+                                .size(19.)
+                                .color(palette.text),
+                        );
+                    });
+                    ui.label(
+                        RichText::new("Insert resources into your current project.")
+                            .size(12.)
+                            .color(palette.text_muted),
+                    );
+                    ui.add_space(6.);
+                    if back {
+                        return false;
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("native-2d-template-packs")
+                        .show(ui, |ui| state.media_browser.template_packs(ui, None))
+                        .inner
+                })
+                .inner;
+            if back {
+                state.add_tab = state::AddSubTab::Shape;
+                return;
+            }
+            if chosen {
+                state.add_tab = state::AddSubTab::Shape;
+            }
+            return;
+        }
         crate::fonts::poll(ctx, state);
         crate::inspector::effect_browser::Trial::show(ctx, state);
         let editor_width = root_ui.available_width();
@@ -3290,10 +3341,14 @@ impl MotionApp {
                                     (AddSubTab::Object, Icon::Null, "Object"),
                                     (AddSubTab::Scene, Icon::Polygon, "3D"),
                                     (AddSubTab::Template, Icon::Template, "Template"),
+                                    (AddSubTab::Packs, Icon::Layers, "Packs"),
                                 ] {
                                     if widgets::tab_button(ui, icon, label, state.add_tab == tab)
                                         .clicked()
                                     {
+                                        if tab == AddSubTab::Packs {
+                                            state.media_browser.reset_template_packs();
+                                        }
                                         state.add_tab = tab;
                                     }
                                 }
@@ -7460,6 +7515,153 @@ mod editor_checks {
                 .save(out.join(format!("studio-{width}.png")))
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn installed_template_packs_insert_native_media_and_model_on_phone() {
+        let Some(source) =
+            std::env::var_os("EXOMOTION_LOOSE_FIXTURE_DIR").map(std::path::PathBuf::from)
+        else {
+            return;
+        };
+        crate::server::with_temporary_library(|| {
+            let (id, requests) = crate::server::seed_resource_pack(&source).unwrap();
+            assert_eq!(
+                requests.len(),
+                7,
+                "four starter files, index and two individually selected resources"
+            );
+            assert!(crate::server::template_cached_media_open(&id, "../outside.png").is_err());
+            assert!(crate::server::template_cached_media_open(
+                &id,
+                "characters/previews/neutral_bases.jpg"
+            )
+            .is_err());
+            let (name, bytes) = crate::server::template_cached_media_open(
+                &id,
+                "worlds/textures/Cafe_Cream_Plaster_base.png",
+            )
+            .unwrap();
+            assert_eq!(name, "Cafe_Cream_Plaster_base.png");
+            assert!(image::load_from_memory(&bytes).is_ok());
+            let ctx = egui::Context::default();
+            ctx.set_os(egui::os::OperatingSystem::Android);
+            theme::apply(&ctx);
+            let size = Vec2::new(390., 820.);
+            let mut app = editor();
+            let st = app.editor.as_mut().unwrap();
+            st.tab = InspectorTab::Add;
+            st.add_tab = state::AddSubTab::Shape;
+            st.inspector_open = true;
+            app.inspector_selection = st.selected_layer.clone();
+            let count = st.layers.len();
+            let tap = |app: &mut MotionApp, label: &str| {
+                let p = phone_label(&ctx, app, size, label);
+                phone_gesture(&ctx, app, size, p, p);
+            };
+            let wait_label = |app: &mut MotionApp, label: &str| {
+                for _ in 0..120 {
+                    if render_size(&ctx, app, size, vec![])
+                        .iter()
+                        .any(|(s, _)| s == label)
+                    {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                panic!("Resource label not reached: {label}");
+            };
+            let capture = |app: &mut MotionApp, name: &str| {
+                let Some(out) =
+                    std::env::var_os("EXO_RESOURCE_SCREENSHOTS").map(std::path::PathBuf::from)
+                else {
+                    return;
+                };
+                std::fs::create_dir_all(&out).unwrap();
+                let capture_ctx = egui::Context::default();
+                capture_ctx.set_os(egui::os::OperatingSystem::Android);
+                theme::apply(&capture_ctx);
+                let frame = capture_ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                        ..Default::default()
+                    },
+                    |ui| app.editor_ui(ui, &capture_ctx, 0.016),
+                );
+                let mut textures = std::collections::HashMap::new();
+                for (&id, deltas) in &frame.textures_delta.set {
+                    let egui::ImageData::Color(im) = &deltas[0].image;
+                    textures.insert(id, im.clone());
+                }
+                let meshes = capture_ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                exomotion_raster::compose(&mut pixels, [0, 0, 0, 255], &meshes, &textures).unwrap();
+                frame.drop_without_applying_deltas();
+                pixels.save(out.join(name)).unwrap();
+            };
+            for _ in 0..3 {
+                render_size(&ctx, &mut app, size, vec![]);
+            }
+            tap(&mut app, "Packs");
+            wait_label(&mut app, "Refresh");
+            tap(&mut app, "Refresh");
+            wait_label(&mut app, "Browse resources");
+            tap(&mut app, "Browse resources");
+            wait_label(&mut app, "Images");
+            tap(&mut app, "Images");
+            // The image shelf is populated by the actual installed index, including unsaved files.
+            wait_label(&mut app, "Cafe_Cream_Plaster_base.png");
+            capture(&mut app, "packs-2d-all.png");
+            tap(&mut app, "Saved only");
+            wait_label(&mut app, "Add image/media");
+            capture(&mut app, "packs-2d.png");
+            tap(&mut app, "Add image/media");
+            for _ in 0..120 {
+                render_size(&ctx, &mut app, size, vec![]);
+                if app.editor.as_ref().unwrap().layers.len() > count {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            let st = app.editor.as_mut().unwrap();
+            assert_eq!(st.layers.len(), count + 1);
+            assert!(st
+                .layers
+                .iter()
+                .any(|l| l.name == "Cafe_Cream_Plaster_base.png"));
+            let count = st.layers.len();
+            crate::spatial::open_import(st, "New scene".into(), crate::spatial::Model::default());
+            tap(&mut app, "+ Add");
+            tap(&mut app, "Template Packs");
+            wait_label(&mut app, "Refresh");
+            tap(&mut app, "Refresh");
+            wait_label(&mut app, "Browse resources");
+            tap(&mut app, "Browse resources");
+            wait_label(&mut app, "Props");
+            tap(&mut app, "Props");
+            tap(&mut app, "Saved only");
+            wait_label(&mut app, "Add model");
+            capture(&mut app, "packs-3d.png");
+            tap(&mut app, "Add model");
+            for _ in 0..120 {
+                render_size(&ctx, &mut app, size, vec![]);
+                if !app.editor.as_ref().unwrap().media_browser.busy() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            wait_label(&mut app, "Done");
+            tap(&mut app, "Done");
+            let st = app.editor.as_ref().unwrap();
+            assert_eq!(st.layers.len(), count + 1);
+            let model = st.layers.iter().find_map(|l| l.model.as_ref()).unwrap();
+            assert!(
+                crate::spatial::bridge::stats(model)["triangles"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+        });
     }
 
     #[test]

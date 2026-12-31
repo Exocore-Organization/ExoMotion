@@ -292,6 +292,61 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
         s.studio = Some(st);
         return;
     }
+    if st.kit.page == "Template Packs" {
+        st.seq.playing = None;
+        if !busy
+            && ctx.input(|i| {
+                i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::BrowserBack)
+            })
+            && !ctx.egui_wants_keyboard_input()
+        {
+            st.kit.page = "";
+        }
+        let chosen = egui::Frame::new()
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new("‹ 3D Studio").min_size(Vec2::new(88., 36.)),
+                        )
+                        .clicked()
+                    {
+                        st.kit.page = "";
+                    }
+                    ui.label(
+                        egui::RichText::new("Template resources")
+                            .strong()
+                            .size(19.)
+                            .color(p.text),
+                    );
+                });
+                ui.label(
+                    egui::RichText::new("Add editable models or picture planes to this scene.")
+                        .size(12.)
+                        .color(p.text_muted),
+                );
+                ui.add_space(6.);
+                if st.kit.page.is_empty() {
+                    return false;
+                }
+                egui::ScrollArea::vertical()
+                    .id_salt("native-3d-template-packs")
+                    .show(ui, |ui| {
+                        s.media_browser.template_packs(ui, Some(st.seq.time()))
+                    })
+                    .inner
+            })
+            .inner;
+        if chosen {
+            st.kit.page = "";
+        }
+        st.end_input(&ctx);
+        s.studio = Some(st);
+        return;
+    }
     if !st.kit.page.is_empty() {
         st.seq.playing = None;
         st.dialog(ui);
@@ -344,6 +399,7 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                         "Character",
                         "Shapes & Draw",
                         "My Models",
+                        "Template Packs",
                     ] {
                         if ui
                             .add_sized([124., 32.], egui::Button::new(label))
@@ -353,6 +409,10 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                                 "Media" => {
                                     st.seq.playing = None;
                                     s.media_browser.pick_scene_media(&ctx, st.seq.time());
+                                }
+                                "Template Packs" => {
+                                    s.media_browser.reset_template_packs();
+                                    st.kit.page = label;
                                 }
                                 "Shapes & Draw" | "My Models" => st.kit.page = label,
                                 "Cube" => st.add(Model::cube()),
@@ -367,7 +427,6 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                             ui.close();
                         }
                     }
-                    s.media_browser.template_models_menu(ui);
                 });
                 quality_button(ui);
             });

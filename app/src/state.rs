@@ -1282,6 +1282,7 @@ pub enum AddSubTab {
     Audio,
     Media,
     Template,
+    Packs,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

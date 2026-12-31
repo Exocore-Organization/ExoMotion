@@ -10,6 +10,23 @@ pub(super) enum Pick {
     Library(Vec<Item>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ResourceKind {
+    Model,
+    Visual,
+    Audio,
+}
+impl ResourceKind {
+    pub(super) fn from_path(path: &str) -> Option<Self> {
+        let ext = path.rsplit_once('.')?.1.to_ascii_lowercase();
+        match ext.as_str() {
+            "glb" | "blend" => Some(Self::Model),
+            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "mp4" => Some(Self::Visual),
+            "mp3" | "m4a" => Some(Self::Audio),
+            _ => None,
+        }
+    }
+}
 type ResultItem = Result<Option<Pick>, String>;
 #[derive(Default)]
 pub(crate) struct Picker {
@@ -58,6 +75,64 @@ impl Picker {
                 std::panic::catch_unwind(|| crate::server::template_cached_model_open(&id, &path))
                     .unwrap_or_else(|_| Err("Unable to read downloaded template model".into()))
                     .map(|(name, model)| Some(Pick::Model(name, model)));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+    pub(super) fn template_resource(
+        &mut self,
+        ctx: &egui::Context,
+        choice: super::template_resources::Choice,
+        scene: Option<f32>,
+    ) {
+        if self.busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = std::panic::catch_unwind(|| -> ResultItem {
+                let super::template_resources::Choice {
+                    id,
+                    path,
+                    kind,
+                    downloaded,
+                } = choice;
+                if ResourceKind::from_path(&path) != Some(kind) {
+                    return Err("Unsupported resource".into());
+                }
+                if kind == ResourceKind::Audio && scene.is_some() {
+                    return Err("Insert audio on the main timeline".into());
+                }
+                if !downloaded {
+                    crate::server::template_action(
+                        "template_asset_download",
+                        &serde_json::json!({"id":id,"path":path}),
+                    )?;
+                }
+                let picked = match kind {
+                    ResourceKind::Model => {
+                        let (name, model) = crate::server::template_cached_model_open(&id, &path)?;
+                        Pick::Model(name, model)
+                    }
+                    ResourceKind::Visual => {
+                        let (name, data) = crate::server::template_cached_media_open(&id, &path)?;
+                        let asset = Asset::read(&name, data)?;
+                        if let Some(start) = scene {
+                            Pick::Model(name, crate::spatial::Model::picture(asset, start))
+                        } else {
+                            Pick::Visual(asset)
+                        }
+                    }
+                    ResourceKind::Audio => {
+                        let (name, data) = crate::server::template_cached_media_open(&id, &path)?;
+                        Pick::Audio(name, crate::audio::prepare(data)?)
+                    }
+                };
+                Ok(Some(picked))
+            })
+            .unwrap_or_else(|_| Err("Unable to prepare template resource".into()));
             let _ = tx.send(result);
             ctx.request_repaint();
         });

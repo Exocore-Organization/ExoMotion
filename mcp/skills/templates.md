@@ -21,8 +21,11 @@ Folder templates use individually hashed starter files. In template_list, packag
 ```json
 {"name":"template_asset_list","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw"}}
 {"name":"template_asset_download","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw","path":"props/notebook/notebook.glb","stage_model":true}}
+{"name":"template_asset_download","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw","path":"worlds/textures/Cafe_Cream_Plaster_base.png","stage_media":true}}
 ```
 
 Use the returned upload.upload_id in native model_preflight/model_import. A local copy is verified, cached and reusable; only the requested file downloads. GLB and BLEND support the staged-model flow (actual importer capabilities still apply; preflight when uncertain). To download without staging, leave stage_model false. Do not run bundled scripts. Inspect the chosen asset and actual native preview before continuing.
 
 For an exact small markdown or JSON asset, use template_asset_read with the same ID and indexed path; this returns validated UTF-8 text capped at 128 KiB. It never runs code. Human editors may browse downloaded GLB or BLEND assets from 3D → Downloaded template models, or the same submenu in their existing 3D Studio + Add menu. This does not create an unrelated project or fetch all other files.
+
+In the normal editor, open **Add → Packs**; in Studio use **+ Add → Template Packs**. Browse only installed indexed packs. Select a model, image or audio file, and download it individually if needed. For AI edits, stage_media=true returns an upload ticket for the existing media_layer_add (2D), media3d_import (3D image/video plane), or audio_track_add (main timeline only). Always use the actual project and layer identifiers; never treat reference previews as actual editable rigs.

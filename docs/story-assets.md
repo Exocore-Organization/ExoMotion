@@ -3,7 +3,7 @@
 ExoMotion's native story library retains explicitly saved characters and locations outside the public template gallery. Android uses the app-private directory:
 
 ```
-com.exomotion/files/exocore/ExoMotion/Exocore-arts-animation/new/
+org.exocore.exomotion/files/exocore/ExoMotion/Exocore-arts-animation/new/
   characters/
     lia/
       asset.json

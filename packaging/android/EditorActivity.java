@@ -320,7 +320,7 @@ public final class EditorActivity extends NativeActivity {
      * Binding alone keeps local editing available without notification permission. */
     public static final class McpService extends Service {
         private static final String CHANNEL = "mcp";
-        private static final String STOP = "com.exomotion.FORCE_CLOSE";
+        private static final String STOP = "org.exocore.exomotion.FORCE_CLOSE";
         private volatile boolean online, running;
         private final ExportFiles exports = new ExportFiles(this);
         private final EffectFiles effectFiles = new EffectFiles(this);

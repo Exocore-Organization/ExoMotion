@@ -27,7 +27,7 @@ import javax.net.ssl.HttpsURLConnection;
 /** Direct-install updates. No browser, no external storage, and no silent install. */
 final class ApkUpdater {
     static final int UNKNOWN_SOURCES = 83;
-    static final String RESULT = "com.exomotion.UPDATE_RESULT";
+    static final String RESULT = "org.exocore.exomotion.UPDATE_RESULT";
     static final String PREFS = "exomotion_update";
     private static final String REPO = "Exocore-Organization/ExoMotion";
     private static final long MAX_APK = ApkDelta.MAX_APK;
@@ -159,8 +159,8 @@ final class ApkUpdater {
             default: throw new IOException("Unsupported Android architecture.");
         }
         String variant;
-        if ("com.exomotion".equals(pkg)) variant = "release";
-        else if ("com.exomotion.debug".equals(pkg)) variant = "debug";
+        if ("org.exocore.exomotion".equals(pkg)) variant = "release";
+        else if ("org.exocore.exomotion.debug".equals(pkg)) variant = "debug";
         else throw new IOException("Unsupported installed package.");
         return "ExoMotion-" + label + "-" + variant + ".apk";
     }

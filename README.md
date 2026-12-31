@@ -35,7 +35,7 @@ Choose the APK that matches the Android system installed on your phone.
 | Intel/AMD 32-bit | `ExoMotion-x86-release.apk` |
 | Intel/AMD 64-bit | `ExoMotion-x86_64-release.apk` |
 
-The official Android package is `com.exomotion`. The debug build uses `com.exomotion.debug` and keeps its own library.
+The official Android package is `org.exocore.exomotion`. The debug build uses `org.exocore.exomotion.debug` and keeps its own library. Starting with v1.1.9, this is a separate install from the historical `com.exomotion` package. [Back up and migrate your editable work first](docs/android-package-migration.md).
 
 ## Moving to ExoMotion
 

@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-pub const DEFAULT_PACKAGE: &str = "com.exomotion";
+pub const DEFAULT_PACKAGE: &str = "org.exocore.exomotion";
 
 pub fn package() -> String {
     env::var("EXOMOTION_PACKAGE").unwrap_or_else(|_| DEFAULT_PACKAGE.to_owned())
@@ -131,6 +131,6 @@ mod tests {
 
     #[test]
     fn defaults_to_exomotion_android_package() {
-        assert_eq!(DEFAULT_PACKAGE, "com.exomotion");
+        assert_eq!(DEFAULT_PACKAGE, "org.exocore.exomotion");
     }
 }

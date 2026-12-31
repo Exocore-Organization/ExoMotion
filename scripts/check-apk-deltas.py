@@ -6,6 +6,7 @@ import re
 import struct
 import sys
 from pathlib import Path
+from android_identity import compatible_apk_tags
 
 def sha(path):
     h = hashlib.sha256()
@@ -27,6 +28,8 @@ def check(tag, directory):
         if not match or manifest.is_symlink() or manifest.stat().st_size > 65536:
             raise ValueError("Invalid delta manifest")
         source, variant = match.groups()
+        if not compatible_apk_tags(source, tag):
+            raise ValueError("Cross-package APK delta is not installable")
         data = json.loads(manifest.read_text())
         if data.get("format") != "EXODLT01" or not isinstance(data.get("deltas"), list) or len(data["deltas"]) > 4:
             raise ValueError("Invalid delta manifest content")

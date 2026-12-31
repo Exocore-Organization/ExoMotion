@@ -12,7 +12,7 @@ setup=false
 source scripts/android-tools.sh
 tools="$ANDROID_HOME/build-tools/${ANDROID_BUILD_TOOLS:-35.0.0}"
 signer=("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED)
-package=com.exomotion
+package=org.exocore.exomotion
 pin=$(<packaging/android/release-cert.sha256)
 [[ $pin =~ ^[0-9a-f]{64}$ ]] || die "Invalid release certificate fingerprint."
 out=target/dist/android-verification

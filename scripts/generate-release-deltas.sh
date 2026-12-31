@@ -31,11 +31,15 @@ if [[ -n "${EXOMOTION_ANDROID_BUILD_TOOLS:-}" ]]; then
     android_tools=(--apksigner "$EXOMOTION_ANDROID_BUILD_TOOLS/apksigner" --aapt2 "$EXOMOTION_ANDROID_BUILD_TOOLS/aapt2")
 fi
 export PYTHONDONTWRITEBYTECODE=1
-python3 scripts/generate-apk-deltas.py --from-tag "$old" --to-tag "$new" \
-    --old-dir "$old_dir" --new-dir "$new_dir" --output-dir "$new_dir" \
-    --generator "$generator" "${android_tools[@]}"
+if python3 scripts/android_identity.py "$old" "$new"; then
+    python3 scripts/generate-apk-deltas.py --from-tag "$old" --to-tag "$new" \
+        --old-dir "$old_dir" --new-dir "$new_dir" --output-dir "$new_dir" \
+        --generator "$generator" "${android_tools[@]}"
+    python3 scripts/check-apk-deltas.py "$new" "$new_dir"
+else
+    echo "Android install identity changed: no cross-package delta; desktop deltas remain eligible."
+fi
 python3 scripts/desktop-deltas.py generate --old "$old" --new "$new" \
     --old-dir "$old_dir" --new-dir "$new_dir" --output "$new_dir" --generator "$generator"
-python3 scripts/check-apk-deltas.py "$new" "$new_dir"
 python3 scripts/desktop-deltas.py verify --new "$new" --directory "$new_dir"
 echo "All generated release deltas verified. Review the report and publish alongside full packages."

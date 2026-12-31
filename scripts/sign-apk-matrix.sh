@@ -46,7 +46,7 @@ for arch in armv7 arm64 x86 x86_64; do
     if [[ -f "$unsigned" && ! -L "$unsigned" && -s "$unsigned" ]]; then
         "$tools/zipalign" -c -P 16 4 "$unsigned"
         info=$("$tools/aapt2" dump badging "$unsigned")
-        [[ "$info" == *"package: name='com.exomotion'"* &&
+        [[ "$info" == *"package: name='org.exocore.exomotion'"* &&
             "$info" == *"versionCode='$code'"* && "$info" == *"versionName='$version'"* &&
             "$info" == *"native-code: '$abi'"* && "$info" == *"application-label:'ExoMotion'"* ]] || {
             echo "Unexpected package, version, label or ABI in $unsigned" >&2
@@ -64,7 +64,7 @@ for arch in armv7 arm64 x86 x86_64; do
     fi
     info=$("$tools/aapt2" dump badging "$release_dest")
     cert=$("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED verify --verbose --print-certs "$release_dest")
-    [[ "$info" == *"package: name='com.exomotion'"* &&
+    [[ "$info" == *"package: name='org.exocore.exomotion'"* &&
         "$info" == *"versionCode='$code'"* && "$info" == *"versionName='$version'"* &&
         "$info" == *"native-code: '$abi'"* && "$info" == *"application-label:'ExoMotion'"* ]] || {
         echo "Unexpected signed release metadata for $arch." >&2; exit 1;
@@ -81,7 +81,7 @@ for arch in armv7 arm64 x86 x86_64; do
     if [[ -f "$unsigned_debug" && ! -L "$unsigned_debug" && -s "$unsigned_debug" ]]; then
         "$tools/zipalign" -c -P 16 4 "$unsigned_debug"
         info=$("$tools/aapt2" dump badging "$unsigned_debug")
-        [[ "$info" == *"package: name='com.exomotion.debug'"* &&
+        [[ "$info" == *"package: name='org.exocore.exomotion.debug'"* &&
             "$info" == *"versionCode='$code'"* && "$info" == *"versionName='$version-debug'"* &&
             "$info" == *"native-code: '$abi'"* && "$info" == *"application-label:'ExoMotion Debug'"* &&
             "$info" == *"application-debuggable"* ]] || {
@@ -100,7 +100,7 @@ for arch in armv7 arm64 x86 x86_64; do
     fi
     info=$("$tools/aapt2" dump badging "$debug_dest")
     cert=$("$tools/apksigner" -J-enable-native-access=ALL-UNNAMED verify --verbose --print-certs "$debug_dest")
-    [[ "$info" == *"package: name='com.exomotion.debug'"* &&
+    [[ "$info" == *"package: name='org.exocore.exomotion.debug'"* &&
         "$info" == *"versionCode='$code'"* && "$info" == *"versionName='$version-debug'"* &&
         "$info" == *"native-code: '$abi'"* && "$info" == *"application-label:'ExoMotion Debug'"* &&
         "$info" == *"application-debuggable"* ]] || {

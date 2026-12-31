@@ -184,8 +184,8 @@ file before swapping names. After an interruption, inspect any
 
 | Variant | APK in `target/dist/` | Android package | Local MCP port |
 | --- | --- | --- | --- |
-| ExoMotion Debug | `ExoMotion-64bit-debug.apk` | `com.exomotion.debug` | 20344 |
-| ExoMotion | `ExoMotion-64bit-release.apk` | `com.exomotion` | 20343 |
+| ExoMotion Debug | `ExoMotion-64bit-debug.apk` | `org.exocore.exomotion.debug` | 20344 |
+| ExoMotion | `ExoMotion-64bit-release.apk` | `org.exocore.exomotion` | 20343 |
 
 Android builds need no FFmpeg binary. The app reads video frames with
 `MediaMetadataRetriever` and writes MP4 with `MediaCodec` and `MediaMuxer`
@@ -249,9 +249,11 @@ If you already use [Play Console](https://developer.android.com/developer-verifi
 use its Android developer verification page. Registration links a developer to
 the package and does not guarantee that Play Protect will skip scans.
 
-1. Register `com.exomotion` with the **signing certificate SHA-256**
+1. Register `org.exocore.exomotion` with the **signing certificate SHA-256**
    in [release-cert.sha256](../packaging/android/release-cert.sha256). All four
    release builds share this identity. The debug package has a different key and ID.
+   The v1.1.9 package replaces the old install ID, not its signing certificate;
+   follow [the migration guide](android-package-migration.md).
 2. Only if Google [requests proof of ownership](https://support.google.com/android-developer-console/answer/16640821),
    run `bash scripts/android-verification.sh --proof` on the signing machine.
    Paste the snippet from your own console at the hidden prompt. Keep it out of

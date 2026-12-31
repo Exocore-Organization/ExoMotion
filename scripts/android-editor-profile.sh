@@ -6,8 +6,8 @@ cd "$(dirname "$0")/.."
 duration=${1:-1800}
 [[ $duration =~ ^[1-9][0-9]{0,4}$ ]] || { echo "Expected duration in seconds" >&2; exit 2; }
 case ${2:-release} in
-    release) package=com.exomotion ;;
-    debug) package=com.exomotion.debug ;;
+    release) package=org.exocore.exomotion ;;
+    debug) package=org.exocore.exomotion.debug ;;
     *) echo "Choose release or debug" >&2; exit 2 ;;
 esac
 device() { timeout 15s adb "$@"; }

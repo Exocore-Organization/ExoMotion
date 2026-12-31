@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import zipfile
+from android_identity import package_for_tag, compatible_apk_tags
 
 MAX_APK = 256 * 1024 * 1024
 BUFSIZE = 64 * 1024
@@ -33,7 +34,7 @@ def inspect(path, tag, variant, abi, aapt, signer, pin):
     cert = re.findall(r"^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})$", out, re.M)
     if len(cert) != 1 or "Number of signers: 1" not in out or (pin and cert[0] != pin):
         raise ValueError(f"Invalid signer: {path}")
-    pkg = "com.exomotion" if variant == "release" else "com.exomotion.debug"
+    pkg = package_for_tag(tag, variant)
     version = tag[1:] + ("-debug" if variant == "debug" else "")
     badging = run(aapt, "dump", "badging", path)
     match = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", badging, re.M)
@@ -113,6 +114,8 @@ def main():
         return tuple(map(int, tag[1:].split(".")))
     if version(a.from_tag) >= version(a.to_tag):
         parser.error("Target version must be newer than installed version")
+    if not compatible_apk_tags(a.from_tag, a.to_tag):
+        parser.error("Android package identity changed: use a fresh full APK; no cross-package delta")
     pin = (ROOT / "packaging/android/release-cert.sha256").read_text().strip() if a.variant == "release" else None
     a.output_dir.mkdir(parents=True, exist_ok=True)
     manifest_name = f"APK-DELTAS-{a.from_tag}-to-{a.to_tag}-{a.variant}.json"

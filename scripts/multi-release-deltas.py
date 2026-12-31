@@ -15,6 +15,7 @@ import time
 import zipfile
 from urllib.parse import urlsplit
 from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener
+from android_identity import compatible_apk_tags
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -240,6 +241,9 @@ def plan(args, bases):
             if kind not in selected:
                 continue
             family = "apk" if kind in APKS else "desktop"
+            if family == "apk" and not compatible_apk_tags(tag, args.target):
+                print(f"SKIP {tag} {kind}: Android install identity changed; full fresh APK only")
+                continue
             manifest = args.new_dir / manifest_name(tag, args.target, family)
             if manifest.exists() or manifest.is_symlink():
                 existing.add(family)

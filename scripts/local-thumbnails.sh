@@ -18,7 +18,7 @@ case "${1:-}" in
             echo "Run bash scripts/local-thumbnails.sh to prepare your own pack first." >&2
             exit 1
         fi
-        id=com.exomotion
+        id=org.exocore.exomotion
         if [[ $1 == --android-debug ]]; then id+=.debug; fi
         folder="/sdcard/Android/data/$id/files/exocore/ExoMotion"
         serial=$(adb get-serialno)

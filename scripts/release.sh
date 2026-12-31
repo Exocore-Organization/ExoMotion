@@ -165,7 +165,7 @@ for file in "${files[@]}"; do
             python3 "$root/scripts/check-android-abi.py" "$file" "$abi"
             info=$("$aapt" dump badging "$file")
             [[ "$info" == *"native-code: '$abi'"* ]] || die "APK architecture mismatch in $file"
-            package=com.exomotion
+            package=org.exocore.exomotion
             case "$file" in
                 ExoMotion-*-release.apk) apk_version=$version ;;
                 ExoMotion-*-debug.apk) package+=.debug; apk_version=$version-debug ;;

@@ -110,9 +110,11 @@ tmp=$(mktemp -d "$root/target/apk.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp"/{classes,lib/$abi}
 bash scripts/cloudflared.sh android "$tmp"
-# Java classes stay in com.exomotion for both application IDs.
-id=com.exomotion
-activity="$id.EditorActivity"
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check-android-package-migration.py
+# The install identity changes, but the Java/JNI namespace stays stable.
+# Fully qualified manifest components must not follow the install ID.
+id=org.exocore.exomotion
+activity=com.exomotion.EditorActivity
 manifest="$tmp/AndroidManifest.xml"
 build=(cargo rustc --locked -p exomotion-app --target "$triple" --lib --crate-type cdylib)
 link=()

@@ -48,6 +48,7 @@ pub(super) struct Packs {
     files: Vec<Value>,
     query: String,
     filter: Filter,
+    list_view: bool,
     task: Option<Receiver<Result<Value, String>>>,
     error: String,
     thumbs: HashMap<String, egui::TextureHandle>,
@@ -64,6 +65,7 @@ enum Filter {
     Props,
     Images,
     Audio,
+    Sources,
 }
 impl Filter {
     fn label(self) -> &'static str {
@@ -74,6 +76,7 @@ impl Filter {
             Self::Props => "Props",
             Self::Images => "Images",
             Self::Audio => "Audio",
+            Self::Sources => "Sources",
         }
     }
     fn includes(self, path: &str, kind: ResourceKind) -> bool {
@@ -84,6 +87,7 @@ impl Filter {
             Self::Props => kind == ResourceKind::Model && path.starts_with("props/"),
             Self::Images => kind == ResourceKind::Visual,
             Self::Audio => kind == ResourceKind::Audio,
+            Self::Sources => kind == ResourceKind::Model && path.ends_with(".blend"),
         }
     }
 }
@@ -105,13 +109,30 @@ fn name_for(path: &str) -> String {
     name.rsplit_once('.')
         .map(|(s, _)| s)
         .unwrap_or(name)
-        .replace('_', " ")
-        .replace('-', " ")
+        .replace(['_', '-'], " ")
+        .split_whitespace()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(c) => c.to_uppercase().chain(chars).collect::<String>(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 fn reference(path: &str, kind: ResourceKind) -> bool {
     kind == ResourceKind::Visual
         && (path.contains("/previews/")
             || (path.starts_with("worlds/") && !path.contains("/textures/")))
+}
+fn glb_counterpart(path: &str) -> Option<String> {
+    path.strip_suffix(".blend")
+        .map(|stem| format!("{stem}.glb"))
+}
+fn blend_counterpart(path: &str) -> Option<String> {
+    path.strip_suffix(".glb")
+        .map(|stem| format!("{stem}.blend"))
 }
 fn thumb_key(id: &str, version: &str, path: &str) -> String {
     format!("{id}/{version}/{path}")
@@ -308,13 +329,19 @@ impl Packs {
     ) {
         let p = theme::palette();
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 7, p.input_bg);
+        painter.rect_filled(rect, 9, p.viewport);
         let key = thumb_key(id, version, path);
         if let Some(tex) = self.thumbs.get(&key) {
             self.lru.retain(|k| k != &key);
             self.lru.push_back(key);
             let size = tex.resolution_vec2();
-            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            let pad = if matches!(source, Some(Preview::Model)) {
+                8.
+            } else {
+                0.
+            };
+            let scale = ((rect.width() - pad * 2.).max(1.) / size.x)
+                .min((rect.height() - pad * 2.).max(1.) / size.y);
             painter.image(
                 tex.id(),
                 egui::Rect::from_center_size(rect.center(), size * scale),
@@ -335,178 +362,488 @@ impl Packs {
             }
         }
     }
-    pub(super) fn render(&mut self, ui: &mut egui::Ui, in_3d: bool, busy: bool) -> Option<Choice> {
-        let ctx = ui.ctx().clone();
+    fn status_line(&mut self, ui: &mut egui::Ui, busy: bool) {
         let p = theme::palette();
+        if self.task.is_some() || busy {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    RichText::new(if busy {
+                        "Preparing resource…"
+                    } else {
+                        "Reading installed pack…"
+                    })
+                    .size(12.)
+                    .color(p.text_muted),
+                );
+            });
+        }
+        if !self.error.is_empty() {
+            egui::Frame::new()
+                .fill(p.danger_soft)
+                .corner_radius(8)
+                .inner_margin(9)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(&self.error).size(12.).color(p.danger));
+                });
+        }
+    }
+    fn offline_badge(ui: &mut egui::Ui, label: &str) {
+        let p = theme::palette();
+        egui::Frame::new()
+            .fill(p.accent_soft)
+            .corner_radius(12)
+            .inner_margin(egui::Margin::symmetric(9, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.;
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(7.), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3., p.accent);
+                    ui.label(
+                        RichText::new(label)
+                            .font(theme::font_semibold(11.))
+                            .color(p.accent),
+                    );
+                });
+            });
+    }
+    fn pack_card(&mut self, ui: &mut egui::Ui, row: &Value, width: f32, busy: bool) {
+        let (Some(id), Some(name), Some(version)) = (
+            row["id"].as_str(),
+            row["name"].as_str(),
+            row["installedVersion"].as_str(),
+        ) else {
+            return;
+        };
+        let p = theme::palette();
+        let ctx = ui.ctx().clone();
+        egui::Frame::new()
+            .fill(p.panel)
+            .stroke(egui::Stroke::new(1., p.border))
+            .corner_radius(16)
+            .inner_margin(12)
+            .show(ui, |ui| {
+                ui.set_width((width - 26.).max(1.));
+                let w = ui.available_width();
+                let (rect, _) = ui.allocate_exact_size(
+                    Vec2::new(w, (w * 0.56).clamp(120., 220.)),
+                    egui::Sense::hover(),
+                );
+                self.art(
+                    ui,
+                    rect,
+                    id,
+                    version,
+                    "@cover",
+                    Some(Preview::Cover),
+                    Icon::Template,
+                );
+                ui.add_space(7.);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(name)
+                            .font(theme::font_bold(18.))
+                            .color(p.text),
+                    );
+                });
+                let files = row["packFiles"].as_u64().map(|n| format!("{n} files"));
+                let bytes = row["packBytes"]
+                    .as_u64()
+                    .map(|n| format!("{:.2} MB", n as f64 / 1_000_000.));
+                let detail = [Some(format!("v{version}")), files, bytes]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join("  ·  ");
+                ui.label(RichText::new(detail).size(12.).color(p.text_muted));
+                ui.add_space(7.);
+                Self::offline_badge(ui, "Ready offline");
+                ui.add_space(8.);
+                if ui
+                    .add_enabled(
+                        !busy && self.task.is_none(),
+                        egui::Button::new(
+                            RichText::new("Open pack")
+                                .font(theme::font_semibold(14.))
+                                .color(p.ink),
+                        )
+                        .fill(p.mint)
+                        .stroke(egui::Stroke::NONE)
+                        .corner_radius(10)
+                        .min_size(Vec2::new(w, 42.)),
+                    )
+                    .clicked()
+                {
+                    self.selected = Some((id.into(), name.into(), version.into()));
+                    self.files.clear();
+                    self.filter = Filter::All;
+                    self.query.clear();
+                    self.start(&ctx, "template_asset_list", json!({"id":id}));
+                }
+            });
+    }
+    fn asset_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: &str,
+        version: &str,
+        meta: &Value,
+        path: &str,
+        kind: ResourceKind,
+        width: f32,
+        in_3d: bool,
+        busy: bool,
+    ) -> Option<Choice> {
+        let p = theme::palette();
+        let has_path = |candidate: &str| {
+            self.files
+                .iter()
+                .any(|r| r["path"] == candidate && r["downloaded"] == true)
+        };
+        let native_path = glb_counterpart(path).filter(|candidate| has_path(candidate));
+        let has_source = blend_counterpart(path).is_some_and(|candidate| has_path(&candidate));
+        let preview_path = native_path.as_deref().unwrap_or(path);
+        let source_only = path.ends_with(".blend") && native_path.is_none();
+        let preview_failed = self.failed.contains(&thumb_key(id, version, preview_path));
+        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_uppercase();
+        let source = match kind {
+            ResourceKind::Model => Some(Preview::Model),
+            ResourceKind::Visual if ext != "MP4" => Some(Preview::Image),
+            _ => None,
+        };
+        let icon = match kind {
+            ResourceKind::Model => Icon::Polygon,
+            ResourceKind::Visual => Icon::Media,
+            ResourceKind::Audio => Icon::Music,
+        };
+        let action = match kind {
+            ResourceKind::Model if native_path.is_some() => "Use GLB",
+            ResourceKind::Model if source_only && preview_failed => "Source only",
+            ResourceKind::Model if in_3d => "Add model",
+            ResourceKind::Model => "Open 3D",
+            ResourceKind::Visual if in_3d => "Add plane",
+            ResourceKind::Visual => "Add media",
+            ResourceKind::Audio => "Add audio",
+        };
+        let kind_label = if native_path.is_some() {
+            "Source · GLB preview"
+        } else if source_only && preview_failed {
+            "Source · GLB needed"
+        } else if has_source {
+            "3D + source"
+        } else if reference(path, kind) {
+            "Reference"
+        } else {
+            match kind {
+                ResourceKind::Model => "3D model",
+                ResourceKind::Visual if ext == "MP4" => "Video",
+                ResourceKind::Visual => "Image",
+                ResourceKind::Audio => "Audio",
+            }
+        };
+        let fits = kind == ResourceKind::Model
+            || meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) <= crate::media::LIMIT as u64;
+        let enabled = !busy && self.task.is_none() && fits && !(source_only && preview_failed);
+        let mut chosen = false;
+        egui::Frame::new()
+            .fill(p.panel)
+            .stroke(egui::Stroke::new(1., p.border))
+            .inner_margin(9)
+            .corner_radius(14)
+            .show(ui, |ui| {
+                ui.set_width((width - 20.).max(1.));
+                let draw_art = |this: &mut Self, ui: &mut egui::Ui, w: f32, h: f32| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), egui::Sense::hover());
+                    this.art(ui, rect, id, version, preview_path, source, icon);
+                    let fmt = ui.painter().layout_no_wrap(
+                        ext.clone(),
+                        theme::font_mono_semibold(10.),
+                        p.text_on_art,
+                    );
+                    let badge = egui::Rect::from_min_size(
+                        rect.left_top() + egui::vec2(6., 6.),
+                        fmt.size() + egui::vec2(12., 7.),
+                    );
+                    let painter = ui.painter_at(rect);
+                    painter.rect_filled(badge, 5, p.thumbnail_overlay);
+                    painter.galley(badge.left_top() + egui::vec2(6., 3.5), fmt, p.text_on_art);
+                };
+                let text_and_add = |ui: &mut egui::Ui, chosen: &mut bool| {
+                    let title = name_for(path);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(title)
+                                .font(theme::font_semibold(14.))
+                                .color(p.text),
+                        )
+                        .truncate(),
+                    )
+                    .on_hover_text(path);
+                    ui.label(
+                        RichText::new(format!(
+                            "{kind_label}  ·  {:.2} MB",
+                            meta["sizeBytes"].as_u64().unwrap_or_default() as f64 / 1_000_000.
+                        ))
+                        .size(11.)
+                        .color(p.text_muted),
+                    );
+                    ui.add_space(4.);
+                    *chosen = ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(
+                                RichText::new(action)
+                                    .font(theme::font_semibold(13.))
+                                    .color(p.accent),
+                            )
+                            .fill(p.accent_soft)
+                            .stroke(egui::Stroke::new(1., p.accent_dark.gamma_multiply(0.5)))
+                            .corner_radius(8)
+                            .min_size(Vec2::new(ui.available_width(), 36.)),
+                        )
+                        .on_hover_text(if fits {
+                            "Insert from the verified offline pack"
+                        } else {
+                            "Media exceeds the existing 20 MiB import limit"
+                        })
+                        .clicked();
+                };
+                if self.list_view {
+                    ui.horizontal_top(|ui| {
+                        let thumb_w = 86_f32.min(ui.available_width() * 0.32);
+                        draw_art(self, ui, thumb_w, 84.);
+                        ui.vertical(|ui| {
+                            ui.set_width(ui.available_width());
+                            text_and_add(ui, &mut chosen);
+                        });
+                    });
+                } else {
+                    let w = ui.available_width();
+                    draw_art(self, ui, w, (w * 0.87).clamp(104., 178.));
+                    ui.add_space(5.);
+                    text_and_add(ui, &mut chosen);
+                }
+            });
+        chosen.then(|| Choice {
+            id: id.into(),
+            path: native_path.unwrap_or_else(|| path.into()),
+            kind,
+        })
+    }
+    pub(super) fn render(&mut self, ui: &mut egui::Ui, in_3d: bool, busy: bool) -> Option<Choice> {
+        let p = theme::palette();
+        let ctx = ui.ctx().clone();
         self.poll(&ctx);
         if self.rows.is_none() && self.task.is_none() {
             self.refresh(&ctx);
         }
         if self.selected.is_none() {
+            let rows = self.rows.clone().unwrap_or_default();
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Installed packs")
-                        .strong()
-                        .size(16.)
+                        .font(theme::font_bold(22.))
                         .color(p.text),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .add_enabled(!busy && self.task.is_none(), egui::Button::new("Refresh"))
+                        .add_enabled(
+                            !busy && self.task.is_none(),
+                            egui::Button::new("Refresh")
+                                .min_size(Vec2::new(68., 35.))
+                                .corner_radius(8),
+                        )
                         .clicked()
                     {
                         self.refresh(&ctx);
                     }
                 });
             });
+            ui.label(
+                RichText::new(format!(
+                    "{} complete {} · available without internet",
+                    rows.len(),
+                    if rows.len() == 1 { "pack" } else { "packs" }
+                ))
+                .size(12.)
+                .color(p.text_muted),
+            );
+            ui.add_space(11.);
+            self.status_line(ui, busy);
             if self.rows.as_ref().is_some_and(|v| v.is_empty()) && self.task.is_none() {
-                ui.label(RichText::new("No complete packs yet").strong());
-                ui.label(RichText::new("Download an entire pack in Home → Templates. It will appear here automatically, ready for offline use.").size(13.).color(p.text_muted));
+                egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.,p.border)).corner_radius(14).inner_margin(16).show(ui,|ui|{
+                    ui.label(RichText::new("Your resource library is empty").font(theme::font_bold(16.)).color(p.text));
+                    ui.label(RichText::new("Download a complete pack from Home → Templates. It appears here automatically when ready.").size(13.).color(p.text_muted));
+                });
             }
-            for row in self.rows.clone().unwrap_or_default() {
-                let (Some(id), Some(name), Some(version)) = (
-                    row["id"].as_str(),
-                    row["name"].as_str(),
-                    row["installedVersion"].as_str(),
-                ) else {
-                    continue;
-                };
-                egui::Frame::new()
-                    .fill(p.panel)
-                    .stroke(egui::Stroke::new(1., p.border))
-                    .corner_radius(12)
-                    .inner_margin(12)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        let width = ui.available_width();
-                        let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(width, (width * 0.46).clamp(96., 190.)),
-                            egui::Sense::hover(),
-                        );
-                        self.art(
-                            ui,
-                            rect,
-                            id,
-                            version,
-                            "@cover",
-                            Some(Preview::Cover),
-                            Icon::Template,
-                        );
-                        ui.add_space(5.);
-                        ui.label(RichText::new(name).strong().size(17.).color(p.text));
-                        ui.label(
-                            RichText::new(if let Some(n) = row["packFiles"].as_u64() {
-                                format!("v{version}  •  {n} files  •  Ready offline")
-                            } else {
-                                format!("v{version}  •  Ready offline")
-                            })
-                            .size(12.)
-                            .color(p.text_muted),
-                        );
-                        if ui
-                            .add_enabled(
-                                !busy && self.task.is_none(),
-                                egui::Button::new(
-                                    RichText::new("Open pack").strong().color(p.upload_fg),
-                                )
-                                .fill(p.upload_bg)
-                                .corner_radius(8)
-                                .min_size(Vec2::new(width, 38.)),
-                            )
-                            .clicked()
-                        {
-                            self.selected = Some((id.into(), name.into(), version.into()));
-                            self.files.clear();
-                            self.filter = Filter::All;
-                            self.query.clear();
-                            self.start(&ctx, "template_asset_list", json!({"id":id}));
-                        }
-                    });
-                ui.add_space(9.);
-            }
-        }
-        if self.task.is_some() {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Reading installed pack…");
-            });
-        }
-        if !self.error.is_empty() {
-            ui.label(RichText::new(&self.error).color(p.text_muted));
-        }
-        if busy {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Preparing resource…");
-            });
-        }
-        let Some((id, name, version)) = self.selected.clone() else {
+            let width = ui.available_width();
+            let cols = if width < 620. {
+                1
+            } else {
+                ((width / 330.).floor() as usize).clamp(2, 3)
+            };
+            let gap = 14.;
+            let cell = if cols == 1 {
+                width.min(520.)
+            } else {
+                ((width - gap * (cols - 1) as f32) / cols as f32).min(470.)
+            };
+            egui::ScrollArea::vertical()
+                .id_salt("offline-installed-packs")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for row in rows.chunks(cols) {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for pack in row {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(cell, 1.),
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| self.pack_card(ui, pack, cell, busy),
+                                );
+                            }
+                        });
+                        ui.add_space(gap);
+                    }
+                });
             return None;
-        };
+        }
+        let (id, name, version) = self.selected.clone().unwrap();
+        let mut back = false;
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
                     !busy && self.task.is_none(),
-                    egui::Button::new("‹ All packs"),
+                    egui::Button::new("‹ All packs")
+                        .corner_radius(8)
+                        .min_size(Vec2::new(96., 34.)),
                 )
                 .clicked()
             {
-                self.selected = None;
-                self.files.clear();
-                self.query.clear();
-                self.error.clear();
-                return;
+                back = true;
             }
-            ui.label(RichText::new(&name).strong().size(15.).color(p.text));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                Self::offline_badge(ui, "Offline ready")
+            });
         });
-        if self.selected.is_none() {
+        if back {
+            self.selected = None;
+            self.files.clear();
+            self.query.clear();
+            self.error.clear();
             return None;
         }
-        ui.label(
-            RichText::new("Ready offline · add assets directly to your edit")
-                .size(12.)
-                .color(p.text_muted),
-        );
-        ui.add_space(5.);
-        ui.add_sized(
-            [ui.available_width(), 36.],
-            egui::TextEdit::singleline(&mut self.query).hint_text("Search resources…"),
-        );
-        ui.horizontal_wrapped(|ui| {
-            for filter in [
-                Filter::All,
-                Filter::Characters,
-                Filter::Worlds,
-                Filter::Props,
-                Filter::Images,
-                Filter::Audio,
-            ] {
-                if in_3d && filter == Filter::Audio {
-                    continue;
-                }
-                if ui
-                    .add(
-                        egui::Button::new(RichText::new(filter.label()).size(12.).color(
-                            if self.filter == filter {
-                                p.upload_fg
-                            } else {
-                                p.text
-                            },
-                        ))
-                        .fill(if self.filter == filter {
-                            p.upload_bg
-                        } else {
-                            p.panel
-                        })
-                        .corner_radius(8)
-                        .min_size(Vec2::new(44., 31.)),
-                    )
-                    .clicked()
-                {
-                    self.filter = filter;
-                }
-            }
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(Vec2::new(66., 46.), egui::Sense::hover());
+            self.art(
+                ui,
+                r,
+                &id,
+                &version,
+                "@cover",
+                Some(Preview::Cover),
+                Icon::Template,
+            );
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(&name)
+                        .font(theme::font_bold(19.))
+                        .color(p.text),
+                );
+                ui.label(
+                    RichText::new(format!("Resource pack  ·  v{version}"))
+                        .size(11.)
+                        .color(p.text_muted),
+                );
+            });
         });
+        ui.add_space(11.);
+        egui::Frame::new()
+            .fill(p.input_bg)
+            .stroke(egui::Stroke::new(1., p.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(11, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.), egui::Sense::hover());
+                    let painter = ui.painter_at(r);
+                    painter.circle_stroke(
+                        r.center() - egui::vec2(2., 2.),
+                        5.5,
+                        egui::Stroke::new(1.5, p.text_muted),
+                    );
+                    painter.line_segment(
+                        [
+                            r.center() + egui::vec2(2., 2.),
+                            r.center() + egui::vec2(7., 7.),
+                        ],
+                        egui::Stroke::new(1.5, p.text_muted),
+                    );
+                    let reserve = if self.query.is_empty() { 0. } else { 31. };
+                    ui.add_sized(
+                        [(ui.available_width() - reserve).max(20.), 25.],
+                        egui::TextEdit::singleline(&mut self.query)
+                            .frame(egui::Frame::NONE)
+                            .hint_text("Search resources…"),
+                    );
+                    if !self.query.is_empty()
+                        && ui
+                            .add(
+                                egui::Button::new("×")
+                                    .frame(false)
+                                    .min_size(Vec2::splat(25.)),
+                            )
+                            .on_hover_text("Clear search")
+                            .clicked()
+                    {
+                        self.query.clear();
+                    }
+                });
+            });
+        ui.add_space(7.);
+        egui::ScrollArea::horizontal()
+            .id_salt("offline-pack-categories")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 7.;
+                    for filter in [
+                        Filter::All,
+                        Filter::Characters,
+                        Filter::Worlds,
+                        Filter::Props,
+                        Filter::Images,
+                        Filter::Audio,
+                        Filter::Sources,
+                    ] {
+                        if in_3d && filter == Filter::Audio {
+                            continue;
+                        }
+                        let active = self.filter == filter;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(filter.label())
+                                        .font(theme::font_medium(12.))
+                                        .color(if active { p.accent } else { p.text_muted }),
+                                )
+                                .fill(if active { p.accent_soft } else { p.panel })
+                                .stroke(egui::Stroke::new(
+                                    1.,
+                                    if active { p.accent_dark } else { p.border },
+                                ))
+                                .corner_radius(16)
+                                .min_size(Vec2::new(44., 33.)),
+                            )
+                            .clicked()
+                        {
+                            self.filter = filter;
+                        }
+                    }
+                });
+            });
         let query = self.query.trim().to_lowercase();
         let mut assets: Vec<(Value, String, ResourceKind)> = self
             .files
@@ -516,6 +853,7 @@ impl Packs {
                 let kind = ResourceKind::from_path(path)?;
                 if row["downloaded"] != true
                     || (in_3d && kind == ResourceKind::Audio)
+                    || (path.ends_with(".blend") && self.filter != Filter::Sources)
                     || !self.filter.includes(path, kind)
                     || !(path.to_lowercase().contains(&query)
                         || name_for(path).to_lowercase().contains(&query))
@@ -544,124 +882,95 @@ impl Packs {
                 path.clone(),
             )
         });
-        ui.label(
-            RichText::new(format!("{} assets", assets.len()))
-                .color(p.text_muted)
-                .size(12.),
-        );
-        ui.add_space(4.);
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{} {}",
+                    assets.len(),
+                    if self.filter == Filter::Sources {
+                        "source files"
+                    } else {
+                        "assets"
+                    }
+                ))
+                .font(theme::font_semibold(13.))
+                .color(p.text),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (list, label) in [(true, "List"), (false, "Grid")] {
+                    let active = self.list_view == list;
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new(label).size(12.).color(if active {
+                                p.accent
+                            } else {
+                                p.text_muted
+                            }))
+                            .fill(if active { p.accent_soft } else { p.panel })
+                            .corner_radius(7)
+                            .min_size(Vec2::new(44., 29.)),
+                        )
+                        .clicked()
+                    {
+                        self.list_view = list;
+                    }
+                }
+            });
+        });
+        ui.add_space(3.);
+        self.status_line(ui, busy);
         if assets.is_empty() && self.task.is_none() {
             ui.label(
-                RichText::new("No matching editable resources. Try a different category.")
+                RichText::new("No matching resources. Try a different category or search.")
                     .size(12.)
                     .color(p.text_muted),
             );
             return None;
         }
         let width = ui.available_width();
-        let cols = ((width / 168.).floor() as usize).clamp(1, 5);
-        let gap = 8.;
+        let cols = if self.list_view {
+            if width >= 900. {
+                2
+            } else {
+                1
+            }
+        } else if width < 620. {
+            if width >= 275. {
+                2
+            } else {
+                1
+            }
+        } else {
+            ((width / 205.).floor() as usize).clamp(2, 6)
+        };
+        let gap = 10.;
         let cell = ((width - gap * (cols - 1) as f32) / cols as f32).max(1.);
         let mut result = None;
-        for row in assets.chunks(cols) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for (meta, path, kind) in row {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(cell, 1.),
-                        egui::Layout::top_down(egui::Align::Min),
-                        |ui| {
-                            ui.set_width(cell);
-                            egui::Frame::new()
-                                .fill(p.panel)
-                                .stroke(egui::Stroke::new(1., p.border))
-                                .inner_margin(8)
-                                .corner_radius(10)
-                                .show(ui, |ui| {
-                                    ui.set_width((cell - 18.).max(1.));
-                                    let w = ui.available_width();
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        Vec2::new(w, (w * 0.72).clamp(86., 154.)),
-                                        egui::Sense::hover(),
-                                    );
-                                    let ext =
-                                        path.rsplit('.').next().unwrap_or("").to_ascii_uppercase();
-                                    let source = match kind {
-                                        ResourceKind::Model => Some(Preview::Model),
-                                        ResourceKind::Visual if ext != "MP4" => {
-                                            Some(Preview::Image)
-                                        }
-                                        _ => None,
-                                    };
-                                    let icon = match kind {
-                                        ResourceKind::Model => Icon::Polygon,
-                                        ResourceKind::Visual => Icon::Media,
-                                        ResourceKind::Audio => Icon::Music,
-                                    };
-                                    self.art(ui, rect, &id, &version, path, source, icon);
-                                    ui.label(
-                                        egui::RichText::new(name_for(path))
-                                            .strong()
-                                            .size(13.)
-                                            .color(p.text),
-                                    )
-                                    .on_hover_text(path);
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{ext} · {:.2} MB",
-                                            meta["sizeBytes"].as_u64().unwrap_or_default() as f64
-                                                / 1_000_000.
-                                        ))
-                                        .size(11.)
-                                        .color(p.text_muted),
-                                    );
-                                    if reference(path, *kind) {
-                                        ui.label(
-                                            RichText::new("Reference image")
-                                                .size(10.)
-                                                .color(p.text_muted),
-                                        );
+        egui::ScrollArea::vertical()
+            .id_salt("offline-pack-assets")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for row in assets.chunks(cols) {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (meta, path, kind) in row {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(cell, 1.),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    if let Some(choice) = self.asset_card(
+                                        ui, &id, &version, meta, path, *kind, cell, in_3d, busy,
+                                    ) {
+                                        result = Some(choice);
                                     }
-                                    let action = match kind {
-                                        ResourceKind::Model if in_3d => "Add model",
-                                        ResourceKind::Model => "Open 3D",
-                                        ResourceKind::Visual if in_3d => "Add plane",
-                                        ResourceKind::Visual => "Add media",
-                                        ResourceKind::Audio => "Add audio",
-                                    };
-                                    let fits = *kind == ResourceKind::Model
-                                        || meta["sizeBytes"].as_u64().unwrap_or(u64::MAX)
-                                            <= crate::media::LIMIT as u64;
-                                    if ui
-                                        .add_enabled(
-                                            !busy && self.task.is_none() && fits,
-                                            egui::Button::new(
-                                                RichText::new(action).strong().color(p.upload_fg),
-                                            )
-                                            .fill(p.upload_bg)
-                                            .corner_radius(7)
-                                            .min_size(Vec2::new(w, 34.)),
-                                        )
-                                        .on_hover_text(if fits {
-                                            "Insert from this installed pack"
-                                        } else {
-                                            "Media exceeds the existing 20 MiB import limit"
-                                        })
-                                        .clicked()
-                                    {
-                                        result = Some(Choice {
-                                            id: id.clone(),
-                                            path: path.clone(),
-                                            kind: *kind,
-                                        });
-                                    }
-                                });
-                        },
-                    );
+                                },
+                            );
+                        }
+                    });
+                    ui.add_space(gap);
                 }
             });
-            ui.add_space(gap);
-        }
         result
     }
 }
@@ -684,5 +993,11 @@ mod tests {
         assert!(Filter::Images.includes("worlds/textures/a.webp", ResourceKind::Visual));
         assert!(!Filter::Worlds.includes("worlds/a.jpg", ResourceKind::Visual));
         assert!(ResourceKind::from_path("scripts/no.py").is_none());
+        assert_eq!(
+            glb_counterpart("props/desk/desk.blend").as_deref(),
+            Some("props/desk/desk.glb")
+        );
+        assert!(Filter::Sources.includes("props/desk/desk.blend", ResourceKind::Model));
+        assert!(!Filter::Sources.includes("props/desk/desk.glb", ResourceKind::Model));
     }
 }

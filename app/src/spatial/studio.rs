@@ -312,15 +312,18 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
         {
             st.kit.page = "";
         }
+        ui.painter().rect_filled(ui.max_rect(), 0., p.outer);
         let chosen = egui::Frame::new()
-            .inner_margin(12)
+            .inner_margin(14)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(
                             !busy,
-                            egui::Button::new("‹ 3D Studio").min_size(Vec2::new(88., 36.)),
+                            egui::Button::new("‹ Studio")
+                                .min_size(Vec2::new(75., 38.))
+                                .corner_radius(9),
                         )
                         .clicked()
                     {
@@ -328,26 +331,24 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                     }
                     ui.label(
                         egui::RichText::new("Template resources")
-                            .strong()
-                            .size(19.)
+                            .font(crate::theme::font_bold(19.))
                             .color(p.text),
                     );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new("3D")
+                                .font(crate::theme::font_mono_semibold(11.))
+                                .color(p.accent),
+                        );
+                    });
                 });
-                ui.label(
-                    egui::RichText::new("Add editable models or picture planes to this scene.")
-                        .size(12.)
-                        .color(p.text_muted),
-                );
-                ui.add_space(6.);
+                ui.add_space(7.);
+                ui.separator();
+                ui.add_space(8.);
                 if st.kit.page.is_empty() {
                     return false;
                 }
-                egui::ScrollArea::vertical()
-                    .id_salt("native-3d-template-packs")
-                    .show(ui, |ui| {
-                        s.media_browser.template_packs(ui, Some(st.seq.time()))
-                    })
-                    .inner
+                s.media_browser.template_packs(ui, Some(st.seq.time()))
             })
             .inner;
         if chosen {

@@ -3007,35 +3007,39 @@ impl MotionApp {
             let palette = theme::palette();
             root_ui
                 .painter()
-                .rect_filled(root_ui.max_rect(), 0., palette.surface);
+                .rect_filled(root_ui.max_rect(), 0., palette.outer);
             let chosen = egui::Frame::new()
-                .inner_margin(12)
+                .inner_margin(14)
                 .show(root_ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         back |= ui
-                            .add(egui::Button::new("‹ Editor").min_size(Vec2::new(66., 36.)))
+                            .add(
+                                egui::Button::new("‹ Editor")
+                                    .min_size(Vec2::new(68., 38.))
+                                    .corner_radius(9),
+                            )
                             .clicked();
                         ui.label(
                             RichText::new("Template resources")
-                                .strong()
-                                .size(19.)
+                                .font(theme::font_bold(19.))
                                 .color(palette.text),
                         );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new("2D")
+                                    .font(theme::font_mono_semibold(11.))
+                                    .color(palette.accent),
+                            );
+                        });
                     });
-                    ui.label(
-                        RichText::new("Insert resources into your current project.")
-                            .size(12.)
-                            .color(palette.text_muted),
-                    );
-                    ui.add_space(6.);
+                    ui.add_space(7.);
+                    ui.separator();
+                    ui.add_space(8.);
                     if back {
                         return false;
                     }
-                    egui::ScrollArea::vertical()
-                        .id_salt("native-2d-template-packs")
-                        .show(ui, |ui| state.media_browser.template_packs(ui, None))
-                        .inner
+                    state.media_browser.template_packs(ui, None)
                 })
                 .inner;
             if back {
@@ -7577,7 +7581,7 @@ mod editor_checks {
                 render_size(&ctx, app, size, vec![egui::Event::Text(text.to_owned())]);
                 render_size(&ctx, app, size, vec![]);
             };
-            let capture = |app: &mut MotionApp, name: &str, min_previews: usize| {
+            let capture = |app: &mut MotionApp, name: &str, min_previews: usize, size: Vec2| {
                 let Some(out) =
                     std::env::var_os("EXO_RESOURCE_SCREENSHOTS").map(std::path::PathBuf::from)
                 else {
@@ -7591,7 +7595,9 @@ mod editor_checks {
                     .clear_pack_previews_for_capture();
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 let capture_ctx = egui::Context::default();
-                capture_ctx.set_os(egui::os::OperatingSystem::Android);
+                if size.x < 760. {
+                    capture_ctx.set_os(egui::os::OperatingSystem::Android);
+                }
                 theme::apply(&capture_ctx);
                 let mut textures = std::collections::HashMap::<
                     egui::TextureId,
@@ -7658,17 +7664,16 @@ mod editor_checks {
             tap(&mut app, "Packs");
             // Opening the native shelf automatically enumerates completed local packs.
             wait_label(&mut app, "Open pack");
-            capture(&mut app, "full-pack-list.png", 1);
+            capture(&mut app, "gallery-polished-packs.png", 1, size);
             tap(&mut app, "Open pack");
             wait_label(&mut app, "Images");
             tap(&mut app, "Images");
-            for _ in 0..50 {
-                render_size(&ctx, &mut app, size, vec![]);
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            capture(&mut app, "debug-gallery.png", 0);
-            wait_label(&mut app, "dressed examples");
-            capture(&mut app, "full-pack-2d.png", 4);
+            wait_label(&mut app, "Dressed Examples");
+            capture(&mut app, "gallery-polished-2d.png", 5, size);
+            tap(&mut app, "List");
+            wait_label(&mut app, "Dressed Examples");
+            capture(&mut app, "gallery-polished-list.png", 5, size);
+            tap(&mut app, "Grid");
             search(&mut app, "Cafe_Cream_Plaster_base");
             wait_label(&mut app, "Add media");
             assert!(!render_size(&ctx, &mut app, size, vec![])
@@ -7697,8 +7702,17 @@ mod editor_checks {
             tap(&mut app, "Open pack");
             wait_label(&mut app, "Props");
             tap(&mut app, "Props");
-            wait_label(&mut app, "chair");
-            capture(&mut app, "full-pack-3d.png", 4);
+            wait_label(&mut app, "Chair");
+            capture(&mut app, "gallery-polished-3d.png", 5, size);
+            tap(&mut app, "Characters");
+            wait_label(&mut app, "Bob Hair");
+            capture(
+                &mut app,
+                "gallery-polished-desktop.png",
+                7,
+                Vec2::new(1280., 800.),
+            );
+            tap(&mut app, "Props");
             search(&mut app, "notebook.glb");
             wait_label(&mut app, "Add model");
             tap(&mut app, "Add model");

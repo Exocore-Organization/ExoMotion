@@ -425,15 +425,42 @@ impl Projection {
 impl Model {
     /// A bounded native preview from actual model geometry and textures.
     pub(crate) fn resource_thumbnail(&self) -> egui::ColorImage {
-        self.raster_pictures(
+        let image = self.raster_pictures(
             Projection::new([12., -25., 0.], 1.),
-            144,
+            192,
             None,
             &self.transforms(None),
             None,
             &Pictures::default(),
             0.,
-        )
+        );
+        let [w, h] = image.size();
+        let mut lo = [w, h];
+        let mut hi = [0, 0];
+        let mut seen = false;
+        for (i, pixel) in image.pixels().iter().enumerate() {
+            if pixel.a() > 8 {
+                let x = i % w;
+                let y = i / w;
+                lo[0] = lo[0].min(x);
+                lo[1] = lo[1].min(y);
+                hi[0] = hi[0].max(x + 1);
+                hi[1] = hi[1].max(y + 1);
+                seen = true;
+            }
+        }
+        if !seen {
+            return image;
+        }
+        lo[0] = lo[0].saturating_sub(5);
+        lo[1] = lo[1].saturating_sub(5);
+        hi[0] = (hi[0] + 5).min(w);
+        hi[1] = (hi[1] + 5).min(h);
+        let mut pixels = Vec::with_capacity((hi[0] - lo[0]) * (hi[1] - lo[1]));
+        for y in lo[1]..hi[1] {
+            pixels.extend_from_slice(&image.pixels()[y * w + lo[0]..y * w + hi[0]]);
+        }
+        egui::ColorImage::new([hi[0] - lo[0], hi[1] - lo[1]], pixels)
     }
     #[cfg(test)]
     fn render(&self, orbit: Point, n: usize) -> egui::ColorImage {

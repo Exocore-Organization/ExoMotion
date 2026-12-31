@@ -15,6 +15,16 @@ impl MotionApp {
                 || self.editor.as_ref().is_some_and(|s| s.dirty))
     }
     pub(super) fn navigate_after_save(&mut self, ctx: &egui::Context) {
+        // Studio has attempted its save before the regular leave pipeline.
+        // An open draft means it could not safely close (a tool is active or
+        // validation failed). Never let a pending app-exit discard it.
+        if self.editor.as_ref().is_some_and(|s| s.studio.is_some()) {
+            if ctx.input(|i| i.viewport().close_requested()) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            self.exit = Exit::default();
+            return;
+        }
         let unsaved = self.exit_pending();
         if ctx.input(|i| i.viewport().close_requested()) && (unsaved || self.output.busy()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);

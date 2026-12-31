@@ -375,6 +375,11 @@ impl Studio {
                             ui.close();
                         }
                     }
+                    ui.separator();
+                    if action(ui, Icon::Delete, "Discard draft…").clicked() {
+                        self.discard_confirm = true;
+                        ui.close();
+                    }
                 });
         });
     }

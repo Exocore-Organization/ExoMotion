@@ -2876,6 +2876,13 @@ impl EditorState {
         self.status = Some("Layer split at playhead".into());
     }
 
+    pub(crate) fn check_safe_save(&self) -> Result<(), String> {
+        if self.damaged_layers {
+            return Err("An unreadable layer list prevents a safe save. The original project was left intact.".into());
+        }
+        Ok(())
+    }
+
     pub fn sync_project(&mut self) -> Result<(), String> {
         let layers = serde_json::to_value(&self.layers).map_err(|error| error.to_string())?;
         self.sync_project_with_layers(layers)
@@ -2885,9 +2892,7 @@ impl EditorState {
         &mut self,
         layers: serde_json::Value,
     ) -> Result<(), String> {
-        if self.damaged_layers {
-            return Err("An unreadable layer list prevents a safe save. The original project was left intact.".into());
-        }
+        self.check_safe_save()?;
         self.project.metadata.insert(
             FOG_METADATA_KEY.into(),
             serde_json::json!(self.fog_settings),

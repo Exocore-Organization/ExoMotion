@@ -65,7 +65,7 @@ The picture appears at the frame where you opened the picker. GIFs loop. MP4 pla
 
 The 3D picker accepts visual media only. An MP4 plays silently in the scene. Add sound on the main timeline. The project ZIP includes the original file, including any embedded soundtrack. Use up to eight media objects per scene, 20 MiB per file and about 24 MiB total per scene. Up to eight media objects can be visible across scenes at once.
 
-Tap the time display or bookmark to add or remove a beat. The short red ticks stay in the ruler. Previous and next jump to the nearest beat in that direction, then the start or end of the scene. **Done** shares the beats with the main timeline. **Cancel** discards changes to the scene and beats.
+Tap the time display or bookmark to add or remove a beat. The short red ticks stay in the ruler. Previous and next jump to the nearest beat in that direction, then the start or end of the scene. **‹ Back** and **Done** save the scene and beats to the main timeline. Android Back from the main Studio does the same.
 
 ## Animate a character in 3D Studio
 
@@ -85,7 +85,7 @@ Open **More** (the three dots on phones) for **Parent**, **Rotation pivot** and 
 4. Tap the first diamond on the arm track and open the curve icon. Choose the bottom S-shaped Bézier preset or drag the two white handles. The graph edits the interval starting at the selected key. **⋯ → Hold** jumps to the next pose. Tap the back arrow to return to the tracks.
 5. Select **Body** and add two position keys. Both arms now follow the body while keeping their own motion. New GLB/glTF imports retain rigid mesh-node origins and nearest mesh parents through empty transform nodes. Inspect their joints before adding keys; on other formats or assemblies choose a separate part and use **Parent** to link it. Set or adjust the pivot at the joint before animating. Fit the scene before animating; Fit scales the complete linked assembly rather than each limb independently. Use **More → Rotation pivot** on phones or **Rotate → Pivot** on desktop. One welded mesh has one track. Bone weights and skeletal animation are outside this editor. For a rigid three-part chain, open the upper part’s assembly panel and choose **Two-joint IK**. Choose the lower and end parts, rotation axis, bend direction and reachable world XYZ target; use **Solve & key this frame**. The same native solver is available to MCP and writes normal editable joint keys.
 6. Select the **Camera** track. At frame 0 tap the diamond, move to frame 24, then tap **Right** four times. In **Camera View** the subject moves left as the camera travels right. Switch to **Main View** to see the camera move. Press Play to review the shot.
-7. Tap **Done** to commit the scene and marker edits as one undo step. **Cancel** discards this draft. In the main timeline, select the model and open **Edit 3D scene** to continue.
+7. Tap **‹ Back** or **Done** to save the scene and marker edits as one main-editor undo step. To deliberately discard the draft, choose **Tools → Discard draft…** and confirm. In the main timeline, select the model and open **Edit 3D scene** to continue.
 
 ### Move the camera and switch views
 
@@ -98,7 +98,7 @@ Select **Camera** in the 3D viewport or timeline. Use the two buttons beside Und
 
 ### Frame a shot and fly the camera
 
-Select the **Camera** track. Tap the aspect ratio beside **Fly** to choose **16:9**, **9:16**, **4:5**, **1:1** or **4:3**. Use **Current project** to match the composition. For a custom frame, set even pixel dimensions from 64 to 4096 and tap **Apply**. The preview uses a centered crop. **Done** applies a changed size to the whole project and fits the 3D layer to it. **Cancel** discards the draft. **3D · Auto** and the other preview quality options remain independent of the output size.
+Select the **Camera** track. Tap the aspect ratio beside **Fly** to choose **16:9**, **9:16**, **4:5**, **1:1** or **4:3**. Use **Current project** to match the composition. For a custom frame, set even pixel dimensions from 64 to 4096 and tap **Apply**. The preview uses a centered crop. **‹ Back** or **Done** applies a changed size to the whole project and fits the 3D layer to it. **3D · Auto** and the other preview quality options remain independent of the output size.
 
 Open **Fly** from Camera View or Main View to scout a shot. The preview pauses on the current frame.
 
@@ -106,7 +106,7 @@ Open **Fly** from Camera View or Main View to scout a shot. The preview pauses o
 - On a phone, hold **Up** to rise or **Down** to descend. These buttons keep the viewing angle fixed even when your finger slides outside the button. Swipe the open view with a second finger to look around while flying.
 - In **Fly → Controls**, adjust **Swipe sensitivity** on a phone or **Mouse sensitivity** on desktop from 5% to 400%. Choose **Fine** (25%) for precise framing, **Smooth** (60%, the default) or **Fast** (150%) for quick turns. At 100% a 100-point swipe rotates the camera 22°. **Fly speed** controls travel separately. Button size, handedness, vertical look inversion and sensitivity are saved on this device.
 - **Top** in Fly aims straight down from the current position. **Top** in Main View only changes the overview. **Cancel** leaves the original camera intact.
-- Tap **Set camera** to use the new pose. To animate a flight, set the first view, tap the camera diamond, move the playhead, fly to another position and tap **Set camera** again. Use **Undo** to revert a shot. Finish with **Done**.
+- Tap **‹ Back** or **Set camera** to keep the new pose. Android Back saves it too (Escape first releases captured mouse look). To animate a flight, set the first view, tap the camera diamond, move the playhead, fly to another position and use **‹ Back** or **Set camera** again. Use **Undo** to revert a shot, or **Controls → Discard flight pose** to exit without applying that flight. Return from Studio with **‹ Back** to save to the main timeline.
 
 ### Read and navigate the 3D timeline
 
@@ -128,7 +128,7 @@ Open a project and choose **+ Add → 3D**. On a phone, the plus button is at th
 2. Drag the background to orbit. Pinch or use **− / +** to zoom. Pan with two fingers or the middle mouse button. Tap **Perspective** to inspect the front, back, sides, top or bottom. **Grid** and **X-ray** are workspace guides.
 3. Tap a visible part or pick it in **Objects**. On a wide screen, **Scene collection** lists the parts and their visibility. Choose **Move**, **Rotate** or **Scale** and drag a colored axis handle. Tap a number for a precise value. **Color** changes just that part. **Light** controls the whole scene. Use **Show** in the object list to recover a hidden part.
 4. Use **+ Add** to bring in another model, cube or title. For a title, choose **Text**, enter up to 32 characters and adjust **Depth**. Each new object starts at the scene origin. Move it to separate overlapping objects. Before linking or animating parts, tap **Fit scene** to resize and reposition the visible parts together inside the square frame.
-5. Choose **Use view** to transfer the current angle to the timeline. Zoom, pan, orthographic inspection and guides stay in the workspace. **Reset** returns to the last chosen angle. Tap **Done** to keep the scene as one editable layer or **Cancel** to discard the draft.
+5. Choose **Use view** to transfer the current angle to the timeline. Zoom, pan, orthographic inspection and guides stay in the workspace. **Reset** returns to the last chosen angle. Tap **‹ Back** or **Done** to keep the scene as one editable layer.
 6. Select the layer and choose **Edit 3D scene** to change its parts. For animation, open **Move & Transform → Rotation** and keyframe the whole layer. Use the tracks inside **Edit 3D scene** to animate individual objects.
 
 **3D preview quality** is saved on this device. Tap **3D · Auto** in the scene header or open **Move & Transform → Rotation → 3D Rotation**. Both controls share one setting. Global Preview Quality still controls the overall composition.
@@ -401,7 +401,7 @@ Pinch the timeline to change the time scale. On desktop, use Ctrl and the scroll
 2. Hold a part name in the 3D timeline for about half a second, or choose **Tools → Select parts**. Tap more rows to check them. Choose **Group** to add a track that moves, rotates and scales the selected parts together. The camera stays separate. The trash button removes only the checked tracks and requires at least one mesh to remain.
 3. Enable **Yellow joints** in Tools. In the work view, drag a yellow dot horizontally to rotate that part around its local Z axis. Use the Rotate controls for X and Y. Add a diamond before moving to another frame to animate the pose.
 4. For lettering choose **+ Add → 3D Text**. Select the text object and open **Tools → 3D Fonts**. Pick a built-in face or import a TTF or OTF with outlines for the characters you need. Apply the face before splitting the word into separate meshes.
-5. Use **Undo** and **Redo** directly below the 3D toolbar. **Cancel** discards draft edits. **Done** commits the scene. Choose **Tools → Effects**, **Blending & Opacity** or **Color & Fill** to preview changes to the whole 3D layer. Drag the time slider to check other frames. **Back to 3D** keeps the edits in your draft. The work view shows the underlying meshes for posing. Solid fill tints the rendered model. Use the part color controls to change individual materials.
+5. Use **Undo** and **Redo** directly below the 3D toolbar. **‹ Back** or **Done** saves the scene. **Tools → Discard draft…** is a separate confirmed action. Choose **Tools → Effects**, **Blending & Opacity** or **Color & Fill** to preview changes to the whole 3D layer. Drag the time slider to check other frames. **Back to 3D** keeps the edits in your draft. The work view shows the underlying meshes for posing. Solid fill tints the rendered model. Use the part color controls to change individual materials.
 6. Under **+ Add → My Models → Save**, select **Entire scene**, **Selected group** or **Part + children** as appropriate, enter a name and choose **Save to My Models** for a local copy or **Save file** for a portable file with the .exomodel extension. Use a fresh filename for each version. Use **Saved** for local copies, **Built-in** for starter models or **Import model** for a file. The library stores geometry and object tracks. Save the project to retain the composition camera, markers, layer effects and audio.
 
 ### Delete objects in 3D Studio
@@ -410,7 +410,7 @@ Tap an object or its track, then tap **Delete** on the right of the **Undo** and
 
 Deleting a group removes its contents. To keep the objects, choose **Tools → Group settings → Ungroup** instead. The scene camera stays in place.
 
-After deleting the last object, use **+ Add** to replace it, **Undo** to bring it back or **Cancel** to discard the draft. If you opened an existing layer, **Delete scene layer** removes that layer from the main timeline. The main editor’s **Undo** restores it.
+After deleting the last object, use **+ Add** to replace it, **Undo** to bring it back or **Discard draft…** to explicitly discard the draft. Back cannot save an empty existing scene and leaves it open. If you opened an existing layer, **Delete scene layer** removes that layer from the main timeline. The main editor’s **Undo** restores it.
 
 ### Reuse a character or one assembly
 

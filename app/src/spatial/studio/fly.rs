@@ -1,4 +1,4 @@
-//! Free flight previews a single camera. Nothing enters the timeline until Set camera.
+//! Free flight previews a single camera. Back and Set camera commit the same pose.
 use super::*;
 use egui::{Key, TouchId, TouchPhase};
 
@@ -226,6 +226,51 @@ impl Studio {
         });
         self.dirty = true;
     }
+    fn apply_fly_pose(&mut self, fly: &mut Fly, ctx: &egui::Context) -> Result<(), String> {
+        if !fly.eye.iter().chain(fly.pose.iter()).all(|v| v.is_finite()) {
+            return Err("Invalid fly-camera pose. Adjust the camera before saving.".into());
+        }
+        if self.seq.camera_keys.len() >= 4096
+            && !self
+                .seq
+                .camera_keys
+                .iter()
+                .any(|k| self.seq.at(k.time) == self.seq.frame)
+        {
+            return Err("Camera track is full. Remove a keyframe before adding another.".into());
+        }
+        fly.capture(ctx, false);
+        self.before_import();
+        self.select_camera();
+        self.seq.eye = Some(fly.eye);
+        self.seq.position = [0.; 2];
+        self.seq.roll = 0.;
+        self.pose = fly.pose;
+        self.views.main = false;
+        self.views.release();
+        self.seq.camera_dirty = true;
+        // Existing Set camera semantics: update current key, insert only for
+        // an already animated track; an unanimated camera stays unanimated.
+        self.record(false);
+        self.end_input(ctx);
+        self.dirty = true;
+        Ok(())
+    }
+
+    pub(super) fn finish_fly(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let Some(mut fly) = self.views.fly.take() else {
+            return Ok(());
+        };
+        match self.apply_fly_pose(&mut fly, ctx) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                fly.capture(ctx, false);
+                self.views.fly = Some(fly);
+                Err(error)
+            }
+        }
+    }
+
     pub(super) fn fly_ui(&mut self, ui: &mut egui::Ui, saved: &mut Controls) {
         let ctx = ui.ctx().clone();
         let mut fly = self.views.fly.take().unwrap();
@@ -248,13 +293,15 @@ impl Studio {
         });
         let was_locked = fly.locked;
         let popup = egui::Popup::is_any_open(&ctx);
-        let mut cancel = back && !was_locked && !popup;
+        let mut close = back && !was_locked && !popup;
+        let mut discard = false;
         let mut apply = false;
         let before = (fly.eye, fly.pose);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
-            cancel |= ui
-                .add_sized([62., 40.], egui::Button::new("Cancel"))
+            close |= ui
+                .add_sized([62., 40.], egui::Button::new("‹ Back"))
+                .on_hover_text("Save current camera pose and return to Studio")
                 .clicked();
             let options = ui.add_sized([75., 40.], egui::Button::new("Controls"));
             egui::Popup::menu(&options)
@@ -262,7 +309,14 @@ impl Studio {
                 .show(|ui| {
                     egui::ScrollArea::vertical()
                         .max_height((area.height() - 78.).max(96.))
-                        .show(ui, |ui| settings.panel(ui, phone));
+                        .show(ui, |ui| {
+                            settings.panel(ui, phone);
+                            ui.separator();
+                            if ui.button("Discard flight pose").clicked() {
+                                discard = true;
+                                ui.close();
+                            }
+                        });
                 });
             if ui
                 .add_sized([43., 40.], egui::Button::new("Top"))
@@ -296,25 +350,18 @@ impl Studio {
             });
         });
         // Avoid writing settings.json on every frame of a slider drag.
-        if ctx.input(|i| i.pointer.any_down()) && !apply && !cancel {
+        if ctx.input(|i| i.pointer.any_down()) && !apply && !close && !discard {
             fly.editing = Some(settings);
         } else {
             *saved = settings;
         }
-        if cancel || apply {
+        if close || apply || discard {
             fly.capture(&ctx, false);
-            if apply {
-                self.before_import();
-                self.select_camera();
-                self.seq.eye = Some(fly.eye);
-                self.seq.position = [0.; 2];
-                self.seq.roll = 0.;
-                self.pose = fly.pose;
-                self.views.main = false;
-                self.views.release();
-                self.seq.camera_dirty = true;
-                self.record(false);
-                self.end_input(&ctx);
+            if !discard {
+                if let Err(error) = self.apply_fly_pose(&mut fly, &ctx) {
+                    self.close_error = Some(error);
+                    self.views.fly = Some(fly);
+                }
             }
             self.dirty = true;
             ctx.request_repaint();
@@ -496,6 +543,33 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fly_back_saves_pose_at_current_frame_without_duplicate_keys() {
+        let ctx = egui::Context::default();
+        let mut st = Studio::camera_example(false);
+        st.seq.frame = 0;
+        st.record(true);
+        st.seek(12);
+        st.start_fly([0.1, 0.2, 1.], [0.; 3]);
+        st.views.fly.as_mut().unwrap().pose = [-80., 25., 10.];
+        st.finish_fly(&ctx).unwrap();
+        assert!(st.views.fly.is_none());
+        assert_eq!(st.seq.eye, Some([0.1, 0.2, 1.]));
+        assert_eq!(st.pose, [-80., 25., 10.]);
+        assert_eq!(st.seq.camera_keys.len(), 2);
+        st.start_fly([0.2, 0.3, 1.], [0.; 3]);
+        st.views.fly.as_mut().unwrap().pose = [-50., 42., 10.];
+        st.finish_fly(&ctx).unwrap();
+        assert_eq!(st.seq.camera_keys.len(), 2);
+        assert_eq!(st.seq.camera_keys[1].pose.eye, Some([0.2, 0.3, 1.]));
+        let keys = st.seq.camera_keys.clone();
+        st.start_fly([0.2, 0.3, 1.], [-50., 42., 10.]);
+        st.views.fly.as_mut().unwrap().eye[0] = f32::NAN;
+        assert!(st.finish_fly(&ctx).is_err());
+        assert!(st.views.fly.is_some());
+        assert_eq!(st.seq.camera_keys, keys);
+    }
+
     #[test]
     fn altitude_pads_keep_the_view_angle_even_when_dragged_outside() {
         let mut s = Studio::camera_example(false);

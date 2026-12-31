@@ -7747,6 +7747,18 @@ mod editor_checks {
         });
     }
 
+    fn discard_studio(ctx: &egui::Context, app: &mut MotionApp, size: Vec2, empty: bool) {
+        if !empty {
+            let pos = phone_label(ctx, app, size, "Tools");
+            phone_gesture(ctx, app, size, pos, pos);
+        }
+        for label in ["Discard draft…", "Discard changes"] {
+            let pos = phone_label(ctx, app, size, label);
+            phone_gesture(ctx, app, size, pos, pos);
+        }
+        render_size(ctx, app, size, vec![]);
+    }
+
     #[test]
     fn preview_quality_3d_studio_and_rotation_share_preference() {
         use crate::playback::Quality;
@@ -7771,7 +7783,7 @@ mod editor_checks {
             tap(&mut app, "3D · Auto");
             tap(&mut app, "¼ · 25%");
             assert_eq!(app.preview_3d_mode, Quality::Quarter);
-            tap(&mut app, "Cancel");
+            discard_studio(&ctx, &mut app, size, false);
             let state = app.editor.as_mut().unwrap();
             state.tab = InspectorTab::Transform;
             state.inspector_open = true;
@@ -7835,7 +7847,7 @@ mod editor_checks {
             tap(&mut app, "Hide object");
             phone_gesture(&ctx, &mut app, size, more, more);
             tap(&mut app, "Show object");
-            tap(&mut app, "Cancel");
+            tap(&mut app, "‹ Back");
             assert!(app.editor.as_ref().unwrap().studio.is_none());
         }
     }
@@ -7985,14 +7997,16 @@ mod editor_checks {
         for label in [
             "Fly",
             "Top",
-            "Cancel",
+            "‹ Back",
+            "Undo",
+            "Redo",
             "Fly",
             "Top",
             "Set camera",
             "Undo",
-            "Redo",
             "Fly",
-            "Cancel",
+            "Controls",
+            "Discard flight pose",
             "Right",
         ] {
             tap(&mut app, label);
@@ -8046,7 +8060,7 @@ mod editor_checks {
                 }
                 frame.drop_without_applying_deltas();
                 if flying {
-                    for label in ["Cancel", "Controls", "Top", "Set camera"] {
+                    for label in ["‹ Back", "Controls", "Top", "Set camera"] {
                         let pos = phone_label(&ctx, &mut app, size, label);
                         assert!(pos.x < size.x && pos.y < size.y, "{label} on {width}");
                     }
@@ -8170,7 +8184,7 @@ mod editor_checks {
         tap(&mut app, "All");
         phone_label(&ctx, &mut app, size, "6 selected");
         tap(&mut app, "Group");
-        tap(&mut app, "Cancel");
+        discard_studio(&ctx, &mut app, size, false);
         let s = app.editor.as_mut().unwrap();
         assert_eq!(s.selected().unwrap().opacity, opacity);
         crate::spatial::edit(s);
@@ -8524,7 +8538,7 @@ mod editor_checks {
         let id = s.selected().unwrap().id.clone();
         crate::spatial::edit(s);
         tap(&mut app, "Delete");
-        tap(&mut app, "Cancel");
+        discard_studio(&ctx, &mut app, size, true);
         let s = app.editor.as_mut().unwrap();
         assert_eq!(s.selected().unwrap().id, id);
         crate::spatial::edit(s);
@@ -8566,8 +8580,7 @@ mod editor_checks {
         let step = egui::pos2(142., initial.y);
         phone_gesture(&ctx, &mut app, size, step, step);
         phone_label(&ctx, &mut app, size, "00:00:01");
-        let close = phone_label(&ctx, &mut app, size, "Cancel");
-        phone_gesture(&ctx, &mut app, size, close, close);
+        discard_studio(&ctx, &mut app, size, false);
         let s = app.editor.as_mut().unwrap();
         s.markers = vec![beat];
         crate::spatial::open_import(s, "Card".into(), plane(0.));
@@ -8589,7 +8602,7 @@ mod editor_checks {
         assert_eq!(starts, vec![0., beat]);
         crate::spatial::edit(s);
         tap(&mut app, &next_label);
-        tap(&mut app, "Cancel");
+        discard_studio(&ctx, &mut app, size, false);
         assert_eq!(app.editor.as_ref().unwrap().markers, vec![0.]);
     }
 
@@ -8642,7 +8655,7 @@ mod editor_checks {
         crate::spatial::edit(s);
         let time = phone_label(&ctx, &mut app, size, &last_label);
         tap(&mut app, egui::pos2(246., time.y));
-        named(&mut app, "Cancel");
+        discard_studio(&ctx, &mut app, size, false);
         let s = app.editor.as_mut().unwrap();
         assert_eq!(s.markers, vec![0.]);
         s.undo();
@@ -8657,6 +8670,67 @@ mod editor_checks {
         let y = phone_label(ctx, app, size, "Move").y;
         let pos = egui::pos2(size.x - 70., y);
         phone_gesture(ctx, app, size, pos, pos);
+    }
+
+    #[test]
+    fn studio_toolbar_and_android_back_save_existing_layer_and_fly_camera() {
+        let size = Vec2::new(360., 740.);
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply(&ctx);
+        let mut app = editor();
+        let s = app.editor.as_mut().unwrap();
+        let count = s.layers.len();
+        let before = s.undo_stack.len();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/roblox/Lookout.rbxl");
+        let (name, model) = crate::spatial::load(&[path]).unwrap();
+        crate::spatial::open_import(s, name, model);
+        let tap = |app: &mut MotionApp, label: &str| {
+            let pos = phone_label(&ctx, app, size, label);
+            phone_gesture(&ctx, app, size, pos, pos);
+        };
+        tap(&mut app, "‹ Back");
+        let s = app.editor.as_mut().unwrap();
+        assert!(s.studio.is_none());
+        assert_eq!(s.layers.len(), count + 1);
+        assert_eq!(s.undo_stack.len(), before + 1);
+        let id = s.selected().unwrap().id.clone();
+        crate::spatial::edit(s);
+        tap(&mut app, "Camera");
+        tap(&mut app, "Fly");
+        tap(&mut app, "Top");
+        // First system Back applies the actual free camera, then Studio
+        // toolbar Back commits that camera to the existing timeline layer.
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::BrowserBack,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render_size(&ctx, &mut app, size, vec![key(true)]);
+        render_size(&ctx, &mut app, size, vec![key(false)]);
+        phone_label(&ctx, &mut app, size, "Fly");
+        tap(&mut app, "‹ Back");
+        let s = app.editor.as_mut().unwrap();
+        assert!(s.studio.is_none());
+        assert_eq!(s.layers.len(), count + 1);
+        assert_eq!(s.selected().unwrap().id, id);
+        assert_eq!(s.selected().unwrap().orbit[0], -90.);
+        assert_eq!(s.undo_stack.len(), before + 2);
+        s.sync_project().unwrap();
+        let zip = crate::archive::zip(&s.project).unwrap();
+        let reopened = EditorState::new(crate::archive::read(&zip).unwrap(), None);
+        assert_eq!(reopened.layers[0].id, id);
+        assert_eq!(reopened.layers[0].orbit[0], -90.);
+        crate::spatial::edit(s);
+        render_size(&ctx, &mut app, size, vec![key(true)]);
+        render_size(&ctx, &mut app, size, vec![key(false)]);
+        let s = app.editor.as_mut().unwrap();
+        assert!(s.studio.is_none());
+        assert_eq!(s.layers.len(), count + 1);
+        assert_eq!(s.selected().unwrap().id, id);
     }
 
     #[test]
@@ -8721,7 +8795,7 @@ mod editor_checks {
             tap(&mut app, "3D");
             tap(&mut app, "3D Text");
             assert!(app.editor.as_ref().unwrap().studio.is_some());
-            tap(&mut app, "Cancel");
+            discard_studio(&ctx, &mut app, size, false);
             assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
             if size.x < 500. {
                 tap(&mut app, "3D Character");
@@ -8736,7 +8810,7 @@ mod editor_checks {
                 open_phone_object_settings(&ctx, &mut app, size);
                 phone_label(&ctx, &mut app, size, "Rotation pivot");
                 tap(&mut app, "Reset transform");
-                tap(&mut app, "Cancel");
+                discard_studio(&ctx, &mut app, size, false);
                 assert_eq!(app.editor.as_ref().unwrap().layers.len(), n);
             }
             tap(&mut app, "3D Scene");
@@ -8769,7 +8843,7 @@ mod editor_checks {
             } else {
                 tap(&mut app, "Hide");
             }
-            tap(&mut app, "Cancel");
+            discard_studio(&ctx, &mut app, size, false);
             let state = app.editor.as_mut().unwrap();
             assert!(state.studio.is_none());
             state.undo();

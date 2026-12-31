@@ -1,4 +1,4 @@
-//! Keep a draft separate from the project until Done. Orbit and zoom are
+//! Keep a draft separate from the project until Back or Done saves it. Orbit and zoom are
 //! inspection controls. The camera track stores the rendered pose.
 use super::*;
 mod adjust;
@@ -158,6 +158,8 @@ pub(crate) struct Studio {
     ids: Vec<u16>,
     dirty: bool,
     pub(crate) message: String,
+    close_error: Option<String>,
+    discard_confirm: bool,
 }
 pub(crate) fn edit(s: &mut EditorState) {
     let Some(layer) = s.selected() else { return };
@@ -264,6 +266,38 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
         return;
     };
     let ctx = ui.ctx().clone();
+    // Close requests are not permission to silently lose a Studio draft.
+    // The main editor's normal dirty-project save/exit pipeline runs after this.
+    if ctx.input(|i| i.viewport().close_requested()) {
+        let pending_tool = !st.kit.page.is_empty()
+            || st.kit.editor.is_some()
+            || st.entering()
+            || st.discard_confirm
+            || st.close_error.is_some();
+        let busy = s.media_browser.busy() || st.kit.font.busy();
+        let result = if pending_tool || busy {
+            Err(
+                "Finish the current 3D tool or import before closing. Your draft is still open."
+                    .into(),
+            )
+        } else {
+            st.finish_fly(&ctx).and_then(|()| st.commit_to_main(s))
+        };
+        match result {
+            Ok(()) => return,
+            Err(error) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                st.close_error = Some(error);
+            }
+        }
+    }
+    if st.close_error.is_some() || st.discard_confirm {
+        if st.close_modal(&ctx) {
+            return;
+        }
+        s.studio = Some(st);
+        return;
+    }
     if st.views.fly.is_some() {
         st.fly_ui(ui, controls);
         s.studio = Some(st);
@@ -278,7 +312,7 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
         && ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::BrowserBack))
         && !egui::Popup::is_any_open(&ctx)
         && !ctx.egui_wants_keyboard_input();
-    let mut cancel = false;
+    let mut close = false;
     let mut done = false;
     let p = crate::theme::palette();
     st.compact = ui.available_width() <= 760. || ui.available_height() < 520.;
@@ -374,11 +408,12 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
     } else {
         ui.horizontal(|ui| {
             ui.add_space(inset);
-            cancel = ui
+            close = ui
                 .add_enabled(
                     !busy,
-                    egui::Button::new("Cancel").min_size(Vec2::new(52., 34.)),
+                    egui::Button::new("‹ Back").min_size(Vec2::new(52., 34.)),
                 )
+                .on_hover_text("Save scene and return to timeline")
                 .clicked();
             if !st.model.parts.is_empty() {
                 st.tools(ui, s);
@@ -448,7 +483,14 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
         s.studio = Some(st);
         return;
     }
-    if (cancel || (back && !multi)) && !busy {
+    if (close || done || (back && !multi)) && !busy {
+        st.end_input(&ctx);
+        match st.commit_to_main(s) {
+            Ok(()) => return,
+            Err(error) => st.close_error = Some(error),
+        }
+        ctx.request_repaint();
+        s.studio = Some(st);
         return;
     }
     if !multi {
@@ -484,11 +526,14 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                         )
                         .clicked();
                 } else {
-                    ui.label("Layer changed outside the scene. Cancel and reopen.");
+                    ui.label("Layer changed outside the scene. Your draft is still open.");
                 }
             }
             if !st.message.is_empty() {
                 ui.label(&st.message);
+            }
+            if st.target.is_some() && ui.button("Discard draft…").clicked() {
+                st.discard_confirm = true;
             }
         });
         if remove_layer {
@@ -568,65 +613,106 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
     } else if st.message == "Loading…" {
         st.message.clear();
     }
-    if done
-        && st.model.parts[st.active]
-            .text
-            .as_ref()
-            .is_some_and(|(t, d)| *t != st.text || *d != st.depth)
-    {
-        st.set_text();
-        done = st.message.is_empty();
-    }
-    if done {
-        if !st.target_is_current(s) {
-            st.message = "Layer changed outside the scene. Cancel and reopen.".into();
-        } else {
-            let time = st.seq.frame as f32 / st.seq.fps;
-            let frame = st.model.camera_frame.filter(|&f| {
-                (f == st.views.project || f.into_iter().all(|v| (64..=4096).contains(&v)))
-                    && (st.target.is_none()
-                        || s.selected().and_then(|l| l.model.as_ref()?.camera_frame) != Some(f))
-            });
-            let new_end = (st.seq.last + 1) as f32 / st.seq.fps;
-            if st.target.is_none() {
-                super::insert(s, &st.name, st.model);
-                s.duration_sec = s.duration_sec.max(new_end);
-                if let Some(layer) = s.selected_mut() {
-                    layer.end_sec = layer.end_sec.max(new_end);
-                }
-            } else {
-                s.record_history();
-                s.selected_mut().unwrap().model = Some(Arc::new(st.model));
-            }
-            if let Some([width, height]) = frame {
-                s.project.width = width;
-                s.project.height = height;
-            }
-            if let Some(l) = s.selected_mut() {
-                if frame.is_some() {
-                    l.scale = [1.; 2];
-                }
-                l.model_origin_sec = Some(st.seq.origin);
-                if st.target.is_none() {
-                    l.orbit = st.pose;
-                }
-                st.seq.write_camera(l, st.pose);
-                if let Some(style) = st.kit.style.as_deref() {
-                    appearance::apply(l, style);
-                }
-            }
-
-            s.markers = st.seq.marks;
-            s.seek(time);
-            s.dirty = true;
-            s.preview_frames.invalidate();
-            return;
-        }
-    }
-
     s.studio = Some(st);
 }
 impl Studio {
+    /// The toolbar, system Back and window close all use this same commit.
+    /// Validate before taking ownership of the draft or recording history.
+    fn commit_to_main(&mut self, s: &mut EditorState) -> Result<(), String> {
+        if self.target.is_none() && self.model.parts.is_empty() && self.model.faces.is_empty() {
+            return Ok(()); // Nothing was created, so there is no layer to save.
+        }
+        if self.model.parts.is_empty() || self.model.faces.is_empty() || !self.model.valid_parts() {
+            return Err("The scene has no valid geometry. Add an object or undo the last edit before saving.".into());
+        }
+        if !self.target_is_current(s) {
+            return Err("The scene layer changed outside Studio. Your draft has not been overwritten or discarded.".into());
+        }
+        s.check_safe_save()?;
+        if self.model.parts.get(self.active).is_some_and(|part| {
+            part.text
+                .as_ref()
+                .is_some_and(|(t, d)| *t != self.text || *d != self.depth)
+        }) {
+            self.set_text();
+            if !self.message.is_empty() {
+                return Err(self.message.clone());
+            }
+        }
+        let time = self.seq.frame as f32 / self.seq.fps;
+        let frame = self.model.camera_frame.filter(|&f| {
+            (f == self.views.project || f.into_iter().all(|v| (64..=4096).contains(&v)))
+                && (self.target.is_none()
+                    || s.selected().and_then(|l| l.model.as_ref()?.camera_frame) != Some(f))
+        });
+        let new_end = (self.seq.last + 1) as f32 / self.seq.fps;
+        let model = std::mem::take(&mut self.model);
+        // add_layer already records one history item. Existing layers need
+        // exactly one corresponding snapshot, with their original id intact.
+        if self.target.is_none() {
+            super::insert(s, &self.name, model);
+            s.duration_sec = s.duration_sec.max(new_end);
+            if let Some(layer) = s.selected_mut() {
+                layer.end_sec = layer.end_sec.max(new_end);
+            }
+        } else {
+            s.record_history();
+            s.selected_mut().unwrap().model = Some(Arc::new(model));
+        }
+        if let Some([width, height]) = frame {
+            s.project.width = width;
+            s.project.height = height;
+        }
+        if let Some(l) = s.selected_mut() {
+            if frame.is_some() {
+                l.scale = [1.; 2];
+            }
+            l.model_origin_sec = Some(self.seq.origin);
+            if self.target.is_none() {
+                l.orbit = self.pose;
+            }
+            self.seq.write_camera(l, self.pose);
+            if let Some(style) = self.kit.style.as_deref() {
+                appearance::apply(l, style);
+            }
+        }
+        s.markers = std::mem::take(&mut self.seq.marks);
+        s.seek(time);
+        s.status = Some("3D scene saved".into());
+        s.dirty = true;
+        s.preview_frames.invalidate();
+        Ok(())
+    }
+
+    fn close_modal(&mut self, ctx: &egui::Context) -> bool {
+        let discard = self.discard_confirm;
+        let mut keep = false;
+        let mut ask_discard = false;
+        let mut confirmed = false;
+        let modal = egui::Modal::new(egui::Id::new("studio-close-confirm")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 58.).clamp(148., 320.));
+            if discard {
+                ui.heading("Discard unsaved 3D edits?");
+                ui.label("The main timeline will keep its last saved version.");
+                confirmed = ui.button("Discard changes").clicked();
+            } else {
+                ui.heading("Could not save 3D scene");
+                ui.label(self.close_error.as_deref().unwrap_or_default());
+                ask_discard = ui.button("Discard draft…").clicked();
+            }
+            keep = ui.button("Keep editing").clicked();
+        });
+        if confirmed {
+            return true;
+        }
+        if keep || modal.should_close() {
+            self.discard_confirm = false;
+            self.close_error = None;
+        } else if ask_discard {
+            self.discard_confirm = true;
+        }
+        false
+    }
     fn target_is_current(&self, s: &EditorState) -> bool {
         self.target.is_none()
             || s.selected().is_some_and(|l| {
@@ -682,6 +768,8 @@ impl Studio {
             ids: vec![],
             dirty: true,
             message: String::new(),
+            close_error: None,
+            discard_confirm: false,
         };
         s.lanes.prepare(&s.model);
         if let Some(root) = s.model.parts.iter().position(|p| p.owner.is_none()) {
@@ -1763,6 +1851,93 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_back_commit_preserves_id_history_and_archive() {
+        use exomotion_shared::project::{FrameRate, Project};
+        let mut project = Project::new(
+            "autosave",
+            "Autosave",
+            160,
+            160,
+            FrameRate {
+                numerator: 24,
+                denominator: 1,
+            },
+        );
+        project.duration_frames = 48;
+        let mut s = EditorState::new(project, None);
+        let mut st = Studio::new("Imported cube".into(), Model::cube());
+        st.initialize(&s);
+        st.model.parts[0].angles[2] = 25.;
+        st.seq.marks = vec![0.5];
+        st.commit_to_main(&mut s).unwrap();
+        assert_eq!(s.layers.len(), 1);
+        let id = s.selected().unwrap().id.clone();
+        assert_eq!(s.undo_stack.len(), 1);
+        edit(&mut s);
+        let mut st = s.studio.take().unwrap();
+        st.model.parts[0].angles[2] = 60.;
+        st.model.parts[0].color = Some([120, 20, 80]);
+        st.commit_to_main(&mut s).unwrap();
+        assert_eq!(s.layers.len(), 1);
+        assert_eq!(s.selected().unwrap().id, id);
+        assert_eq!(s.undo_stack.len(), 2);
+        s.sync_project().unwrap();
+        let zip = crate::archive::zip(&s.project).unwrap();
+        let mut reopened = EditorState::new(crate::archive::read(&zip).unwrap(), None);
+        let layer = &reopened.layers[0];
+        assert_eq!(layer.id, id);
+        assert_eq!(layer.model.as_ref().unwrap().parts[0].angles[2], 60.);
+        assert_eq!(reopened.markers, vec![0.5]);
+        reopened.select_layer(Some(id.clone()));
+        edit(&mut reopened);
+        assert_eq!(
+            reopened.studio.as_ref().unwrap().model.parts[0].color,
+            Some([120, 20, 80])
+        );
+        s.undo();
+        assert_eq!(s.layers[0].model.as_ref().unwrap().parts[0].angles[2], 25.);
+        s.undo();
+        assert!(s.layers.is_empty());
+        s.redo();
+        s.redo();
+        assert_eq!(s.layers[0].id, id);
+        assert_eq!(s.layers[0].model.as_ref().unwrap().parts[0].angles[2], 60.);
+    }
+
+    #[test]
+    fn studio_close_validation_keeps_failed_draft_and_empty_new_scene_is_noop() {
+        let mut s = crate::export::effect_checks::fixture(128, 128, None);
+        let old_layers = s.layers.len();
+        let old_history = s.undo_stack.len();
+        let mut empty = Studio::new("Empty".into(), Model::default());
+        empty.initialize(&s);
+        empty.commit_to_main(&mut s).unwrap();
+        assert_eq!(s.layers.len(), old_layers);
+        assert_eq!(s.undo_stack.len(), old_history);
+        let mut st = Studio::new("New".into(), Model::cube());
+        st.initialize(&s);
+        st.commit_to_main(&mut s).unwrap();
+        edit(&mut s);
+        let mut st = s.studio.take().unwrap();
+        let id = s.selected().unwrap().id.clone();
+        st.model.parts[0].angles[2] = 45.;
+        // Simulate an outside layer replacement, keeping the same layer id.
+        s.selected_mut().unwrap().model = Some(Arc::new(Model::cube()));
+        let history = s.undo_stack.len();
+        assert!(st.commit_to_main(&mut s).is_err());
+        assert_eq!(s.selected().unwrap().id, id);
+        assert_eq!(s.undo_stack.len(), history);
+        assert_eq!(st.model.parts[0].angles[2], 45.);
+        edit(&mut s);
+        let mut st = s.studio.take().unwrap();
+        st.model.parts.clear();
+        st.model.faces = Default::default();
+        assert!(st.commit_to_main(&mut s).is_err());
+        assert_eq!(s.layers.len(), old_layers + 1);
+        assert_eq!(s.undo_stack.len(), history);
+    }
 
     #[test]
     fn fit_scene_keeps_imported_rigid_chain_connected() {

@@ -91,7 +91,7 @@ Seed the neutral pose at frame 0, key the root travel first, and solve every req
 
 Use `media3d_import` with a scene layer_id and one media asset_id or upload_id. Include replace_part and frame to replace an existing picture and keep its transform track. Images, animated GIFs and MP4 picture planes use native playback. **Videos are silent inside Studio.** Put sound on the main timeline with `audio_track_add` and verify synchronization in an MP4.
 
-Use `editor_view` with `add_tab:"scene"` to show the Add menu. Set `preview_3d_mode` to Auto, Full, Half or Quarter. Request `open_studio:true` and a scene layer_id only when ready to hand control to a human. The native window can be busy or absent. Check the observed UI through editor_get. Finish or cancel any open local draft before switching projects.
+Use `editor_view` with `add_tab:"scene"` to show the Add menu. Set `preview_3d_mode` to Auto, Full, Half or Quarter. Request `open_studio:true` and a scene layer_id only when ready to hand control to a human. The native window can be busy or absent. Check the observed UI through editor_get. Ask the human editor to save an open local draft with Back or Done before switching projects, or explicitly confirm Discard draft if they intend to abandon it. Ordinary Back is not a discard.
 
 Inspect `project_preview` for a single PNG. Use `project_contact_sheet` for 1–12 frames at 64–384 pixels per tile. Both render the whole composition, including any covering layers. Check the first, middle and final visible frames. Use `project_export` for MP4 or the full editable ZIP. Poll export_status, read export_download chunks in order, then export_discard.
 

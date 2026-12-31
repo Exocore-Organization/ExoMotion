@@ -26,6 +26,7 @@ struct Take {
 enum ResultData {
     Inspect(Inspection),
     Overview(api::QuotaOverview),
+    AccountInfo(Result<api::Quota, String>),
     More(api::VoicesPage),
     Generated(Take),
 }
@@ -38,17 +39,17 @@ pub(crate) struct Panel {
     profiles: Vec<store::ProfileInfo>,
     loaded: bool,
     selected: String,
-    new_label: String,
     new_key: String,
     new_mcp: bool,
     adding: bool,
     open: bool,
     accounts_tab: bool,
     backup_profiles: std::collections::BTreeSet<String>,
-    delete_pending: bool,
+    delete_pending: Option<String>,
     status: String,
     inspection: Option<Inspection>,
     overview: Option<api::QuotaOverview>,
+    account_info: std::collections::BTreeMap<String, Result<api::Quota, String>>,
     worker: Option<Work>,
     voice: String,
     model: String,
@@ -73,6 +74,8 @@ impl Panel {
                     .unwrap_or_default();
                 if self.profiles != profiles {
                     self.overview = None;
+                    self.account_info
+                        .retain(|id, _| profiles.iter().any(|p| p.id == *id));
                 }
                 self.profiles = profiles;
                 self.loaded = true;
@@ -97,6 +100,17 @@ impl Panel {
         ctx: &egui::Context,
         job: impl FnOnce() -> Result<ResultData, String> + Send + 'static,
     ) {
+        self.start_for(ctx, self.selected.clone(), job);
+    }
+    fn start_for(
+        &mut self,
+        ctx: &egui::Context,
+        profile: String,
+        job: impl FnOnce() -> Result<ResultData, String> + Send + 'static,
+    ) {
+        if self.worker.is_some() {
+            return;
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         let ctx = ctx.clone();
         match std::thread::Builder::new()
@@ -107,10 +121,7 @@ impl Panel {
                 ctx.request_repaint();
             }) {
             Ok(_) => {
-                self.worker = Some(Work {
-                    profile: self.selected.clone(),
-                    rx,
-                });
+                self.worker = Some(Work { profile, rx });
                 self.status = "Connecting to ElevenLabs…".into();
             }
             Err(_) => self.status = "Could not start voice worker".into(),
@@ -133,9 +144,19 @@ impl Panel {
                 match result {
                     Err(e) => self.status = e,
                     Ok(ResultData::Overview(overview)) => {
+                        self.account_info.clear();
                         self.overview = Some(overview);
                         self.status =
                             "Account quotas refreshed (no generation credits used)".into();
+                    }
+                    Ok(ResultData::AccountInfo(info)) => {
+                        self.status = if info.is_ok() {
+                            "Account info updated · no generation credits used".into()
+                        } else {
+                            "Could not retrieve account info. See the key card.".into()
+                        };
+                        self.overview = None; // combined snapshot may now be stale
+                        self.account_info.insert(profile, info);
                     }
                     Ok(ResultData::Inspect(i)) if profile == self.selected => {
                         self.voice = i.voices.first().map(|v| v.id.clone()).unwrap_or_default();
@@ -168,6 +189,7 @@ impl Panel {
                     Ok(ResultData::Generated(take)) => {
                         self.inspection = None; // force fresh quota before another UI request.
                         self.overview = None;
+                        self.account_info.clear();
                         let Some(state) = editor.filter(|s| s.project.id == take.target) else {
                             self.status=format!("Voice saved in Media ({}) — reopen the intended project to import it.",take.asset_id);
                             return;
@@ -212,7 +234,7 @@ impl Panel {
     }
     pub(crate) fn settings_draw(&mut self, ui: &mut egui::Ui) {
         self.poll(ui.ctx(), None);
-        if self.entry(ui, "ElevenLabs", "API profiles, usage and reset dates") {
+        if self.entry(ui, "ElevenLabs", "API keys, usage and reset dates") {
             self.open = true;
             self.accounts_tab = true;
             self.loaded = false;
@@ -327,7 +349,7 @@ impl Panel {
         if close {
             self.open = false;
             self.adding = false;
-            self.delete_pending = false;
+            self.delete_pending = None;
             self.clear_secret();
             return;
         }
@@ -341,17 +363,17 @@ impl Panel {
                     ui.set_width((width-28.).max(1.));
                     ui.spacing_mut().item_spacing.y = 10.;
                     if self.accounts_tab || !is_editor {
-                        ui.label(RichText::new("Your voice accounts").size(23.).strong());
-                        secondary(ui,"Save API profiles and check included credits. You choose which account is used.");
+                        ui.label(RichText::new("Your API keys").size(23.).strong());
+                        secondary(ui,"Save a key, then get its actual credits and next reset.");
                         self.profile_controls(ui);
                     } else if let Some(state) = editor.as_deref_mut() {
                         ui.label(RichText::new("Create voice-over").size(23.).strong());
-                        secondary(ui,"Choose a saved profile, voice and model, then add dialogue to the timeline.");
+                        secondary(ui,"Choose a saved key, voice and model, then add dialogue to the timeline.");
                         if self.profiles.is_empty() {
                             card(ui, |ui| {
                                 ui.label(RichText::new("Set up your voice account").size(17.).strong());
                                 secondary(ui,"Add an ElevenLabs API key to browse voices and generate audio.");
-                                if primary(ui,"Add API profile",true).clicked() { self.accounts_tab = true; self.adding = true; }
+                                if primary(ui,"Add API key",true).clicked() { self.accounts_tab = true; self.adding = true; }
                             });
                         } else {
                             card(ui, |ui| {
@@ -438,7 +460,7 @@ impl Panel {
             .iter()
             .find(|p| p.id == self.selected)
             .map(|p| p.label.as_str())
-            .unwrap_or("Choose profile")
+            .unwrap_or("Choose API key")
             .to_owned();
         ui.add_enabled_ui(self.worker.is_none(), |ui| {
             egui::ComboBox::from_id_salt("eleven-profile-select")
@@ -455,8 +477,11 @@ impl Panel {
                 Ok(()) => {
                     self.clear_inspection();
                     self.backup_profiles.clear();
-                    self.delete_pending = false;
-                    self.status = "Profile selected".into();
+                    self.delete_pending = None;
+                    for p in &mut self.profiles {
+                        p.active = p.id == self.selected;
+                    }
+                    self.status = "API key selected".into();
                 }
                 Err(e) => {
                     self.selected = old;
@@ -486,17 +511,309 @@ impl Panel {
             });
         }
     }
+    fn accept_paste(&mut self, mut text: String) {
+        // Plain token only. Reject oversized/multiline/non-token clipboard
+        // contents instead of silently truncating them into a different key.
+        if text.len() <= 512 && store::valid_key(text.trim()) {
+            self.clear_secret();
+            self.new_key = text.trim().to_owned();
+            self.status = "API key pasted · ready to save".into();
+        } else {
+            self.status = "Clipboard does not contain a valid API key".into();
+        }
+        text.zeroize();
+    }
+    fn key_form(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let id = egui::Id::new("elevenlabs-private-key");
+        card(ui, |ui| {
+            section(ui, "Add API key");
+            secondary(ui, format!("API Key {}", self.profiles.len() + 1));
+            // Desktop Ctrl+V and RequestPaste are native egui-winit clipboard
+            // events. Consume only while this private input has keyboard focus.
+            if ui.memory(|m| m.has_focus(id)) {
+                let pastes = ui.input_mut(|input| {
+                    let mut values = Vec::new();
+                    input.events.retain_mut(|event| {
+                        if let egui::Event::Paste(text) = event {
+                            values.push(std::mem::take(text));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    values
+                });
+                for text in pastes {
+                    self.accept_paste(text);
+                }
+            }
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 78. - ui.spacing().item_spacing.x).max(54.);
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.add_sized(
+                        [width, 42.],
+                        egui::TextEdit::singleline(&mut self.new_key)
+                            .id(id)
+                            .password(true)
+                            .hint_text("Enter or paste key")
+                            .char_limit(256),
+                    );
+                });
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new("Paste")
+                            .min_size(egui::vec2(78., 42.))
+                            .corner_radius(9),
+                    )
+                    .clicked()
+                {
+                    #[cfg(target_os = "android")]
+                    {
+                        match crate::android::paste_text() {
+                            Ok(Some(text)) => self.accept_paste(text),
+                            Ok(None) => {
+                                self.status =
+                                    "No plain API key text in clipboard. Copy the key first.".into()
+                            }
+                            Err(e) => self.status = e,
+                        }
+                        ui.memory_mut(|m| m.surrender_focus(id));
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        ui.memory_mut(|m| m.request_focus(id));
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                    }
+                }
+            });
+            // Password widgets mask painting/copy; also discard undo history
+            // so a cleared credential cannot be resurrected by Ctrl+Z.
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                state.clear_undoer();
+                egui::TextEdit::store_state(ui.ctx(), id, state);
+            }
+            ui.checkbox(&mut self.new_mcp, "Allow MCP voice requests");
+            if primary(
+                ui,
+                "Save API key",
+                !busy && store::valid_key(self.new_key.trim()),
+            )
+            .clicked()
+            {
+                ui.memory_mut(|m| m.surrender_focus(id));
+                let mut raw = std::mem::take(&mut self.new_key);
+                let key = raw.trim().to_owned();
+                raw.zeroize();
+                match store::add_key(key, self.new_mcp) {
+                    Ok(profile) => {
+                        self.adding = false;
+                        self.new_mcp = false;
+                        self.clear_inspection();
+                        self.load();
+                        self.selected = profile.id;
+                        self.status =
+                            "API key saved locally. Tap Get info to check credits.".into();
+                    }
+                    Err(e) => self.status = e,
+                }
+            }
+            if secondary_button(ui, "Cancel", true).clicked() {
+                self.adding = false;
+                self.new_mcp = false;
+                self.clear_secret();
+                ui.memory_mut(|m| m.surrender_focus(id));
+            }
+            secondary(ui, store::storage_note());
+        });
+    }
+    fn choose_key(&mut self, id: &str) {
+        match store::set_active(id) {
+            Ok(()) => {
+                self.selected = id.to_owned();
+                for p in &mut self.profiles {
+                    p.active = p.id == id;
+                }
+                self.clear_inspection();
+                self.backup_profiles.clear();
+                self.delete_pending = None;
+                self.status = "API key selected".into();
+            }
+            Err(e) => self.status = e,
+        }
+    }
     fn profile_controls(&mut self, ui: &mut egui::Ui) {
         if !self.loaded {
             self.load();
         }
         let busy = self.worker.is_some();
+        if self.adding {
+            self.key_form(ui, busy);
+        } else if primary(
+            ui,
+            "+ Add API key",
+            !busy && self.profiles.len() < store::MAX_PROFILES,
+        )
+        .clicked()
+        {
+            self.adding = true;
+        }
         if self.profiles.is_empty() && !self.adding {
             card(ui, |ui| {
-                ui.label(RichText::new("No API profiles yet").size(18.).strong());
-                secondary(ui,"Connect your ElevenLabs account to use text-to-speech, track included credits and see reset dates.");
-                if primary(ui, "+ Add API key", !busy).clicked() {
-                    self.adding = true;
+                section(ui, "No saved API keys");
+                secondary(
+                    ui,
+                    "Add a key to check ElevenLabs credits or create voice-over.",
+                );
+            });
+        }
+        // Clone only redacted metadata; no secret leaves private storage.
+        let profiles = self.profiles.clone();
+        for profile in profiles {
+            let row = self
+                .overview
+                .as_ref()
+                .and_then(|summary| summary.profiles.iter().find(|r| r.profile_id == profile.id))
+                .cloned();
+            let info = self.account_info.get(&profile.id).cloned();
+            let active = self.selected == profile.id;
+            card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    section(ui, &profile.label);
+                    if active {
+                        ui.label(
+                            RichText::new("ACTIVE")
+                                .strong()
+                                .size(11.)
+                                .color(theme::palette().accent_dark),
+                        );
+                    }
+                });
+                secondary(ui, "••••••••  ·  Saved locally");
+                if let Some(result) = info.as_ref() {
+                    match result {
+                        Ok(q) => quota_card(ui, q),
+                        Err(e) => {
+                            ui.label(RichText::new(e).size(12.).color(theme::palette().danger));
+                        }
+                    }
+                } else if let Some(q) = row.as_ref().and_then(|r| r.quota.as_ref()) {
+                    quota_card(ui, q);
+                } else if let Some(e) = row.as_ref().and_then(|r| r.error.as_ref()) {
+                    ui.label(RichText::new(e).size(12.).color(theme::palette().danger));
+                } else {
+                    secondary(ui, "Credits and reset not checked yet.");
+                }
+                if let Some(shared) = row.as_ref().and_then(|r| r.shared_with.as_ref()) {
+                    secondary(
+                        ui,
+                        format!("Shares quota with {shared} (not counted twice)"),
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let w = ((ui.available_width() - 8.) / 2.).max(80.);
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            egui::Button::new(RichText::new("Get info").strong().color(if busy {
+                                theme::palette().text_muted
+                            } else {
+                                theme::palette().ink
+                            }))
+                            .fill(if busy {
+                                theme::palette().surface
+                            } else {
+                                theme::palette().mint
+                            })
+                            .min_size(egui::vec2(w, 40.))
+                            .corner_radius(9),
+                        )
+                        .clicked()
+                    {
+                        let id = profile.id.clone();
+                        self.start_for(ui.ctx(), id.clone(), move || {
+                            Ok(ResultData::AccountInfo(api::quota(&id, false)))
+                        });
+                    }
+                    if !active
+                        && ui
+                            .add_enabled(
+                                !busy,
+                                egui::Button::new("Use key")
+                                    .min_size(egui::vec2(w, 40.))
+                                    .corner_radius(9),
+                            )
+                            .clicked()
+                    {
+                        self.choose_key(&profile.id);
+                    }
+                    if busy
+                        && self
+                            .worker
+                            .as_ref()
+                            .is_some_and(|w| w.profile == profile.id)
+                    {
+                        ui.spinner();
+                    }
+                });
+                let mut mcp = profile.mcp_enabled;
+                if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Checkbox::new(&mut mcp, "Allow MCP voice requests"),
+                    )
+                    .changed()
+                {
+                    match store::set_mcp(&profile.id, mcp) {
+                        Ok(()) => {
+                            if let Some(p) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
+                                p.mcp_enabled = mcp;
+                            }
+                            self.status = if mcp { "MCP enabled" } else { "MCP disabled" }.into();
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                if self.delete_pending.as_deref() == Some(profile.id.as_str()) {
+                    secondary(ui, "Remove only this saved key?");
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                !busy,
+                                egui::Button::new(
+                                    RichText::new("Remove key").color(theme::palette().danger),
+                                )
+                                .min_size(egui::vec2(104., 38.)),
+                            )
+                            .clicked()
+                        {
+                            match store::remove(&profile.id) {
+                                Ok(()) => {
+                                    self.clear_inspection();
+                                    self.account_info.remove(&profile.id);
+                                    self.load();
+                                    self.status = "API key removed".into();
+                                }
+                                Err(e) => self.status = e,
+                            }
+                            self.delete_pending = None;
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.delete_pending = None;
+                        }
+                    });
+                } else if ui
+                    .add_enabled(
+                        !busy,
+                        egui::Button::new(
+                            RichText::new("Remove").color(theme::palette().text_muted),
+                        )
+                        .frame(false),
+                    )
+                    .clicked()
+                {
+                    self.delete_pending = Some(profile.id.clone());
                 }
             });
         }
@@ -509,7 +826,7 @@ impl Panel {
                             "{} remaining / {} total",
                             summary.total_remaining, summary.total_limit
                         ))
-                        .size(22.)
+                        .size(20.)
                         .strong()
                         .color(theme::palette().accent_dark),
                     );
@@ -525,7 +842,7 @@ impl Panel {
                         secondary(
                             ui,
                             format!(
-                                "{} profile(s) excluded: identity or quota unavailable.",
+                                "{} key(s) excluded: identity or quota unavailable.",
                                 summary.unverified_profiles
                             ),
                         );
@@ -536,163 +853,22 @@ impl Panel {
                             "Shared workspace snapshots differ; conservative totals shown.",
                         );
                     }
+                    secondary(ui, summary.note);
                 } else {
-                    secondary(ui,"Refresh to retrieve the actual included credit balance for your saved accounts.");
+                    secondary(
+                        ui,
+                        "Refresh for combined quota across verified, distinct workspaces.",
+                    );
                 }
-                if primary(ui, "Refresh all account quotas", !busy).clicked() {
+                if secondary_button(ui, "Refresh all account quotas", !busy).clicked() {
                     self.start(ui.ctx(), move || {
                         Ok(ResultData::Overview(api::quota_overview(false)?))
                     });
                 }
             });
-            if let Some(summary) = &self.overview {
-                for row in &summary.profiles {
-                    card(ui, |ui| {
-                        section(ui, &row.label);
-                        if let Some(q) = &row.quota {
-                            quota_card(ui, q);
-                        }
-                        if let Some(shared) = &row.shared_with {
-                            secondary(
-                                ui,
-                                format!("Shares quota with {shared} (not counted again)"),
-                            );
-                        }
-                        if let Some(error) = &row.error {
-                            secondary(ui, error);
-                        }
-                    });
-                }
-                secondary(ui, summary.note);
-            }
-            card(ui, |ui| {
-                section(ui, "Selected profile");
-                self.profile_picker(ui);
-                if let Some(profile) = self.profiles.iter_mut().find(|p| p.id == self.selected) {
-                    let mut enable = profile.mcp_enabled;
-                    if ui
-                        .add_enabled(
-                            !busy,
-                            egui::Checkbox::new(&mut enable, "Allow this profile in MCP"),
-                        )
-                        .changed()
-                    {
-                        match store::set_mcp(&profile.id, enable) {
-                            Ok(()) => {
-                                profile.mcp_enabled = enable;
-                                self.status = if enable {
-                                    "MCP enabled for this profile".into()
-                                } else {
-                                    "MCP disabled for this profile".into()
-                                };
-                            }
-                            Err(e) => self.status = e,
-                        }
-                    }
-                    secondary(
-                        ui,
-                        "AI voice requests require your authorization. Paid backup routing is separately opt-in.",
-                    );
-                }
-                self.refresh_selected(ui);
-                if let Some(i) = &self.inspection {
-                    quota_card(ui, &i.quota);
-                    secondary(
-                        ui,
-                        format!(
-                            "{} voices · {} supported models",
-                            i.voices.len(),
-                            i.models.len()
-                        ),
-                    );
-                }
-                if !self.delete_pending {
-                    if secondary_button(ui, "Remove profile", !busy).clicked() {
-                        self.delete_pending = true;
-                    }
-                } else {
-                    secondary(ui, "Remove this saved credential from ExoMotion?");
-                    if ui
-                        .add_enabled(
-                            !busy,
-                            egui::Button::new(
-                                RichText::new("Remove key").color(theme::palette().danger),
-                            )
-                            .min_size(egui::vec2(ui.available_width(), 40.)),
-                        )
-                        .clicked()
-                    {
-                        match store::remove(&self.selected) {
-                            Ok(()) => {
-                                self.clear_inspection();
-                                self.load();
-                                self.status = "Profile removed".into();
-                            }
-                            Err(e) => self.status = e,
-                        }
-                        self.delete_pending = false;
-                    }
-                    if secondary_button(ui, "Cancel", true).clicked() {
-                        self.delete_pending = false;
-                    }
-                }
-            });
-            if !self.adding && secondary_button(ui, "+ Add another API key", !busy).clicked() {
-                self.adding = true;
-            }
-        }
-        if self.adding {
-            card(ui, |ui| {
-                section(ui, "Add API profile");
-                ui.label(RichText::new("Profile name").strong());
-                ui.add_sized(
-                    [ui.available_width(), 44.],
-                    egui::TextEdit::singleline(&mut self.new_label)
-                        .hint_text("e.g. Personal")
-                        .char_limit(64),
-                );
-                ui.label(RichText::new("ElevenLabs API key").strong());
-                ui.add_sized(
-                    [ui.available_width(), 44.],
-                    egui::TextEdit::singleline(&mut self.new_key)
-                        .password(true)
-                        .hint_text("Paste API key")
-                        .char_limit(256),
-                );
-                ui.checkbox(&mut self.new_mcp, "Allow MCP voice requests");
-                secondary(ui, store::storage_note());
-                if primary(
-                    ui,
-                    "Save profile",
-                    !busy && !self.new_key.trim().is_empty() && !self.new_label.trim().is_empty(),
-                )
-                .clicked()
-                {
-                    let key = std::mem::take(&mut self.new_key);
-                    match store::add(&self.new_label, key, self.new_mcp) {
-                        Ok(profile) => {
-                            self.adding = false;
-                            self.new_label.clear();
-                            self.new_mcp = false;
-                            self.clear_inspection();
-                            self.load();
-                            self.selected = profile.id;
-                            self.status = "API key saved locally".into();
-                        }
-                        Err(e) => self.status = e,
-                    }
-                }
-                if secondary_button(ui, "Cancel", true).clicked() {
-                    self.adding = false;
-                    self.clear_secret();
-                }
-            });
         }
         self.draw_status(ui);
-        secondary(
-            ui,
-            "Free plan is noncommercial. Check ElevenLabs terms and use licensed voices.",
-        );
+        secondary(ui,"MCP requests require authorization. Paid backup routing is separately opt-in. Free plan is noncommercial.");
     }
     fn draw_status(&self, ui: &mut egui::Ui) {
         if self.worker.is_some() || !self.status.is_empty() {
@@ -920,13 +1096,21 @@ fn secondary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> egui::Resp
 }
 fn usage_bar(ui: &mut egui::Ui, used: u64, limit: u64) {
     let p = theme::palette();
-    let frac = (used as f64 / limit.max(1) as f64).clamp(0., 1.) as f32;
+    if limit == 0 {
+        secondary(
+            ui,
+            "Usage percentage unavailable (no included allocation reported)",
+        );
+        return;
+    }
+    let actual = used as f64 / limit as f64;
+    let frac = actual.clamp(0., 1.) as f32;
     ui.add(
         egui::ProgressBar::new(frac)
             .desired_width(ui.available_width())
             .desired_height(16.)
             .fill(p.accent)
-            .show_percentage(),
+            .text(format!("{:.1}% used", actual * 100.)),
     );
 }
 fn quota_card(ui: &mut egui::Ui, q: &api::Quota) {
@@ -1006,6 +1190,199 @@ mod tests {
             }
             assert!(!labels.contains("sk_"));
             out.drop_without_applying_deltas();
+        }
+    }
+    #[test]
+    fn explicit_native_paste_and_keyboard_paste_save_without_name_or_secret_rendering() {
+        store::with_test_vault(|| {
+            for width in [360., 1280.] {
+                let ctx = egui::Context::default();
+                theme::apply(&ctx);
+                let mut panel = Panel::default();
+                panel.open = true;
+                panel.accounts_tab = true;
+                panel.adding = true;
+                panel.loaded = true;
+                let frame = |panel: &mut Panel, events: Vec<egui::Event>| {
+                    ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(width, 780.),
+                            )),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| panel.workspace_draw(ui, None),
+                    )
+                };
+                let find = |out: &egui::FullOutput, label: &str| {
+                    out.shapes
+                        .iter()
+                        .find_map(|s| {
+                            if let egui::Shape::Text(t) = &s.shape {
+                                if t.galley.text() == label {
+                                    return Some(t.galley.rect.translate(t.pos.to_vec2()).center());
+                                }
+                            }
+                            None
+                        })
+                        .expect("native control visible")
+                };
+                let out = frame(&mut panel, vec![]);
+                let pos = find(&out, "Paste");
+                out.drop_without_applying_deltas();
+                let pointer = |pos, pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                frame(
+                    &mut panel,
+                    vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
+                )
+                .drop_without_applying_deltas();
+                let out = frame(&mut panel, vec![pointer(pos, false)]);
+                assert!(out
+                    .viewport_output
+                    .values()
+                    .flat_map(|v| v.commands.iter())
+                    .any(|c| matches!(c, egui::ViewportCommand::RequestPaste)));
+                out.drop_without_applying_deltas();
+                let dummy = format!("sk_dummy_test_only_{width:.0}_0123456789");
+                let out = frame(&mut panel, vec![egui::Event::Paste(dummy.clone())]);
+                assert_eq!(panel.new_key, dummy);
+                assert!(!out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("sk_dummy"))));
+                let save = find(&out, "Save API key");
+                out.drop_without_applying_deltas();
+                // Invalid clipboard text is rejected, not truncated.
+                panel.accept_paste("x".repeat(700));
+                assert_eq!(panel.new_key, dummy);
+                frame(
+                    &mut panel,
+                    vec![egui::Event::PointerMoved(save), pointer(save, true)],
+                )
+                .drop_without_applying_deltas();
+                frame(&mut panel, vec![pointer(save, false)]).drop_without_applying_deltas();
+                assert!(panel.new_key.is_empty());
+                let list = store::list().unwrap();
+                assert!(list.last().unwrap().label.starts_with("API Key "));
+                assert!(!serde_json::to_string(&list).unwrap().contains("sk_dummy"));
+            }
+        });
+    }
+    #[test]
+    fn per_key_info_is_independent_of_active_key_and_handles_failures() {
+        let ctx = egui::Context::default();
+        let mut panel = Panel::default();
+        panel.selected = "selected".into();
+        let (tx, rx) = mpsc::sync_channel(1);
+        panel.worker = Some(Work {
+            profile: "other".into(),
+            rx,
+        });
+        tx.send(Ok(ResultData::AccountInfo(Err(
+            "ElevenLabs denied this operation. Check key scope and plan.".into(),
+        ))))
+        .unwrap();
+        panel.poll(&ctx, None);
+        assert_eq!(panel.selected, "selected");
+        assert!(matches!(panel.account_info.get("other"), Some(Err(_))));
+        assert!(!panel.account_info.contains_key("selected"));
+    }
+
+    #[test]
+    fn capture_numbered_key_workspace_with_dummy_quota() {
+        let Some(dir) = std::env::var_os("EXOMOTION_ELEVENLABS_CAPTURE_DIR") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (width, height, platform) in [(360., 780., "mobile"), (1120., 820., "desktop")] {
+            for form in [false, true] {
+                let ctx = egui::Context::default();
+                if platform == "mobile" {
+                    ctx.set_os(egui::os::OperatingSystem::Android);
+                }
+                theme::apply(&ctx);
+                let mut panel = Panel::default();
+                panel.loaded = true;
+                panel.open = true;
+                panel.accounts_tab = true;
+                panel.adding = form;
+                if form {
+                    panel.accept_paste("sk_dummy_fake_capture_only_0123456789".into());
+                } else {
+                    for n in 1..=2 {
+                        panel.profiles.push(store::ProfileInfo {
+                            id: format!("mock-{n}"),
+                            label: format!("API Key {n}"),
+                            mcp_enabled: n == 1,
+                            active: n == 1,
+                        });
+                    }
+                    panel.selected = "mock-1".into();
+                    panel.account_info.insert(
+                        "mock-1".into(),
+                        Ok(api::Quota {
+                            tier: "free".into(),
+                            used: 1051,
+                            limit: 10000,
+                            remaining: 8949,
+                            overage_disabled: true,
+                            next_reset_unix: Some(1801285536),
+                            next_reset_local: Some(api::reset_label(1801285536)),
+                        }),
+                    );
+                    panel.status = "QA example • simulated quota data".into();
+                }
+                let mut textures = std::collections::HashMap::<
+                    egui::TextureId,
+                    std::sync::Arc<egui::ColorImage>,
+                >::new();
+                let size = egui::vec2(width, height);
+                for step in 0..3 {
+                    let out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                            ..Default::default()
+                        },
+                        |ui| panel.workspace_draw(ui, None),
+                    );
+                    for (&id, deltas) in &out.textures_delta.set {
+                        for delta in deltas {
+                            let egui::ImageData::Color(im) = &delta.image;
+                            if let Some([x, y]) = delta.pos {
+                                if let Some(dest) = textures.get_mut(&id) {
+                                    let dest = std::sync::Arc::make_mut(dest);
+                                    for j in 0..im.height() {
+                                        for i in 0..im.width() {
+                                            dest[(x + i, y + j)] = im[(i, j)];
+                                        }
+                                    }
+                                }
+                            } else {
+                                textures.insert(id, im.clone());
+                            }
+                        }
+                    }
+                    if step == 2 {
+                        let meshes = ctx.tessellate(out.shapes.clone(), out.pixels_per_point);
+                        let mut img = image::RgbaImage::new(width as u32, height as u32);
+                        exomotion_raster::compose(&mut img, [0, 0, 0, 255], &meshes, &textures)
+                            .unwrap();
+                        image::DynamicImage::ImageRgba8(img)
+                            .into_rgb8()
+                            .save(dir.join(format!(
+                                "elevenlabs-{platform}-{}.jpg",
+                                if form { "paste" } else { "accounts" }
+                            )))
+                            .unwrap();
+                    }
+                    out.drop_without_applying_deltas();
+                }
+            }
         }
     }
     #[test]

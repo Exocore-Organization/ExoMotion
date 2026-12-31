@@ -57,9 +57,12 @@ impl Vault {
     fn info(&self) -> Vec<ProfileInfo> {
         self.profiles
             .iter()
-            .map(|p| ProfileInfo {
+            .enumerate()
+            .map(|(index, p)| ProfileInfo {
                 id: p.id.clone(),
-                label: p.label.clone(),
+                // Display order is not identity. Legacy labels stay in the
+                // vault for backward compatibility; IDs and scopes never change.
+                label: format!("API Key {}", index + 1),
                 mcp_enabled: p.mcp_enabled,
                 active: self.active.as_deref() == Some(&p.id),
             })
@@ -241,7 +244,7 @@ pub fn storage_note() -> &'static str {
     }
 }
 
-fn valid_key(key: &str) -> bool {
+pub(super) fn valid_key(key: &str) -> bool {
     (16..=256).contains(&key.len())
         && key
             .bytes()
@@ -342,35 +345,49 @@ fn list_at(root: &Path) -> Result<Vec<ProfileInfo>, String> {
 pub fn list() -> Result<Vec<ProfileInfo>, String> {
     list_at(&root()?)
 }
-fn add_at(root: &Path, label: &str, mut key: String, enabled: bool) -> Result<ProfileInfo, String> {
-    let label = label.trim();
-    if !valid_label(label) || !valid_key(&key) || label == key {
+#[cfg(test)]
+fn add_at(root: &Path, label: &str, key: String, enabled: bool) -> Result<ProfileInfo, String> {
+    add_at_impl(root, Some(label), key, enabled)
+}
+fn add_at_impl(
+    root: &Path,
+    legacy_label: Option<&str>,
+    mut key: String,
+    enabled: bool,
+) -> Result<ProfileInfo, String> {
+    let legacy_label = legacy_label.map(str::trim);
+    if !valid_key(&key) || legacy_label.is_some_and(|label| !valid_label(label) || label == key) {
         key.zeroize();
-        return Err("Enter a profile name and a valid API key".into());
+        return Err("Enter a valid ElevenLabs API key".into());
     }
     let result = change(root, |v| {
         if v.profiles.len() == MAX_PROFILES {
-            return Err("Maximum saved profiles reached".into());
+            return Err("Maximum saved API keys reached".into());
         }
-        if v.profiles
-            .iter()
-            .any(|p| p.label.eq_ignore_ascii_case(label) || p.key == key)
-        {
-            return Err("A profile with this name or key already exists".into());
+        if v.profiles.iter().any(|p| {
+            p.key == key || legacy_label.is_some_and(|label| p.label.eq_ignore_ascii_case(label))
+        }) {
+            return Err("This API key is already saved".into());
         }
         let mut random = [0u8; 16];
         getrandom::fill(&mut random).map_err(|_| "Cannot create profile identifier")?;
         let id: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        // Keep a unique stored legacy-compatible label even after removal.
+        // UI and MCP show the ordered label rather than this internal identity.
+        let ordinal = v.profiles.len() + 1;
+        let label = legacy_label
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("API Key {id}"));
         v.profiles.push(Profile {
             id: id.clone(),
-            label: label.into(),
+            label,
             key: std::mem::take(&mut key),
             mcp_enabled: enabled,
         });
         v.active = Some(id.clone());
         Ok(ProfileInfo {
             id,
-            label: label.into(),
+            label: format!("API Key {ordinal}"),
             mcp_enabled: enabled,
             active: true,
         })
@@ -378,9 +395,9 @@ fn add_at(root: &Path, label: &str, mut key: String, enabled: bool) -> Result<Pr
     key.zeroize();
     result
 }
-pub fn add(label: &str, mut key: String, enabled: bool) -> Result<ProfileInfo, String> {
+pub fn add_key(mut key: String, enabled: bool) -> Result<ProfileInfo, String> {
     match root() {
-        Ok(path) => add_at(&path, label, key, enabled),
+        Ok(path) => add_at_impl(&path, None, key, enabled),
         Err(e) => {
             key.zeroize();
             Err(e)
@@ -450,6 +467,30 @@ pub(super) fn test_profile(key: String) -> Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn numbered_key_labels_preserve_legacy_ids_and_scopes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("keys");
+        let legacy = add_at(
+            &root,
+            "Historical label",
+            "sk_dummy_legacy_12345678".into(),
+            true,
+        )
+        .unwrap();
+        let second = add_at_impl(&root, None, "sk_dummy_second_123456789".into(), false).unwrap();
+        let list = list_at(&root).unwrap();
+        assert_eq!(list[0].label, "API Key 1");
+        assert_eq!(list[1].label, "API Key 2");
+        assert_eq!(list[0].id, legacy.id);
+        assert_eq!(list[1].id, second.id);
+        assert!(list[0].mcp_enabled && !list[1].mcp_enabled);
+        assert!(add_at_impl(&root, None, "sk_dummy_second_123456789".into(), true).is_err());
+        assert!(!serde_json::to_string(&list)
+            .unwrap()
+            .contains("Historical label"));
+        assert_eq!(read(&root).unwrap().profiles[0].label, "Historical label");
+    }
     #[test]
     fn multi_key_profiles_persist_without_exposing_tokens() {
         let tmp = tempfile::tempdir().unwrap();

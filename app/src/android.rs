@@ -150,6 +150,21 @@ pub(crate) fn copy_text(text: &str) -> Result<(), String> {
     })
 }
 
+/// Called only by an explicit paste button in the foreground credential form.
+/// No background process or MCP operation reads the system clipboard.
+pub(crate) fn paste_text() -> Result<Option<String>, String> {
+    with_activity("Android clipboard unavailable", |env, activity| {
+        let value = env
+            .call_method(activity, "readClipboardText", "()Ljava/lang/String;", &[])?
+            .l()?;
+        if value.is_null() {
+            return Ok(None);
+        }
+        let text: String = env.get_string(&JString::from(value))?.into();
+        Ok(Some(text))
+    })
+}
+
 pub(crate) fn open_url(url: &str) -> Result<(), String> {
     with_activity("Could not open GitHub Releases", |env, activity| {
         let url = env.new_string(url)?;

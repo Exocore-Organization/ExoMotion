@@ -440,6 +440,18 @@ public final class EditorActivity extends NativeActivity {
         getSystemService(ClipboardManager.class).setPrimaryClip(clip);
     }
 
+    /** Explicit foreground paste only. Never resolve clipboard URIs/intents. */
+    public String readClipboardText() {
+        if (!hasWindowFocus()) return null;
+        ClipboardManager manager = getSystemService(ClipboardManager.class);
+        if (manager == null) return null;
+        ClipData clip = manager.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return null;
+        CharSequence text = clip.getItemAt(0).getText();
+        if (text == null || text.length() > 512) return null;
+        return text.toString();
+    }
+
     public void openRelease(String url) {
         if (!url.equals(RELEASES) && !url.equals(RELEASES + "/latest")
                 && !(url.startsWith(RELEASES + "/tag/v") && url.substring(RELEASES.length() + 6)

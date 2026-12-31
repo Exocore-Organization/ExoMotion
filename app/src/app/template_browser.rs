@@ -108,7 +108,8 @@ impl Browser {
                     id,
                     previous_serial,
                     rx,
-                })
+                });
+                ctx.request_repaint();
             }
             Err(error) => self.notice = format!("Could not start: {error}"),
         }

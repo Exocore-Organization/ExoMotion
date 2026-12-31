@@ -69,6 +69,9 @@ impl Progress {
         self.edit(|s| {
             s.total = Some(s.downloaded.saturating_add(bytes));
             s.transfer_complete = bytes == 0;
+            if s.transfer_complete {
+                s.phase = "verifying";
+            }
         });
     }
     fn snapshot(&self, id: &str) -> Value {
@@ -113,6 +116,9 @@ impl Progress {
             s.downloaded = s.downloaded.saturating_add(size);
             s.current = None;
             s.transfer_complete = result.is_ok() && size == limit && s.total == Some(s.downloaded);
+            if s.transfer_complete {
+                s.phase = "verifying";
+            }
         });
         result?;
         if size != limit {

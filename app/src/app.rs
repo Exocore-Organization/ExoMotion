@@ -2836,6 +2836,10 @@ impl MotionApp {
     }
 
     fn home_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.voice_panel.is_open() {
+            self.voice_panel.workspace_draw(root_ui, None);
+            return;
+        }
         let palette = theme::palette();
         let settings_was_open = self.settings_open;
         let before_page = self.page;
@@ -2976,6 +2980,12 @@ impl MotionApp {
         crate::media::poll(ctx, state);
         let mut voice = std::mem::take(&mut state.voice_panel);
         voice.poll_editor(ctx, state);
+        if voice.is_open() {
+            state.playing = false;
+            voice.workspace_draw(root_ui, Some(state));
+            state.voice_panel = voice;
+            return;
+        }
         if state.tab != InspectorTab::Add
             || state.add_tab != state::AddSubTab::Audio
             || !state.inspector_open

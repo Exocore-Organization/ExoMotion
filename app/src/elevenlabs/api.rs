@@ -565,27 +565,115 @@ fn decode_generated(mut d: Generated, chars: usize, cost: Option<u64>) -> Result
     })
 }
 
-pub fn generate(
+// Automatic routing is only for explicitly approved, distinct paid workspaces.
+// It never cycles free accounts or per-key limits, and never retries a POST.
+fn paid_tier(tier: &str) -> bool {
+    matches!(
+        tier.to_ascii_lowercase().as_str(),
+        "starter" | "creator" | "pro" | "scale" | "business" | "enterprise"
+    )
+}
+fn eligible_backup(primary: &str, candidate: &str, q: &Quota, needed: u64) -> bool {
+    !primary.is_empty()
+        && !candidate.is_empty()
+        && primary != candidate
+        && paid_tier(&q.tier)
+        && q.overage_disabled
+        && q.remaining >= needed
+}
+fn workspace_for(a: &ureq::Agent, p: &Profile) -> Result<AccountWorkspace, String> {
+    let account: AccountWorkspace = get(a, p, "/v1/user")?;
+    if account.workspace_id.is_empty() || account.workspace_id.len() > 256 {
+        return Err("Cannot verify paid workspace identity".into());
+    }
+    Ok(account)
+}
+
+pub fn generate_with_backups(
     profile_id: &str,
+    backups: &[String],
     mcp: bool,
     text: &str,
     voice_id: &str,
     model_id: &str,
     language: Option<&str>,
-) -> Result<Speech, String> {
+) -> Result<(Speech, String), String> {
     let chars = validate_request(text, voice_id, model_id, language)?;
-    // Serialize generation across processes. Never create a second paid request on errors.
+    if backups.len() > 4
+        || backups
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 128 || id == profile_id)
+    {
+        return Err("Provide up to four distinct explicitly authorized backup profile IDs".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if backups.iter().any(|id| !seen.insert(id)) {
+        return Err("Duplicate backup profile ID".into());
+    }
+    // Hold the single-generation process lock across quota preflight and exactly one POST.
     let _lock = store::generation_lock()?;
-    let profile = store::profile(profile_id, mcp)?;
+    let mut profile = store::profile(profile_id, mcp)?;
     let a = agent();
     let quota = quota_for(&a, &profile)?;
     if !quota.overage_disabled {
         return Err("Disable usage-based billing in ElevenLabs before generating. ExoMotion uses included credits only.".into());
     }
-    // Official supported models cost up to one credit per character; use
-    // conservative UTF-8 byte budget for non-ASCII text to avoid accidental overage.
-    if quota.remaining < text.len() as u64 {
-        return Err(format!("Not enough included ElevenLabs credits ({} remain). Wait for reset or explicitly choose another authorized profile.",quota.remaining));
+    let needed = text.len() as u64;
+    if quota.remaining < needed {
+        let error=format!("Not enough included ElevenLabs credits ({} remain). Wait for reset or choose an authorized account.",quota.remaining);
+        // Only exhaustion of the entire verified paid workspace can route to an
+        // explicitly allowed, distinct paid workspace. No fallback on free plans,
+        // key-level limits, authentication failures, 429s or any generation error.
+        if backups.is_empty() || !paid_tier(&quota.tier) {
+            return Err(error);
+        }
+        let primary = workspace_for(&a, &profile)?;
+        let primary_quota: Quota = primary.subscription.into();
+        if !paid_tier(&primary_quota.tier)
+            || !primary_quota.overage_disabled
+            || primary_quota.remaining >= needed
+        {
+            return Err(error);
+        }
+        let mut chosen = None;
+        for id in backups {
+            let Ok(candidate) = store::profile(id, mcp) else {
+                continue;
+            };
+            let Ok(ws) = workspace_for(&a, &candidate) else {
+                continue;
+            };
+            let ws_quota: Quota = ws.subscription.into();
+            if !eligible_backup(&primary.workspace_id, &ws.workspace_id, &ws_quota, needed) {
+                continue;
+            }
+            let Ok(current) = quota_for(&a, &candidate) else {
+                continue;
+            };
+            if !eligible_backup(&primary.workspace_id, &ws.workspace_id, &current, needed) {
+                continue;
+            }
+            // Never change the requested voice/model. Confirm access using read-only
+            // provider endpoints; conservative failure leaves the request unsubmitted.
+            let Ok(voice) = get::<Value>(&a, &candidate, &format!("/v1/voices/{voice_id}")) else {
+                continue;
+            };
+            if voice["voice_id"].as_str() != Some(voice_id) {
+                continue;
+            }
+            let Ok(models) = models(id, mcp) else {
+                continue;
+            };
+            if !models.iter().any(|m| {
+                m.id == model_id
+                    && language.map_or(true, |lang| m.languages.iter().any(|l| l == lang))
+            }) {
+                continue;
+            }
+            chosen = Some(candidate);
+            break;
+        }
+        profile=chosen.ok_or_else(||"No explicitly authorized, distinct paid backup workspace has sufficient included credits and access to this voice/model. No generation was sent.".to_owned())?;
     }
     let mut payload = json!({"text":text,"model_id":model_id});
     if let Some(language) = language {
@@ -604,13 +692,36 @@ pub fn generate(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     let data: Generated = read(response, MAX_AUDIO_JSON)?;
-    decode_generated(data, chars, cost)
+    Ok((decode_generated(data, chars, cost)?, profile.id.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn fallback_never_uses_free_shared_or_insufficient_profiles() {
+        let mut q = Quota {
+            tier: "creator".into(),
+            used: 0,
+            limit: 1000,
+            remaining: 1000,
+            overage_disabled: true,
+            next_reset_unix: None,
+            next_reset_local: None,
+        };
+        assert!(eligible_backup("paid-a", "paid-b", &q, 500));
+        assert!(!eligible_backup("paid-a", "paid-a", &q, 500));
+        assert!(!eligible_backup("paid-a", "", &q, 500));
+        assert!(!eligible_backup("paid-a", "paid-b", &q, 1001));
+        q.overage_disabled = false;
+        assert!(!eligible_backup("paid-a", "paid-b", &q, 500));
+        q.overage_disabled = true;
+        q.tier = "free".into();
+        assert!(!eligible_backup("paid-a", "paid-b", &q, 500));
+        q.tier = "unknown".into();
+        assert!(!eligible_backup("paid-a", "paid-b", &q, 500));
+    }
     #[test]
     fn overview_counts_workspaces_once_and_excludes_unidentified_accounts() {
         let q = |used, limit| Quota {

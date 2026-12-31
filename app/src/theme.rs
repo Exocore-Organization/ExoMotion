@@ -17,6 +17,17 @@ pub enum WorkspaceTheme {
 }
 
 impl WorkspaceTheme {
+    /// Display order of the available editor workspaces. New themes are added
+    /// here rather than hard-coding extra rows into individual settings UIs.
+    pub const ALL: [Self; 2] = [Self::Exocore, Self::Classic];
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Exocore => "Original workspace · default",
+            Self::Classic => "Previous ExoMotion layout",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Exocore => "Exocore",

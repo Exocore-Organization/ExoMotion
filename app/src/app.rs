@@ -1930,14 +1930,29 @@ fn draw_settings_link_row(ui: &mut egui::Ui, label: &str) -> egui::Response {
     response
 }
 
-fn draw_workspace_choice(ui: &mut egui::Ui, workspace: &mut theme::WorkspaceTheme) {
+fn draw_workspace_choice(ui: &mut egui::Ui, workspace: &mut theme::WorkspaceTheme, open: &mut bool) {
     let p = theme::palette();
-    ui.label(RichText::new("Editor theme").font(theme::font_bold(15.)).color(p.text));
-    ui.label(RichText::new("Choose a workspace. All tools and projects work in both.").size(12.).color(p.text_muted));
-    for (option, description) in [
-        (theme::WorkspaceTheme::Exocore, "Original workspace · default"),
-        (theme::WorkspaceTheme::Classic, "Previous ExoMotion layout"),
-    ] {
+    let (header, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 48.), egui::Sense::click());
+    let painter = ui.painter_at(header);
+    if response.hovered() || response.has_focus() { painter.rect_filled(header, 7., p.surface_hover); }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true,
+        format!("Themes, active {}, {}", workspace.label(), if *open { "collapse" } else { "expand" })));
+    painter.text(header.left_top()+Vec2::new(3., 5.), egui::Align2::LEFT_TOP, "Themes", theme::font_bold(15.), p.text);
+    painter.text(header.left_top()+Vec2::new(3., 27.), egui::Align2::LEFT_TOP,
+        format!("Active: {}", workspace.label()), theme::font_regular(11.), p.text_muted);
+    let button = egui::Rect::from_center_size(header.right_center()-Vec2::X*30.,Vec2::new(56.,29.));
+    painter.rect_filled(button, 6., p.panel);
+    painter.text(button.center()-Vec2::X*5.,egui::Align2::CENTER_CENTER,if *open {"Close"} else {"Open"},theme::font_semibold(10.),p.accent);
+    let c=button.right_center()-Vec2::X*8.;
+    let dy = if *open {-3.} else {3.};
+    painter.line_segment([c+Vec2::new(-3.,-dy*0.5),c+Vec2::new(0.,dy*0.5)],egui::Stroke::new(1.3,p.accent));
+    painter.line_segment([c+Vec2::new(0.,dy*0.5),c+Vec2::new(3.,-dy*0.5)],egui::Stroke::new(1.3,p.accent));
+    if response.clicked() { *open = !*open; ui.ctx().request_repaint(); }
+    if !*open { return; }
+    ui.separator();
+    ui.label(RichText::new("Choose a workspace. Projects and tools are shared by every theme.").size(12.).color(p.text_muted));
+    for option in theme::WorkspaceTheme::ALL {
+        let description=option.description();
         let selected = *workspace == option;
         let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 54.), egui::Sense::click());
         let painter = ui.painter_at(rect);
@@ -2122,7 +2137,7 @@ fn draw_settings_drawer(
                                         .fill(palette.surface)
                                         .inner_margin(12.0)
                                         .corner_radius(12.0)
-                                        .show(ui, |ui| draw_workspace_choice(ui, &mut app.workspace_theme));
+                                        .show(ui, |ui| draw_workspace_choice(ui, &mut app.workspace_theme, &mut app.themes_open));
                                     // Keep the preview memory control reachable on small displays.
                                     // The new theme panel must not push it below the first screen.
                                     egui::Frame::new()
@@ -2639,6 +2654,7 @@ pub(crate) struct MotionApp {
     library_section: LibrarySection,
     project_sort: ProjectSort,
     settings_open: bool,
+    themes_open: bool,
     preview_mode: crate::playback::Quality,
     preview_3d_mode: crate::playback::Quality,
     fly_controls: crate::spatial::FlyControls,
@@ -2686,6 +2702,7 @@ impl Default for MotionApp {
             library_section: LibrarySection::Projects,
             project_sort: ProjectSort::Date,
             settings_open: false,
+            themes_open: false,
             preview_mode: Default::default(),
             preview_3d_mode: Default::default(),
             fly_controls: Default::default(),
@@ -11226,6 +11243,47 @@ mod editor_checks {
     }
 
     #[test]
+    fn workspace_theme_picker_expands_selects_and_collapses() {
+        for size in [Vec2::new(360.,780.),Vec2::new(1280.,800.)] {
+            let ctx=egui::Context::default();
+            let mut app=MotionApp::default();
+            app.settings_open=true;
+            app.theme_mode=theme::ThemeMode::Dark;
+            let mut frame = 0;
+            let mut render = |app:&mut MotionApp,events:Vec<egui::Event>| {
+                frame+=1;
+                app.apply_theme(&ctx);
+                let out=ctx.run_pass(egui::RawInput {screen_rect:Some(egui::Rect::from_min_size(egui::Pos2::ZERO,size)),time:Some(frame as f64*0.12),events,..Default::default()},|ctx| {draw_settings_drawer(ctx,app,false);});
+                let labels=out.shapes.iter().filter_map(|s|match &s.shape {egui::Shape::Text(t)=> {let rect=egui::Rect::from_min_size(t.pos,t.galley.size());rect.intersects(s.clip_rect).then_some((t.galley.text().to_owned(),rect.center()))},_=>None}).collect::<Vec<_>>();
+                out.drop_without_applying_deltas();
+                labels
+            };
+            let mut click=|app:&mut MotionApp,label:&str| {
+                for _ in 0..2 {render(app,vec![]);}
+                let labels=render(app,vec![]);
+                let pos=labels.iter().find(|(s,_)|s==label).unwrap_or_else(||panic!("Missing {label} at {size:?}")).1;
+                for pressed in [true,false] {render(app,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}]);}
+                render(app,vec![])
+            };
+            assert!(!app.themes_open);
+            let labels=click(&mut app,"Themes");
+            assert!(app.themes_open && labels.iter().any(|(s,_)|s=="Classic"));
+            let labels=click(&mut app,"Classic");
+            assert_eq!(app.workspace_theme,theme::WorkspaceTheme::Classic);
+            assert!(labels.iter().any(|(s,_)|s=="Active: Classic"));
+            let labels=click(&mut app,"Themes");
+            assert!(!app.themes_open && labels.iter().any(|(s,_)|s=="Active: Classic"));
+            assert!(!labels.iter().any(|(s,_)|s=="Exocore"||s=="Classic"));
+            click(&mut app,"Open");
+            assert!(app.themes_open);
+            click(&mut app,"Exocore");
+            assert_eq!(app.workspace_theme,theme::WorkspaceTheme::Exocore);
+            click(&mut app,"Close");
+            assert!(!app.themes_open && app.settings_open);
+        }
+    }
+
+    #[test]
     fn workspace_native_3d_previews_and_commit() {
         use std::{collections::HashMap, sync::Arc};
         let folder = std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from);
@@ -11289,11 +11347,11 @@ mod editor_checks {
         for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
             for workspace in [theme::WorkspaceTheme::Exocore, theme::WorkspaceTheme::Classic] {
                 let pages: &[&str] = if workspace == theme::WorkspaceTheme::Exocore && size.x < 500. {
-                     &["home","settings","editor","timeline","properties","insert"]
+                     &["home","settings","settings-themes","editor","timeline","properties","insert"]
                 } else if workspace == theme::WorkspaceTheme::Exocore {
-                     &["home","settings","editor","insert"]
+                     &["home","settings","settings-themes","editor","insert"]
                 } else {
-                     &["home","settings","editor"]
+                     &["home","settings","settings-themes","editor"]
                 };
                 for &page in pages {
                     let ctx = egui::Context::default();
@@ -11305,7 +11363,8 @@ mod editor_checks {
                     app.apply_theme(&ctx);
                     let editing = matches!(page,"editor"|"timeline"|"properties"|"insert");
                     if !editing { app.page = ProjectPage::Home; }
-                    app.settings_open = page == "settings";
+                    app.settings_open = matches!(page,"settings"|"settings-themes");
+                    app.themes_open = page == "settings-themes";
                     if editing && workspace == theme::WorkspaceTheme::Exocore {
                         use crate::mobile::ExocoreView;
                         let view=match page {"timeline"=>ExocoreView::Timeline,"properties"=>ExocoreView::Properties,"insert"=>ExocoreView::Insert,_=>ExocoreView::Canvas};

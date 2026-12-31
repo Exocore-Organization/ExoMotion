@@ -639,6 +639,22 @@ impl Studio {
                 return Err(self.message.clone());
             }
         }
+        // Match archive geometry constraints before replacing the active layer.
+        // Preparing a large packed mesh here also surfaces encoder errors
+        // while the draft is still available for correction.
+        if self.model.faces.len() > MAX_SCENE_FACES
+            || self.model.faces.iter().any(|(tri, _)| {
+                tri.iter()
+                    .flatten()
+                    .any(|v| !v.is_finite() || v.abs() > MAX_AUTHORED_VERTEX)
+            })
+        {
+            return Err("The scene contains invalid geometry. Correct it before saving.".into());
+        }
+        self.model
+            .faces
+            .prepare()
+            .map_err(|error| format!("Could not prepare 3D scene for saving: {error}"))?;
         let time = self.seq.frame as f32 / self.seq.fps;
         let frame = self.model.camera_frame.filter(|&f| {
             (f == self.views.project || f.into_iter().all(|v| (64..=4096).contains(&v)))
@@ -1874,6 +1890,10 @@ mod tests {
         st.commit_to_main(&mut s).unwrap();
         assert_eq!(s.layers.len(), 1);
         let id = s.selected().unwrap().id.clone();
+        assert_eq!(s.undo_stack.len(), 1);
+        // A consumed new-scene draft cannot insert a second layer.
+        st.commit_to_main(&mut s).unwrap();
+        assert_eq!(s.layers.len(), 1);
         assert_eq!(s.undo_stack.len(), 1);
         edit(&mut s);
         let mut st = s.studio.take().unwrap();

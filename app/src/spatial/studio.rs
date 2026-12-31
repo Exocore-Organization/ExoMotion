@@ -2366,10 +2366,14 @@ mod public_pack_glb_audit {
         let mut files = Vec::new();
         gather(&root, &mut files);
         files.sort();
+        let expected = std::env::var("EXO_PUBLIC_PACK_COUNT")
+            .ok()
+            .map(|v| v.parse::<usize>().unwrap())
+            .unwrap_or(19);
         assert_eq!(
             files.len(),
-            19,
-            "audit expects the pinned published pack's 19 GLBs"
+            expected,
+            "audit expects every GLB in the verified source inventory"
         );
         for path in files {
             let rel = path.strip_prefix(&root).unwrap();

@@ -1276,11 +1276,13 @@ mod tests {
                 let out = frame(&mut panel, vec![egui::Event::Paste(dummy.clone())]);
                 assert_eq!(panel.new_key, dummy);
                 assert!(!out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("sk_dummy"))));
-                let save = find(&out, "Save API key");
                 out.drop_without_applying_deltas();
                 // Invalid clipboard text is rejected, not truncated.
                 panel.accept_paste("x".repeat(700));
                 assert_eq!(panel.new_key, dummy);
+                let out = frame(&mut panel, vec![]);
+                let save = find(&out, "Save API key");
+                out.drop_without_applying_deltas();
                 frame(
                     &mut panel,
                     vec![egui::Event::PointerMoved(save), pointer(save, true)],

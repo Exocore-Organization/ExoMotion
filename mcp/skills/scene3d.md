@@ -79,7 +79,7 @@ Use `frame` to insert or update a key. Without a frame, transform or camera chan
 
 For a rigid character, inspect parent links and rotate the relevant limb parts about their pivots. Save a pose as the returned local position, rotation and scale arrays. Reapply them together at a new frame using transform actions. This workflow uses rigid joints. Use planar_ik for bounded two-joint hand/foot placement at individual frames. Bake explicitly timed stance/swing targets and inspect real rendered contacts; there is no automatic walk generator, arbitrary 3D IK, or weighted bone skinning.
 
-Example: after reading the actual chain and world pivots, submit a batch such as this (replace the example indices and target with your scene's real values):
+Independent rig example (not a continuation of the cube tutorial above): first call scene3d_get on the actual rig to obtain its current revision and chain. Substitute real indices and the desired target before trying this request:
 
 ```json
 {"name":"scene3d_edit","arguments":{"project_id":"$PROJECT","layer_id":"$SCENE","revision":"$REV","actions":[{"op":"planar_ik","upper":6,"lower":7,"end":8,"axis":"z","target":[0.12,0.30,0.04],"bend":1,"frame":12,"end_rotation":0,"curve":{"Cubic":[0,0,1,1]}}],"validate_only":true}}

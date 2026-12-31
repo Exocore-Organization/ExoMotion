@@ -1900,7 +1900,13 @@ fn task_skills_execute_against_isolated_mcp_projects() {
                 let req: Value = serde_json::from_str(&input).unwrap();
                 let name = req["name"].as_str().unwrap();
                 let mut args = req["arguments"].clone();
-                if name == "project_export" {
+                // The independent IK example requires an imported articulated rig, not
+                // the cube created by the sequential tutorial. Its schema is checked here;
+                // spatial::studio::rig tests execute the actual solver and keyed mesh.
+                let independent_ik_example = skill.topic == "scene3d"
+                    && name == "scene3d_edit"
+                    && args["actions"][0]["op"] == "planar_ik";
+                if name == "project_export" || independent_ik_example {
                     // The separate export tests run the encoder, including MP4 audio.
                     let catalog = tool_catalog();
                     let schema = &catalog
@@ -1993,6 +1999,10 @@ fn studio_workflow(tool: &mut impl FnMut(&'static str, Value) -> Value) {
     let shader_capabilities = tool("scene_shader_capabilities", json!({}));
     assert_eq!(shader_capabilities["finish"]["wgsl"], true);
     assert!(shader_capabilities["gpu"]["available"].is_boolean());
+    let shader_presets = tool("scene_shader_presets", json!({}));
+    assert_eq!(shader_presets, crate::spatial::shader_presets());
+    assert!(!shader_presets["materials"].as_array().unwrap().is_empty());
+    assert!(!shader_presets["looks"].as_array().unwrap().is_empty());
     let capabilities = tool("import_capabilities_get", json!({}));
     assert_eq!(
         capabilities["source_bytes"],

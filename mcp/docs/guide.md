@@ -36,6 +36,9 @@ Ask whether the user wants an original edit from scratch or a downloadable templ
 {"name":"template_thumbnail","arguments":{"id":"ChoruOfficial/org.exocore.animation"}}
 {"name":"template_download","arguments":{"id":"ChoruOfficial/org.exocore.animation"}}
 {"name":"template_skill_read","arguments":{"id":"ChoruOfficial/org.exocore.animation"}}
+{"name":"template_asset_list","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw"}}
+{"name":"template_asset_download","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw","path":"characters/accessories/bob_hair.glb","stage_model":true}}
+{"name":"template_asset_read","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw","path":"characters/manifest.json"}}
 {"name":"template_open","arguments":{"id":"ChoruOfficial/org.exocore.animation"}}
 {"name":"template_delete","arguments":{"id":"ChoruOfficial/org.exocore.animation","confirm_id":"ChoruOfficial/org.exocore.animation"}}
 ```
@@ -411,6 +414,7 @@ Read the scene3d skill first. Use media_upload with the original filenames. Subs
 
 {"name":"import_capabilities_get","arguments":{}}
 {"name":"scene_shader_capabilities","arguments":{}}
+{"name":"scene_shader_presets","arguments":{}}
 {"name":"model_upload_status","arguments":{"upload_id":"MODEL"}}
 {"name":"model_preflight","arguments":{"upload_ids":["MODEL","BIN"]}}
 {"name":"model_import","arguments":{"project_id":"PROJECT","upload_ids":["MODEL","BIN"]}}

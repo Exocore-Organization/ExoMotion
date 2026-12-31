@@ -15,6 +15,14 @@ pub(super) struct Normalization {
     // Apply this axis sign to glTF world positions before subtracting source_center.
     axis_sign: Point,
 }
+impl Normalization {
+    // The whole-scene Fit operation applies the same global uniform scale
+    // to existing world transforms; retain that exact metric mapping.
+    pub(super) fn apply_native_scale(&mut self, scale: f32) {
+        self.factor *= scale;
+        self.native_radius *= scale;
+    }
+}
 
 // glTF uses meters, while every standalone model is normalized for a useful
 // preview. Appending is different: the first glTF establishes the scene's

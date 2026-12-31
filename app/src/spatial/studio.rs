@@ -1122,10 +1122,12 @@ impl Studio {
             let mut low = 0.;
             let mut high = f32::INFINITY;
             for p in self.model.parts.iter().filter(|p| p.parent.is_none()) {
-                for scale in p.scale {
-                    if scale.is_finite() && scale > 0. {
-                        low = f32::max(low, 0.01 / scale);
-                        high = high.min(5. / scale);
+                for pose in std::iter::once(p.pose()).chain(p.keys.iter().map(|k| k.pose)) {
+                    for scale in pose.scale {
+                        if scale.is_finite() && scale > 0. {
+                            low = f32::max(low, 0.01 / scale);
+                            high = high.min(5. / scale);
+                        }
                     }
                 }
             }
@@ -1134,11 +1136,21 @@ impl Studio {
             }
             let factor = (0.44 / radius.sqrt()).clamp(low, high);
             for p in self.model.parts.iter_mut().filter(|p| p.parent.is_none()) {
-                let center = p.center();
-                for (j, c) in center.into_iter().enumerate() {
-                    p.offset[j] = c * factor - p.pivot[j];
-                    p.scale[j] *= factor;
+                let pivot = p.pivot;
+                let fit_pose = |mut pose: motion::Pose| {
+                    for j in 0..3 {
+                        pose.offset[j] = (pivot[j] + pose.offset[j]) * factor - pivot[j];
+                        pose.scale[j] *= factor;
+                    }
+                    pose
+                };
+                p.set_pose(fit_pose(p.pose()));
+                for key in &mut p.keys {
+                    key.pose = fit_pose(key.pose);
                 }
+            }
+            if let Some(anchor) = &mut self.model.import_normalization {
+                anchor.apply_native_scale(factor);
             }
             self.dirty = true;
         }
@@ -2233,6 +2245,11 @@ mod metric_import_tests {
             .all(|x| x.abs() <= MAX_AUTHORED_VERTEX));
         let restored = kit::decode(&serde_json::to_vec(&scene.model).unwrap()).unwrap();
         assert_eq!(bounds(&restored, 1..2), [a, b]);
+        scene.fit_objects();
+        let [lo, hi] = bounds(&scene.model, 0..1);
+        scene.add(fixture(2., [0.; 3]));
+        let [a, b] = bounds(&scene.model, 2..3);
+        assert!(((b[1] - a[1]) / (hi[1] - lo[1]) - 2.).abs() < 1e-4);
     }
     #[test]
     #[ignore = "set EXO_SCALE_ASSET_ROOT to the unpacked real template asset directory"]

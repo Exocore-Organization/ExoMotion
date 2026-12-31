@@ -1180,7 +1180,7 @@ mod tests {
             panel.accounts_tab = true;
             panel.adding = true;
             panel.loaded = true;
-            let out = ctx.run_ui(
+            let mut out = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
@@ -1190,6 +1190,7 @@ mod tests {
                 },
                 |ui| panel.workspace_draw(ui, None),
             );
+            out.textures_delta.clear();
             let mut labels = Vec::new();
             for item in &out.shapes {
                 if let egui::Shape::Text(t) = &item.shape {
@@ -1205,10 +1206,11 @@ mod tests {
             let labels = labels.join("\n");
             for expected in [
                 "ElevenLabs",
-                "Your voice accounts",
-                "Profile name",
-                "ElevenLabs API key",
-                "Save profile",
+                "Your API keys",
+                "API Key 1",
+                "Enter or paste key",
+                "Paste",
+                "Save API key",
                 "Allow MCP voice requests",
             ] {
                 assert!(
@@ -1217,6 +1219,7 @@ mod tests {
                 );
             }
             assert!(!labels.contains("sk_"));
+            assert!(!labels.contains("Profile name"));
             out.drop_without_applying_deltas();
         }
     }

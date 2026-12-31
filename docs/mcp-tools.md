@@ -140,7 +140,7 @@ Start with the [Studio walkthrough](../mcp/skills/scene3d.md). See [validation r
 | `model_library_open` | project_id, model | Insert a saved model as an editable copy or append to layer_id. |
 | `scene3d_create` | project_id | Start from a character, cube or your own mesh, outline or text. |
 | `scene3d_list` | project_id | Read scene IDs, geometry counts and the active revision. |
-| `scene3d_get` | project_id, layer_id | Inspect a frame, object hierarchy, markers and camera. Supply part for its object keys. |
+| `scene3d_get` | project_id, layer_id | Inspect a frame, object hierarchy, markers and camera. Supply part for its object keys and world bounds. import_normalization identifies the first glTF metric anchor when available. |
 | `scene3d_edit` | project_id, layer_id, actions | Apply a single ordered batch. Set validate_only to inspect a proposed change without saving. |
 | `scene3d_history` | project_id, revision, action | Undo or redo a recent Studio write in this server session. |
 | `media3d_import` | project_id, layer_id, one asset_id or upload_id | Add an image, animated GIF or silent MP4 plane. Add audio separately on the main timeline. |

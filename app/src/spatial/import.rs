@@ -16,6 +16,113 @@ pub(super) struct Normalization {
     axis_sign: Point,
 }
 
+// glTF uses meters, while every standalone model is normalized for a useful
+// preview. Appending is different: the first glTF establishes the scene's
+// metric anchor. Convert every subsequent glTF to that same coordinate space.
+// This preserves authored dimensions, source origins, rigid joints and
+// keyframed movement without changing the existing camera or scene geometry.
+impl Model {
+    pub(super) fn rebase_import(&mut self, anchor: &Normalization) -> Result<(), String> {
+        let Some(source) = self.import_normalization.as_ref() else {
+            return Ok(());
+        };
+        let valid = |n: &Normalization| {
+            n.factor.is_finite()
+                && n.factor > 0.
+                && n.source_center.iter().all(|x| x.is_finite())
+                && n.axis_sign == [1., -1., 1.]
+        };
+        if !valid(source) || !valid(anchor) {
+            return Err("Invalid glTF scene scale; reopen the source model".into());
+        }
+        let ratio = anchor.factor / source.factor;
+        let shift: Point = std::array::from_fn(|i| {
+            (source.source_center[i] - anchor.source_center[i]) * anchor.factor
+        });
+        if !ratio.is_finite() || ratio <= 0. || shift.iter().any(|x| !x.is_finite()) {
+            return Err(
+                "Imported model's metric scale or origin is outside the numeric range".into(),
+            );
+        }
+        if ratio == 1. && shift == [0.; 3] {
+            return Ok(());
+        }
+        let map =
+            |p: Point, scale: f32, offset: Point| std::array::from_fn(|i| p[i] * scale + offset[i]);
+        // Keep raw project vertices in the existing archive domain. If a large
+        // world is added to a scene initialized with a small actor, preserve
+        // world size through a residual native root transform instead of
+        // renormalizing the existing scene or truncating the incoming mesh.
+        let max_abs = self
+            .faces
+            .iter()
+            .flat_map(|(tri, _)| tri.iter().copied())
+            .chain(self.parts.iter().map(|p| p.pivot))
+            .flat_map(|p| p)
+            .map(f32::abs)
+            .fold(0., f32::max);
+        let direct = self
+            .faces
+            .iter()
+            .flat_map(|(tri, _)| tri.iter().copied())
+            .chain(self.parts.iter().map(|p| p.pivot))
+            .all(|p| {
+                map(p, ratio, shift)
+                    .iter()
+                    .all(|v| v.is_finite() && v.abs() <= super::MAX_AUTHORED_VERTEX)
+            });
+        let (baked, offset) = if direct {
+            (ratio, shift)
+        } else {
+            (
+                (super::MAX_AUTHORED_VERTEX * 0.999 / max_abs.max(1e-8)).min(ratio),
+                [0.; 3],
+            )
+        };
+        let residual = ratio / baked;
+        let remaining: Point = std::array::from_fn(|i| shift[i] - residual * offset[i]);
+        if !baked.is_finite()
+            || baked <= 0.
+            || !residual.is_finite()
+            || residual > 10_000.
+            || remaining
+                .iter()
+                .any(|x| !x.is_finite() || x.abs() > 10_000.)
+        {
+            return Err("Imported model's size or origin differs too much from the scene; correct its source units or open it separately".into());
+        }
+        for (tri, _) in self.faces.iter_mut() {
+            for p in tri {
+                *p = map(*p, baked, offset);
+            }
+        }
+        for part in &mut self.parts {
+            part.pivot = map(part.pivot, baked, offset);
+            let root = part.parent.is_none();
+            let pivot = part.pivot;
+            let rebase_pose = |mut pose: super::motion::Pose| {
+                pose.offset = pose.offset.map(|x| x * baked);
+                if root && (residual != 1. || remaining != [0.; 3]) {
+                    pose.scale = pose.scale.map(|x| x * residual);
+                    pose.offset = std::array::from_fn(|i| {
+                        residual * pose.offset[i] + (residual - 1.) * pivot[i] + remaining[i]
+                    });
+                }
+                pose
+            };
+            part.set_pose(rebase_pose(part.pose()));
+            for key in &mut part.keys {
+                key.pose = rebase_pose(key.pose);
+            }
+        }
+        self.import_normalization = Some(anchor.clone());
+        self.import_note.push_str(&format!(" Kept authored glTF proportions and origin in this scene ({ratio:.4}× standalone normalization). Camera unchanged."));
+        if !direct {
+            self.import_note.push_str(" Larger model retained through native root transforms; Fit can show the full scene.");
+        }
+        Ok(())
+    }
+}
 pub(crate) const MODEL_BYTES: usize = 64 << 20;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 // Standalone glTF uses the large-scene mesh store, not the old small
@@ -1153,6 +1260,14 @@ pub(crate) mod fixtures {
                 .flat_map(f32::to_le_bytes)
                 .collect(),
         )
+    }
+    pub(crate) fn scaled_glb(meters: f32, translation: Point) -> Vec<u8> {
+        let (mut doc, bytes) = scene(false);
+        // Deliberately keep geometry in local units; preserve authored
+        // node scale, origin and actual world dimensions.
+        doc["nodes"][0]["scale"] = json!([meters, meters, meters]);
+        doc["nodes"][0]["translation"] = json!(translation);
+        glb_from(&doc, bytes)
     }
     pub(crate) fn glb(legacy: bool) -> Vec<u8> {
         let (doc, bin) = scene(legacy);

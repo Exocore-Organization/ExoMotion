@@ -863,6 +863,18 @@ impl Studio {
         }
         m.migrate_members();
         let start = self.model.parts.len();
+        if start != 0 {
+            if let Some(anchor) = &self.model.import_normalization {
+                if let Err(error) = m.rebase_import(anchor) {
+                    self.message = error;
+                    return;
+                }
+            } else if m.import_normalization.is_some() {
+                // Old projects and native primitive scenes have no reliable
+                // physical scale. Never guess or silently resize existing work.
+                m.import_note.push_str(" Scene has no authored unit anchor; model kept individually fitted. Scale it manually or import the world first in a new scene.");
+            }
+        }
         if start == 0
             && self.target.is_none()
             && !self.seq.camera_dirty
@@ -892,10 +904,9 @@ impl Studio {
             self.model.import_normalization = m.import_normalization;
         } else {
             self.model.faces.extend(m.faces);
-            // Each independent import has its own source mapping. An assembled
-            // scene has no single normalization; retain each model's actual
-            // already-normalized geometry and pivots instead.
-            self.model.import_normalization = None;
+            // Keep the first glTF coordinate anchor for future appends.
+            // Independent imports with compatible metric metadata were
+            // converted above, while native primitives retain their scale.
         }
         self.model.parts.extend(m.parts);
         self.model.textures.extend(m.textures);
@@ -2122,5 +2133,160 @@ mod tests {
             thick.pixels().iter().filter(|p| p.a() > 0).count()
                 > side.pixels().iter().filter(|p| p.a() > 0).count()
         );
+    }
+}
+
+#[cfg(test)]
+mod metric_import_tests {
+    use super::*;
+    fn bounds(model: &Model, parts: std::ops::Range<usize>) -> [Point; 2] {
+        let transforms = model.transforms(None);
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for p in parts {
+            for (tri, _) in &model.faces[model.parts[p].start..model.end(p)] {
+                for &v in tri {
+                    let v = transforms[p].point(v);
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(v[k]);
+                        hi[k] = hi[k].max(v[k]);
+                    }
+                }
+            }
+        }
+        [lo, hi]
+    }
+    fn fixture(size: f32, origin: Point) -> Model {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("scale.glb");
+        std::fs::write(&path, import::fixtures::scaled_glb(size, origin)).unwrap();
+        import::load(&[path]).unwrap().1
+    }
+    #[test]
+    fn gltf_append_preserves_authored_sizes_origins_and_camera() {
+        let mut scene = Studio::new("Classroom".into(), fixture(6., [0.; 3]));
+        let root_geometry = scene.model.faces.clone();
+        let root_pose = scene.model.parts[0].pose();
+        let camera = (
+            scene.pose,
+            scene.view,
+            scene.zoom,
+            scene.pan,
+            scene.seq.position,
+        );
+        let mut incoming = fixture(1., [1., 2., 0.]);
+        // Verify translation keys scale alongside geometry and pivot, with
+        // existing animation angles and local scales untouched.
+        incoming.parts[0].offset = [0.2, 0., 0.];
+        let pose = incoming.parts[0].pose();
+        incoming.parts[0].keys.push(motion::Key {
+            time: 0.,
+            pose,
+            curve: crate::animation::Curve::Hold,
+        });
+        scene.add(incoming);
+        assert_eq!(scene.model.parts.len(), 2);
+        assert_eq!(
+            &scene.model.faces[..root_geometry.len()],
+            root_geometry.as_slice()
+        );
+        assert_eq!(scene.model.parts[0].pose(), root_pose);
+        assert_eq!(
+            (
+                scene.pose,
+                scene.view,
+                scene.zoom,
+                scene.pan,
+                scene.seq.position
+            ),
+            camera
+        );
+        let [lo, hi] = bounds(&scene.model, 0..1);
+        let [a, b] = bounds(&scene.model, 1..2);
+        assert!(((b[1] - a[1]) / (hi[1] - lo[1]) - 1. / 6.).abs() < 1e-5);
+        assert!((scene.model.parts[1].offset[0] - 0.2 / 6.).abs() < 1e-6);
+        assert_eq!(
+            scene.model.parts[1].keys[0].pose.offset,
+            scene.model.parts[1].offset
+        );
+        // Subsequent imports retain the same anchor, even after save/reopen.
+        let bytes = serde_json::to_vec(&scene.model).unwrap();
+        let saved = kit::decode(&bytes).unwrap();
+        let mut reopened = Studio::new("Saved".into(), saved);
+        reopened.add(fixture(2., [0.; 3]));
+        let [a, b] = bounds(&reopened.model, 2..3);
+        assert!(((b[1] - a[1]) / (hi[1] - lo[1]) - 2. / 6.).abs() < 1e-5);
+    }
+    #[test]
+    fn gltf_larger_append_preserves_scene_and_archive_bounds() {
+        let mut scene = Studio::new("Small".into(), fixture(1., [0.; 3]));
+        let [lo, hi] = bounds(&scene.model, 0..1);
+        scene.add(fixture(10., [0.; 3]));
+        assert_eq!(scene.model.parts.len(), 2);
+        let [a, b] = bounds(&scene.model, 1..2);
+        assert!(((b[1] - a[1]) / (hi[1] - lo[1]) - 10.).abs() < 1e-4);
+        assert!(scene
+            .model
+            .faces
+            .iter()
+            .flat_map(|(f, _)| f.iter().flatten())
+            .all(|x| x.abs() <= MAX_AUTHORED_VERTEX));
+        let restored = kit::decode(&serde_json::to_vec(&scene.model).unwrap()).unwrap();
+        assert_eq!(bounds(&restored, 1..2), [a, b]);
+    }
+    #[test]
+    #[ignore = "set EXO_SCALE_ASSET_ROOT to the unpacked real template asset directory"]
+    fn actual_classroom_student_metric_proportions() {
+        let root = std::path::PathBuf::from(std::env::var_os("EXO_SCALE_ASSET_ROOT").unwrap());
+        let room = import::load(&[root.join("worlds/classroom/classroom-native.glb")])
+            .unwrap()
+            .1;
+        let actor = import::load(&[
+            root.join("characters/assembled_examples/light_school_uniform_bob_hair.glb")
+        ])
+        .unwrap()
+        .1;
+        let room_count = room.parts.len();
+        let actor_count = actor.parts.len();
+        let separate_room = bounds(&room, 0..room_count);
+        let separate_actor = bounds(&actor, 0..actor_count);
+        let ratio = |r: [Point; 2], a: [Point; 2]| (a[1][1] - a[0][1]) / (r[1][1] - r[0][1]);
+        let unrelated = ratio(separate_room, separate_actor);
+        let mut scene = Studio::new("Real room".into(), room);
+        scene.add(actor);
+        assert_eq!(
+            scene.model.parts.len(),
+            room_count + actor_count,
+            "{}",
+            scene.message
+        );
+        let restored = kit::decode(&serde_json::to_vec(&scene.model).unwrap()).unwrap();
+        let actual_room = bounds(&restored, 0..room_count);
+        let actual_actor = bounds(&restored, room_count..room_count + actor_count);
+        assert_eq!(actual_room, separate_room);
+        let corrected = ratio(actual_room, actual_actor);
+        assert!(
+            (0.47..0.51).contains(&corrected),
+            "actor/room ratio: {corrected}"
+        );
+        assert!(
+            unrelated > 2.0,
+            "independently normalized old ratio {unrelated}"
+        );
+        eprintln!("Actual classroom/student: old normalized ratio {unrelated:.4}; authored metric height ratio {corrected:.4}; room {actual_room:?}, actor {actual_actor:?}");
+        let image = restored.render([-16., 28., 20.], 768);
+        let pixels: Vec<_> = image
+            .pixels
+            .iter()
+            .flat_map(|p| p.to_array()[..3].to_vec())
+            .collect();
+        image::save_buffer(
+            root.join("metric-classroom-student-qa.jpg"),
+            &pixels,
+            768,
+            768,
+            image::ColorType::Rgb8,
+        )
+        .unwrap();
     }
 }

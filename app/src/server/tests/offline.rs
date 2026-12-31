@@ -2017,6 +2017,8 @@ fn studio_workflow(tool: &mut impl FnMut(&'static str, Value) -> Value) {
         crate::spatial::MAX_TRIANGLES
     );
     assert_eq!(capabilities["gltf_sparse_accessors"], true);
+    assert_eq!(capabilities["gltf_static_named_root_batching"], true);
+    assert_eq!(capabilities["gltf_shared_scene_metric_anchor"], true);
     let upload = stage_triangle(tool);
     assert_eq!(
         tool("model_preflight", json!({"upload_ids":[upload]}))["stats"]["triangles"],

@@ -1,6 +1,7 @@
 //! Public, data-only custom effect SDK. Source lives in one effects directory.
 //! GPU shaders are deliberately a bounded fragment-only subset of WGSL.
 mod gpu;
+pub(crate) use gpu::{shared_adapter_info, with_device};
 mod store;
 mod syntax;
 pub(crate) mod ui;

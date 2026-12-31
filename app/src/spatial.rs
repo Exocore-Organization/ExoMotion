@@ -12,9 +12,15 @@ mod flight;
 use faces::Mesh;
 use flight::FlightView;
 pub(crate) mod import;
+mod imported;
 mod lettering;
+mod look;
+mod material;
 mod motion;
+mod practical;
 mod quality;
+mod reflection;
+mod shader_finish;
 pub(crate) use quality::{quality_button, Preview3d};
 mod shot;
 mod studio;
@@ -24,18 +30,56 @@ pub(crate) use studio::{
     kit::{encode, save_library},
 };
 pub(crate) use studio::{edit, menu, open_import, workspace, FlyControls, Studio};
+/// Discover the exact same editable values exposed by the human Studio preset controls.
+pub(crate) fn shader_presets() -> serde_json::Value {
+    let materials: Vec<_> = material::Material::PRESET_NAMES
+        .into_iter()
+        .filter_map(|(id, label)| {
+            material::Material::preset(id)
+                .map(|settings| serde_json::json!({"id":id,"name":label,"settings":settings}))
+        })
+        .collect();
+    let looks: Vec<_> = look::Look::PRESET_NAMES
+        .into_iter()
+        .filter_map(|(id, label)| {
+            look::Look::preset(id)
+                .map(|settings| serde_json::json!({"id":id,"name":label,"settings":settings}))
+        })
+        .collect();
+    serde_json::json!({"materials":materials,"looks":looks,
+        "apply":"scene3d_edit with material/part/settings or look/settings. All values match human Studio controls.",
+        "notes":"Procedural presets are opt-in approximations; use actual imported texture support independently."})
+}
+pub(crate) fn shader_info() -> serde_json::Value {
+    shader_finish::adapter_info()
+}
 type Point = [f32; 3];
 pub(crate) const MAX_TRIANGLES: usize = 20_000;
 const MAX_SCENE_FACES: usize = 1_000_000;
+// Match the documented/native mesh authoring domain. Imported models are
+// still normalized more tightly by their loaders.
+const MAX_AUTHORED_VERTEX: f32 = 1.0;
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 pub(crate) struct Model {
     #[serde(deserialize_with = "read_faces")]
     faces: Mesh,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "imported::read_parts")]
     parts: Vec<Part>,
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "imported::read_textures"
+    )]
+    textures: imported::Textures,
     #[serde(default)]
     light: Option<Point>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<look::Look>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    practical: Option<practical::Light>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    finish: Option<shader_finish::Settings>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shot: Option<Arc<shot::Shot>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,6 +89,11 @@ pub(crate) struct Model {
     camera_move: Vec<motion::Key>,
     #[serde(skip)]
     import_note: String,
+    // Source-to-native mapping for glTF world-space points (before the Y flip).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    import_normalization: Option<import::Normalization>,
+    #[serde(skip)]
+    imported_node_pivots: Vec<Point>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 struct Part {
@@ -60,6 +109,16 @@ struct Part {
     angles: Point,
     scale: Point,
     color: Option<[u8; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    material: Option<material::Material>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "imported::read_surfaces"
+    )]
+    imported: Vec<imported::Surface>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reflection: Option<reflection::Reflection>,
     hidden: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     keys: Vec<motion::Key>,
@@ -84,6 +143,9 @@ impl Part {
             angles: [0.; 3],
             scale: [1.; 3],
             color: None,
+            material: None,
+            imported: Vec::new(),
+            reflection: None,
             hidden: false,
             keys: Vec::new(),
             parent: None,
@@ -175,7 +237,7 @@ fn read_faces<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Mesh, D::Error> 
                         .0
                         .iter()
                         .flatten()
-                        .all(|v| v.is_finite() && v.abs() <= 0.45)
+                        .all(|v| v.is_finite() && v.abs() <= MAX_AUTHORED_VERTEX)
                 {
                     return Err(S::Error::custom(
                         "Invalid model geometry or triangle limit exceeded",
@@ -259,6 +321,9 @@ pub struct Projection {
     zoom: f32,
     raster_offset: Vec2,
     eye_xy: [f32; 2],
+    // Free-flight geometry has already been transformed to view space. Retain
+    // that basis for world-anchored scene illumination.
+    world_to_view: Option<motion::Matrix>,
 }
 impl Projection {
     fn new([x, y, lens]: Point, span: f32) -> Self {
@@ -273,6 +338,7 @@ impl Projection {
             // changes magnification continuously without crossing the eye.
             raster_offset: Vec2::ZERO,
             eye_xy: [0.; 2],
+            world_to_view: None,
             zoom: ((lens - lens.clamp(0., 100.)) / 100.)
                 .clamp(-12., 12.)
                 .exp2(),
@@ -384,7 +450,7 @@ impl Model {
         world: &[motion::Matrix],
         targets: Option<&[u16; studio::MAX_PARTS]>,
     ) -> egui::ColorImage {
-        self.raster_pictures(proj, n, ids, world, targets, &Pictures::default())
+        self.raster_pictures(proj, n, ids, world, targets, &Pictures::default(), 0.)
     }
     fn raster_pictures(
         &self,
@@ -394,15 +460,45 @@ impl Model {
         world: &[motion::Matrix],
         targets: Option<&[u16; studio::MAX_PARTS]>,
         pictures: &Pictures,
+        local: f32,
     ) -> egui::ColorImage {
         let mut planes = Vec::new();
+        let mut solid_meshes = Vec::new();
         let mut depth = vec![f32::NEG_INFINITY; n * n];
+        let mut emission = self
+            .finish
+            .as_ref()
+            .filter(|_| {
+                self.parts.iter().any(|p| {
+                    p.material.is_some_and(|m| m.emission > 0.)
+                        || (p.material.is_none()
+                            && p.imported.iter().any(|r| r.emissive_strength > 0.))
+                })
+            })
+            .map(|_| vec![[0u8; 4]; n * n]);
         let mut image = egui::ColorImage::filled([n, n], Color32::TRANSPARENT);
         let pixels = image.pixels_mut();
         let (hidden, colors) = self.group_styles();
+        let mut reflect_ids = self
+            .parts
+            .iter()
+            .any(|p| p.reflection.is_some_and(|r| r.strength > 0.))
+            .then(|| vec![u16::MAX; n * n]);
         let [lx, ly, intensity] = self.light.unwrap_or([-0.4, -0.6, 1.]);
         let lz = (1. - lx * lx - ly * ly).max(0.).sqrt();
         let lz = if self.light.is_none() { 0.69 } else { lz };
+        // In the optional cinematic mode, the light is anchored to scene
+        // coordinates so cast shadows do not rotate with the viewing camera.
+        let direction = if self.look.is_some() {
+            let v = proj.world_to_view.map_or_else(
+                || proj.translated([0.; 2]).rotate([lx, ly, lz]),
+                |m| m.vector([lx, ly, lz]),
+            );
+            let norm = (v.iter().map(|x| x * x).sum::<f32>()).sqrt().max(1e-6);
+            v.map(|x| x / norm)
+        } else {
+            [lx, ly, lz]
+        };
         let view = exomotion_raster::world::MeshView {
             size: n,
             angles: [proj.cx, proj.sx, proj.cy, proj.sy],
@@ -410,7 +506,7 @@ impl Model {
             offset: [proj.raster_offset.x, proj.raster_offset.y],
             zoom: proj.zoom,
             lens: proj.lens,
-            light: [lx, ly, lz, intensity],
+            light: [direction[0], direction[1], direction[2], intensity],
         };
         for index in 0..self.parts.len().clamp(1, studio::MAX_PARTS) {
             let hit = targets.map_or(index as u16, |t| t[index]);
@@ -449,19 +545,154 @@ impl Model {
                 .or_else(|| part.and_then(|p| p.color));
             let start = part.map_or(0, |p| p.start);
             if let Some(faces) = self.faces.get(start..self.end(index)) {
-                view.draw_blocks(
+                if self.look.is_some() {
+                    solid_meshes.push(exomotion_raster::cinematic::Mesh {
+                        triangles: faces,
+                        transform: world.get(index).map(|m| m.0),
+                    });
+                }
+                let imported = part.filter(|p| p.material.is_none() && !p.imported.is_empty());
+                if let Some(part) = imported {
+                    for surface in &part.imported {
+                        let Some(tris) =
+                            faces.get(surface.start..surface.start.saturating_add(surface.count))
+                        else {
+                            continue;
+                        };
+                        let texture = surface.texture(&self.textures);
+                        view.draw_imported(
+                            tris,
+                            self.faces.blocks().map(|b| (b, start + surface.start)),
+                            world.get(index).map(|m| m.0),
+                            rgb,
+                            surface.uv.as_deref().map(Vec::as_slice),
+                            surface.normals.as_deref().map(Vec::as_slice),
+                            texture.as_ref(),
+                            surface.material(),
+                            if reflect_ids.is_some() {
+                                index as u16
+                            } else {
+                                hit
+                            },
+                            pixels,
+                            &mut depth,
+                            reflect_ids.as_deref_mut().or_else(|| ids.as_deref_mut()),
+                            emission.as_deref_mut(),
+                        );
+                    }
+                    continue;
+                }
+                view.draw_blocks_surface(
                     faces,
                     self.faces.blocks().map(|b| (b, start)),
                     world.get(index).map(|m| m.0),
                     rgb,
-                    hit,
+                    part.and_then(|p| p.material.map(|m| m.raster_at(local))),
+                    if reflect_ids.is_some() {
+                        index as u16
+                    } else {
+                        hit
+                    },
                     pixels,
                     &mut depth,
-                    ids.as_deref_mut(),
+                    reflect_ids.as_deref_mut().or_else(|| ids.as_deref_mut()),
+                    emission.as_deref_mut(),
                 );
             }
         }
-        exomotion_raster::planes::draw(&mut planes, &mut image, &mut depth, ids);
+        if let Some(look) = self.look {
+            exomotion_raster::cinematic::light_meshes(
+                &view,
+                &solid_meshes,
+                image.pixels_mut(),
+                &depth,
+                look.raster(),
+            );
+        }
+        if let Some(reflect_ids) = reflect_ids {
+            reflection::apply(
+                self,
+                proj,
+                &view,
+                world,
+                &hidden,
+                &colors,
+                &reflect_ids,
+                targets,
+                &mut image,
+                local,
+            );
+            if let Some(pick) = ids.as_deref_mut() {
+                for (dst, &i) in pick.iter_mut().zip(&reflect_ids) {
+                    *dst = if i == u16::MAX {
+                        i
+                    } else {
+                        targets.map_or(i, |t| t[i as usize])
+                    };
+                }
+            }
+        }
+        exomotion_raster::planes::draw_with_emission(
+            &mut planes,
+            &mut image,
+            &mut depth,
+            ids,
+            emission.as_deref_mut(),
+        );
+        if let Some(l) = &self.practical {
+            let position = proj.world_to_view.map_or_else(
+                || proj.rotate(l.settings.position),
+                |m| m.point(l.settings.position),
+            );
+            exomotion_raster::cinematic::practical_light(
+                &view,
+                image.pixels_mut(),
+                &depth,
+                position,
+                l.settings.color,
+                l.settings.radius,
+                l.sample(local),
+            );
+        }
+        if let Some(look) = self.look {
+            // Keep native warmth, but avoid stacking two depth-haze/vignette grades.
+            let mut base = look.raster();
+            if self.finish.is_some() {
+                base.haze = 0.;
+                base.vignette = 0.;
+            }
+            exomotion_raster::cinematic::grade(&view, image.pixels_mut(), &depth, base);
+        }
+        if let Some(settings) = self.finish.clone() {
+            // Convert perspective reciprocal depth to true positive camera
+            // distance, retaining invalid/background separately from coverage.
+            for z in &mut depth {
+                *z = if !z.is_finite() {
+                    f32::INFINITY
+                } else if view.lens.abs() < 1e-6 {
+                    (3. - *z).max(0.001)
+                } else {
+                    (1. / (view.lens * *z)).max(0.001)
+                };
+            }
+            if shader_finish::finish(image.pixels_mut(), &depth, emission.as_deref(), n, settings)
+                .is_err()
+            {
+                // Device unavailable: keep the native base image and make direct
+                // emitter energy visible; GPU-only post effects are not claimed.
+                if let Some(mask) = &emission {
+                    for (pixel, m) in image.pixels_mut().iter_mut().zip(mask) {
+                        let [r, g, b, a] = pixel.to_array();
+                        let src = [r, g, b];
+                        let strength = m[3] as f32 / 255. * 4. * a as f32 / 255.;
+                        let rgb: [u8; 3] = std::array::from_fn(|j| {
+                            (src[j] as f32 + m[j] as f32 * strength).clamp(0., a as f32) as u8
+                        });
+                        *pixel = Color32::from_rgba_premultiplied(rgb[0], rgb[1], rgb[2], a);
+                    }
+                }
+            }
+        }
         image
     }
     pub fn paint(
@@ -485,7 +716,14 @@ impl Model {
         );
         let local = time - l.model_origin_sec.unwrap_or(l.start_sec);
         let shot_frame = self.shot.as_ref().map_or(0, |s| s.sample(local));
-        let frame = if self.camera_move.len() > 1 || self.parts.iter().any(|p| !p.keys.is_empty()) {
+        let frame = if self.camera_move.len() > 1
+            || self.parts.iter().any(|p| !p.keys.is_empty())
+            || self.practical.as_ref().is_some_and(|l| !l.keys.is_empty())
+            || self
+                .parts
+                .iter()
+                .any(|p| p.material.is_some_and(|m| m.caustics > 0.))
+        {
             local.to_bits() as usize
         } else {
             shot_frame
@@ -503,6 +741,11 @@ impl Model {
         } else {
             let cap = if self.shot.is_some() { 1920 } else { 1024 };
             (pixels.clamp(32, cap), cap)
+        };
+        let (n, max_side) = if self.finish.is_some() {
+            (n.min(1024), max_side.min(1024))
+        } else {
+            (n, max_side)
         };
         let eye = motion::sample(&self.camera_move, local).and_then(|k| k.eye);
         let weak = Arc::downgrade(self);
@@ -535,7 +778,7 @@ impl Model {
                 let mut world = self.at_time(local, true);
                 let proj =
                     FlightView::new(eye, l.orbit, self.camera_position(local)).apply(&mut world);
-                self.raster_pictures(proj, n, None, &world, None, &pictures)
+                self.raster_pictures(proj, n, None, &world, None, &pictures, local)
             } else {
                 self.shot.as_ref().map_or_else(
                     || {
@@ -546,6 +789,7 @@ impl Model {
                             &self.transforms(Some(local)),
                             None,
                             &pictures,
+                            local,
                         )
                     },
                     |s| {
@@ -627,11 +871,109 @@ mod tests {
     use super::*;
     use crate::export::effect_checks::{fixture, render_state};
     #[test]
+    fn authored_gltf_joint_endpoints_render_and_export_together() {
+        use crate::animation::Curve;
+        use crate::export::{native, Format};
+        use exomotion_shared::project::{FrameRate, Project};
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("joint.glb");
+        std::fs::write(&path, import::fixtures::joint_chain_glb()).unwrap();
+        let (_, mut m) = load(&[path]).unwrap();
+        assert_eq!(m.parts.len(), 2);
+        assert_eq!(m.parts[0].name, "Upper");
+        assert_eq!(m.parts[1].name, "Lower");
+        assert_eq!(m.parts[1].parent, Some(0));
+        let near = |a: Point, b: Point| {
+            for i in 0..3 {
+                assert!((a[i] - b[i]).abs() < 1e-6, "{a:?} != {b:?}");
+            }
+        };
+        // Node origin (not a mesh centroid) is the endpoint shared by both
+        // triangles, after all source transformations and normalization.
+        near(m.parts[1].pivot, m.faces[0].0[1]);
+        near(m.parts[1].pivot, m.faces[1].0[0]);
+        near(m.parts[0].pivot, m.faces[0].0[0]);
+        let n = studio::bridge::stats(&m);
+        assert_eq!(
+            n["import_normalization"]["axis_sign"],
+            serde_json::json!([1., -1., 1.])
+        );
+        assert!(n["import_normalization"]["factor"].as_f64().unwrap() > 0.);
+        let span = 3. / 24.;
+        for (i, angle) in [35., -65.].into_iter().enumerate() {
+            let base = m.parts[i].pose();
+            let mut bent = base;
+            bent.angles[2] = angle;
+            m.parts[i].keys = [
+                motion::Key {
+                    time: 0.,
+                    pose: base,
+                    curve: Curve::Cubic([0., 0., 1., 1.]),
+                },
+                motion::Key {
+                    time: span,
+                    pose: bent,
+                    curve: Curve::Hold,
+                },
+            ]
+            .into();
+        }
+        for frame in 0..4 {
+            let world = m.transforms(Some(frame as f32 / 24.));
+            near(
+                world[0].point(m.faces[0].0[1]),
+                world[1].point(m.faces[1].0[0]),
+            );
+        }
+        let posed = m.raster_at(Projection::new([0.; 3], 1.), 128, None, Some(span));
+        let rest = m.raster_at(Projection::new([0.; 3], 1.), 128, None, Some(0.));
+        assert_ne!(rest, posed);
+        assert!(posed.pixels().iter().any(|p| p.r() > p.g()));
+        assert!(posed.pixels().iter().any(|p| p.g() > p.r()));
+
+        let mut project = Project::new(
+            "joint-test",
+            "Joint-test",
+            160,
+            160,
+            FrameRate {
+                numerator: 24,
+                denominator: 1,
+            },
+        );
+        project.duration_frames = 4;
+        let mut s = crate::state::EditorState::new(project, None);
+        insert(&mut s, "Imported articulated triangles", m);
+        s.layers[0].end_sec = 4. / 24.;
+        let before = render_state(&mut s, 0);
+        let after = render_state(&mut s, 3);
+        assert_ne!(before, after);
+        s.sync_project().unwrap();
+        let archive = crate::archive::zip(&s.project).unwrap();
+        let reopened = crate::archive::read(&archive).unwrap();
+        let mut restored = crate::state::EditorState::new(reopened.clone(), None);
+        assert_eq!(
+            restored.layers[0].model.as_ref().unwrap().parts[1].parent,
+            Some(0)
+        );
+        assert_eq!(after, render_state(&mut restored, 3));
+        let output = folder.path().join("frames");
+        native::write_frames(reopened, Format::Sequence, &output, |_| Ok(())).unwrap();
+        assert_eq!(
+            image::open(output.join("000003.png")).unwrap().to_rgba8(),
+            after
+        );
+    }
+    #[test]
     fn invalid_archive_mesh_is_rejected() {
         assert!(serde_json::from_str::<Model>(r#"{"faces":[]}"#).is_err());
         let triangle = ([[0.1f32, 0.2, 1e9]; 3], [128u8, 255, 42]);
         let data = serde_json::json!({"faces":[triangle]});
         assert!(serde_json::from_value::<Model>(data).is_err());
+        let authored = serde_json::json!({"faces":[([[0.8,-0.9,0.2],[1.0,-1.0,0.0],[0.1,0.2,0.3]],[128u8,255,42])]});
+        assert!(serde_json::from_value::<Model>(authored).is_ok());
+        let outside = serde_json::json!({"faces":[([[1.001,0.,0.],[1.001,0.,0.],[1.001,0.,0.]],[128u8,255,42])]});
+        assert!(serde_json::from_value::<Model>(outside).is_err());
     }
     #[test]
     fn projected_corners_and_inverse() {

@@ -47,7 +47,7 @@ impl Studio {
             } else {
                 (area.height() * 0.38).clamp(200., 264.)
             }
-        } else if matches!(self.tool, Tool::Text | Tool::Light) {
+        } else if matches!(self.tool, Tool::Text | Tool::Light | Tool::Material) {
             207.
         } else {
             138.
@@ -74,7 +74,7 @@ impl Studio {
                 let height = if self.phone && !self.seq.camera {
                     if self.folded {
                         PHONE_HEADER
-                    } else if self.adjusting() || self.tool == Tool::Material {
+                    } else if self.adjusting() {
                         PHONE_HEADER + 4. + 39.
                     } else {
                         inspector_height - 40.
@@ -91,7 +91,7 @@ impl Studio {
         if self.phone && self.panel && !self.seq.camera {
             let open = match self.tool {
                 Tool::Light | Tool::Text => 167.,
-                Tool::Material => PHONE_HEADER + 4. + 39.,
+                Tool::Material => 167.,
                 _ => PHONE_TRANSFORM,
             };
             // Keep the original preview height, rounded to a whole visible
@@ -465,10 +465,7 @@ impl Studio {
                 ));
                 if ui
                     .add_enabled(
-                        self.model
-                            .parts
-                            .iter()
-                            .all(|part| part.keys.is_empty() && part.parent.is_none()),
+                        self.model.parts.iter().all(|part| part.keys.is_empty()),
                         egui::Button::new("Fit scene"),
                     )
                     .clicked()

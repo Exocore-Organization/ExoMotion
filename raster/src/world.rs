@@ -1,6 +1,8 @@
 //! Pinhole camera and directional shadows for sampled, rigid mesh clips.
 //! Inputs use right-handed Y-up world coordinates. No external resources.
 use epaint::{Color32, ColorImage};
+mod imported;
+pub use imported::{transform_normal, ImportedMaterial, Texture, Wrap};
 type V = [f32; 3];
 pub type Triangle = ([V; 3], [u8; 3]);
 fn sub(a: V, b: V) -> V {
@@ -321,10 +323,65 @@ impl MeshView {
         hit: u16,
         pixels: &mut [Color32],
         depth: &mut [f32],
-        mut ids: Option<&mut [u16]>,
+        ids: Option<&mut [u16]>,
     ) {
+        self.draw_blocks_pattern(
+            faces, blocks, transform, tint, None, hit, pixels, depth, ids,
+        );
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_blocks_pattern(
+        &self,
+        faces: &[Triangle],
+        blocks: Option<(&Blocks, usize)>,
+        transform: Option<[V; 4]>,
+        tint: Option<[u8; 3]>,
+        pattern: Option<crate::material::Pattern>,
+        hit: u16,
+        pixels: &mut [Color32],
+        depth: &mut [f32],
+        ids: Option<&mut [u16]>,
+    ) {
+        self.draw_blocks_surface(
+            faces, blocks, transform, tint, pattern, hit, pixels, depth, ids, None,
+        );
+    }
+    /// Optional RGBA8 emissive mask. RGB is source emission color, A maps
+    /// linearly to strength 0..4. Only a depth-winning fragment updates it,
+    /// including zeros for a non-emissive occluder. With no mask, emission is
+    /// added directly to the regular LDR surface for the legacy finish.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_blocks_surface(
+        &self,
+        faces: &[Triangle],
+        blocks: Option<(&Blocks, usize)>,
+        transform: Option<[V; 4]>,
+        tint: Option<[u8; 3]>,
+        pattern: Option<crate::material::Pattern>,
+        hit: u16,
+        pixels: &mut [Color32],
+        depth: &mut [f32],
+        mut ids: Option<&mut [u16]>,
+        mut emission: Option<&mut [[u8; 4]]>,
+    ) {
+        // Smooth shading needs adjacency across the entire part, not individual
+        // culling blocks. Bound optional adjacency; leave large meshes usable.
+        let pattern = pattern.map(|p| {
+            let mut p = p.clean();
+            if faces.len() > 65_536 {
+                p.smooth = false;
+            }
+            p
+        });
+        if pattern.is_some_and(|p| p.smooth) {
+            return self.draw_pattern(
+                faces, transform, tint, pattern, hit, pixels, depth, ids, emission,
+            );
+        }
         let Some((blocks, start)) = blocks else {
-            return self.draw(faces, transform, tint, hit, pixels, depth, ids);
+            return self.draw_pattern(
+                faces, transform, tint, pattern, hit, pixels, depth, ids, emission,
+            );
         };
         let mut from = 0;
         let mut end = 0;
@@ -333,14 +390,16 @@ impl MeshView {
             let next = ((index + 1) * BLOCK - start).min(faces.len());
             if !self.visible(blocks.0[index], &|v| self.rotate(v, transform)) {
                 if from < end {
-                    self.draw(
+                    self.draw_pattern(
                         &faces[from..end],
                         transform,
                         tint,
+                        pattern,
                         hit,
                         pixels,
                         depth,
                         ids.as_deref_mut(),
+                        emission.as_deref_mut(),
                     );
                 }
                 from = next;
@@ -348,11 +407,21 @@ impl MeshView {
             end = next;
         }
         if from < end {
-            self.draw(&faces[from..end], transform, tint, hit, pixels, depth, ids);
+            self.draw_pattern(
+                &faces[from..end],
+                transform,
+                tint,
+                pattern,
+                hit,
+                pixels,
+                depth,
+                ids,
+                emission,
+            );
         }
     }
     #[inline]
-    fn rotate(&self, v: V, transform: Option<[V; 4]>) -> V {
+    pub(crate) fn rotate(&self, v: V, transform: Option<[V; 4]>) -> V {
         let [cx, sx, cy, sy] = self.angles;
         let [x, y, z] = if let Some([a, b, c, o]) = transform {
             std::array::from_fn(|i| a[i] * v[0] + b[i] * v[1] + c[i] * v[2] + o[i])
@@ -376,10 +445,52 @@ impl MeshView {
         hit: u16,
         pixels: &mut [Color32],
         depth: &mut [f32],
+        ids: Option<&mut [u16]>,
+    ) {
+        self.draw_pattern(faces, transform, tint, None, hit, pixels, depth, ids, None);
+    }
+    fn smooth_normals(
+        &self,
+        faces: &[Triangle],
+        transform: Option<[V; 4]>,
+    ) -> std::collections::HashMap<[i32; 3], V> {
+        let mut map = std::collections::HashMap::<[i32; 3], V>::new();
+        for (tri, _) in faces {
+            let [a, b, c] = tri.map(|p| self.rotate(p, transform));
+            let n = cross(sub(b, a), sub(c, a));
+            if dot(n, n) < 1e-16 {
+                continue;
+            }
+            for p in tri {
+                let q = p.map(|x| (x * 100_000.).round() as i32);
+                let e = map.entry(q).or_insert([0.; 3]);
+                for j in 0..3 {
+                    e[j] += n[j];
+                }
+            }
+        }
+        map
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn draw_pattern(
+        &self,
+        faces: &[Triangle],
+        transform: Option<[V; 4]>,
+        tint: Option<[u8; 3]>,
+        pattern: Option<crate::material::Pattern>,
+        hit: u16,
+        pixels: &mut [Color32],
+        depth: &mut [f32],
         mut ids: Option<&mut [u16]>,
+        mut emission: Option<&mut [[u8; 4]]>,
     ) {
         let n = self.size;
         let [lx, ly, lz, intensity] = self.light;
+        let advanced = pattern.is_some_and(|p| p.surface.active());
+        let emit = pattern.map_or([0; 4], |p| p.surface.emission_pixel());
+        let direct_emission = emission.is_none();
+        let smooth = pattern.is_some_and(|p| p.smooth) && faces.len() <= 65_536;
+        let normals = smooth.then(|| self.smooth_normals(faces, transform));
         for &(face, rgb) in faces {
             let rotated = face.map(|v| self.rotate(v, transform));
             // Clip at the near plane instead of dropping a wall when only one
@@ -389,6 +500,33 @@ impl MeshView {
                 continue;
             }
             let mut polygon = [rotated[0], rotated[1], rotated[2], [0.; 3]];
+            let mut source = [face[0], face[1], face[2], [0.; 3]];
+            let mut smooth_source = [[0.; 3]; 4];
+            if let Some(normals) = &normals {
+                let face_normal = unit(cross(
+                    sub(rotated[1], rotated[0]),
+                    sub(rotated[2], rotated[0]),
+                ));
+                for j in 0..3 {
+                    let key = face[j].map(|x| (x * 100_000.).round() as i32);
+                    let n = normals.get(&key).copied().unwrap_or(face_normal);
+                    smooth_source[j] = if dot(n, n) < 1e-16 {
+                        face_normal
+                    } else {
+                        unit(n)
+                    };
+                }
+            }
+            let base_normals = smooth_source;
+            let axis = pattern.map(|_| {
+                let n = cross(sub(face[1], face[0]), sub(face[2], face[0]));
+                (0..3)
+                    .max_by(|&a, &b| n[a].abs().total_cmp(&n[b].abs()))
+                    .unwrap_or(2)
+            });
+            let basis = axis
+                .filter(|_| advanced)
+                .map(|axis| crate::material::tangent_basis(face, rotated, axis));
             let mut count = 3;
             if !inside.iter().all(|&b| b) {
                 count = 0;
@@ -396,6 +534,8 @@ impl MeshView {
                     let j = (i + 1) % 3;
                     if inside[i] {
                         polygon[count] = rotated[i];
+                        source[count] = face[i];
+                        smooth_source[count] = base_normals[i];
                         count += 1;
                     }
                     if inside[i] != inside[j] {
@@ -403,6 +543,11 @@ impl MeshView {
                         let b = rotated[j];
                         let t = (0.9 / self.lens - a[2]) / (b[2] - a[2]);
                         polygon[count] = std::array::from_fn(|k| a[k] + (b[k] - a[k]) * t);
+                        source[count] =
+                            std::array::from_fn(|k| face[i][k] + (face[j][k] - face[i][k]) * t);
+                        smooth_source[count] = std::array::from_fn(|k| {
+                            base_normals[i][k] + (base_normals[j][k] - base_normals[i][k]) * t
+                        });
                         count += 1;
                     }
                 }
@@ -419,7 +564,15 @@ impl MeshView {
                 });
                 // Most details of a distant map miss all sample centers. Defer
                 // normal calculation and shading until a pixel passes depth.
-                scan(projected, n, n, |i, z, _, _| {
+                let local = [source[0], source[i - 1], source[i]];
+                let view_pos = [polygon[0], polygon[i - 1], polygon[i]];
+                let normal = [smooth_source[0], smooth_source[i - 1], smooth_source[i]];
+                let q = if self.lens == 0. {
+                    [1.; 3]
+                } else {
+                    projected.map(|p| p[2])
+                };
+                scan(projected, n, n, |i, z, s, t| {
                     if z <= depth[i] || !z.is_finite() {
                         return;
                     }
@@ -435,9 +588,80 @@ impl MeshView {
                         let [r, g, b] = tint.unwrap_or(rgb).map(|c| (c as f32 * light) as u8);
                         Some(Color32::from_rgb(r, g, b))
                     });
-                    if let Some(pixel) = pixel {
+                    if let Some(mut pixel) = pixel {
+                        if let (Some(pattern), Some(axis)) = (pattern, axis) {
+                            // Perspective-correct source-local interpolation,
+                            // including vertices generated by near-plane clips.
+                            let w = [(1. - s - t) * q[0], s * q[1], t * q[2]];
+                            let denom = w.iter().sum::<f32>().max(1e-8);
+                            let local = std::array::from_fn(|j| {
+                                (local[0][j] * w[0] + local[1][j] * w[1] + local[2][j] * w[2])
+                                    / denom
+                            });
+                            if let Some(basis) = basis {
+                                let normal = if smooth {
+                                    unit(std::array::from_fn(|j| {
+                                        (normal[0][j] * w[0]
+                                            + normal[1][j] * w[1]
+                                            + normal[2][j] * w[2])
+                                            / denom
+                                    }))
+                                } else {
+                                    basis.normal
+                                };
+                                let view = if self.lens.abs() < 1e-6 {
+                                    [0., 0., 1.]
+                                } else {
+                                    let p = std::array::from_fn::<_, 3, _>(|j| {
+                                        (view_pos[0][j] * w[0]
+                                            + view_pos[1][j] * w[1]
+                                            + view_pos[2][j] * w[2])
+                                            / denom
+                                    });
+                                    unit([-p[0], -p[1], self.lens.recip() - p[2]])
+                                };
+                                let [r, g, b] = pattern.shade(
+                                    local,
+                                    axis,
+                                    normal,
+                                    basis,
+                                    [lx, ly, lz],
+                                    intensity,
+                                    view,
+                                    tint.unwrap_or(rgb),
+                                    direct_emission,
+                                );
+                                pixel = Color32::from_rgb(r, g, b);
+                            } else {
+                                let gain = pattern.gain(local, axis);
+                                if smooth {
+                                    let n = unit(std::array::from_fn(|j| {
+                                        (normal[0][j] * w[0]
+                                            + normal[1][j] * w[1]
+                                            + normal[2][j] * w[2])
+                                            / denom
+                                    }));
+                                    let lighting =
+                                        0.44 + intensity * 0.65 * dot([lx, ly, lz], n).abs();
+                                    let [r, g, b] =
+                                        tint.unwrap_or(rgb).map(|x| (x as f32 * lighting) as u8);
+                                    pixel = Color32::from_rgb(r, g, b);
+                                }
+                                let [r, g, b, _] = pixel.to_array();
+                                pixel = Color32::from_rgb(
+                                    (r as f32 * gain) as u8,
+                                    (g as f32 * gain) as u8,
+                                    (b as f32 * gain) as u8,
+                                );
+                            }
+                        }
                         pixels[i] = pixel;
                         depth[i] = z;
+                        if let Some(mask) = emission.as_deref_mut() {
+                            if let Some(out) = mask.get_mut(i) {
+                                *out = emit;
+                            }
+                        }
                         if let Some(map) = ids.as_deref_mut() {
                             map[i] = hit;
                         }

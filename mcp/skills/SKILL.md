@@ -10,6 +10,7 @@ Call `skill_read` with a topic from this table. Each guide is also available at 
 
 | Task | Topics |
 | --- | --- |
+| Story direction and measured quality | `animation_director`, `advanced_shaders` |
 | Start safely | `projects`, `templates`, `media`, `story_assets`, `exojoint` |
 | Build artwork | `edit_shape`, `vector`, `drawing`, `text` |
 | Style it | `color_fill`, `color_animation`, `border_shadow`, `blending_opacity`, `presets` |
@@ -63,3 +64,7 @@ Inspect the connected editor's view for `preview_mode` and `preview_resolution` 
 ## Incremental edits
 
 Send each ready native layer or scene edit immediately, then use the actual returned IDs for subsequent steps. Do not buffer the complete animation before editing. HTTP and the optional ExoMotion WS/WSS transport both commit successful individual calls immediately. Keep uploads/downloads chunked.
+
+
+## Online voice-over
+If the user specifically authorizes ElevenLabs dialogue, read `skill_read` topic `elevenlabs`. Discover enabled saved profiles, verify included quota, and use the exact current project ID. Never request or transmit API keys in MCP, switch keys automatically, or regenerate a saved asset.

@@ -5,12 +5,14 @@ mod adjust;
 mod appearance;
 pub(crate) mod bridge;
 mod camera;
+mod camera_track;
 mod compact;
 mod fly;
 pub(crate) use fly::Controls as FlyControls;
 mod groups;
 pub(super) mod kit;
 mod lanes;
+mod rig;
 mod sequence;
 use crate::state::EditorState;
 use egui::{Align2, FontId, Sense, Stroke};
@@ -29,6 +31,8 @@ impl Model {
         if self.parts.len() > MAX_PARTS {
             return Err("Limit of 256 objects per scene".into());
         }
+        let authored_origins = std::mem::take(&mut self.imported_node_pivots);
+        let mut fallback_count = 0;
         for i in 0..self.parts.len() {
             let mut lo = [f32::MAX; 3];
             let mut hi = [f32::MIN; 3];
@@ -45,10 +49,24 @@ impl Model {
                     }
                 }
             }
-            part.pivot = std::array::from_fn(|j| (lo[j] + hi[j]) * 0.5);
+            // Very remote authored origins can lose floating-point precision
+            // and are outside the normal Studio pivot-edit range.
+            let authored = authored_origins
+                .get(i)
+                .copied()
+                .filter(|p| p.iter().all(|x| x.abs() <= MAX_AUTHORED_VERTEX));
+            if authored.is_none() && i < authored_origins.len() {
+                fallback_count += 1;
+            }
+            part.pivot = authored.unwrap_or_else(|| std::array::from_fn(|j| (lo[j] + hi[j]) * 0.5));
             if part.name.trim().is_empty() {
                 part.name = format!("Object {}", i + 1);
             }
+        }
+        if fallback_count != 0 {
+            self.import_note.push_str(&format!(
+                " {fallback_count} remote node origins were replaced with mesh centers; inspect their pivots before animating."
+            ));
         }
         Ok(())
     }
@@ -88,6 +106,11 @@ impl Model {
                         p.start < self.end(i)
                     })
                     && self.end(i) <= self.faces.len()
+                    && (p.imported.is_empty()
+                        || (p.imported.iter().try_fold(0usize, |next, r| {
+                            (r.start == next && r.valid(self.end(i) - p.start, &self.textures))
+                                .then(|| next + r.count)
+                        }) == Some(self.end(i) - p.start)))
             })
     }
 }
@@ -191,6 +214,7 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
     {
         s.media_browser.pick_model(ui.ctx());
     }
+    s.media_browser.template_models_menu(ui);
     ui.horizontal(|ui| {
         let size = [(w - ui.spacing().item_spacing.x) / 2., 34.];
         if ui.add_sized(size, egui::Button::new("3D Text")).clicked() {
@@ -343,6 +367,7 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
                             ui.close();
                         }
                     }
+                    s.media_browser.template_models_menu(ui);
                 });
                 quality_button(ui);
             });
@@ -641,6 +666,23 @@ impl Studio {
             self.message = "Use up to eight media objects per scene".into();
             return;
         }
+        let texture_bytes = self
+            .model
+            .textures
+            .values()
+            .map(|t| t.memory())
+            .sum::<usize>()
+            .saturating_add(
+                m.textures
+                    .iter()
+                    .filter(|(k, _)| !self.model.textures.contains_key(*k))
+                    .map(|(_, t)| t.memory())
+                    .sum::<usize>(),
+            );
+        if texture_bytes > imported::TEXTURE_BUDGET {
+            self.message = "Scene texture budget exceeded (48 MiB)".into();
+            return;
+        }
         if m.parts.is_empty() {
             self.message = "The model has no objects".into();
             return;
@@ -673,10 +715,16 @@ impl Studio {
         }
         if start == 0 {
             self.model.faces = m.faces;
+            self.model.import_normalization = m.import_normalization;
         } else {
             self.model.faces.extend(m.faces);
+            // Each independent import has its own source mapping. An assembled
+            // scene has no single normalization; retain each model's actual
+            // already-normalized geometry and pivots instead.
+            self.model.import_normalization = None;
         }
         self.model.parts.extend(m.parts);
+        self.model.textures.extend(m.textures);
         self.include_media();
         self.select(
             (start..self.model.parts.len())
@@ -869,29 +917,42 @@ impl Studio {
         ui.separator();
     }
     fn fit_objects(&mut self) {
-        // Fit all poses under orbit without baking transforms into source vertices.
+        // Apply one world-space fit at each root. Scaling every child again
+        // would double-transform rigid limbs and detach assembled geometry.
+        let world = self.model.transforms(None);
+        let hidden = self.model.group_styles().0;
         let mut radius = 0.0_f32;
         for (i, p) in self.model.parts.iter().enumerate() {
-            if p.hidden {
+            if p.hidden || hidden[i] {
                 continue;
             }
             for (face, _) in &self.model.faces[p.start..self.model.end(i)] {
                 for &vertex in face {
-                    let [x, y, z] = p.point(vertex);
+                    let [x, y, z] = world[i].point(vertex);
                     radius = radius.max(x * x + y * y + z * z);
                 }
             }
         }
-        if radius > 0. {
-            let factor = 0.44 / radius.sqrt();
-            for p in &mut self.model.parts {
-                if p.hidden {
-                    continue;
+        if radius > 0. && radius.is_finite() {
+            let mut low = 0.;
+            let mut high = f32::INFINITY;
+            for p in self.model.parts.iter().filter(|p| p.parent.is_none()) {
+                for scale in p.scale {
+                    if scale.is_finite() && scale > 0. {
+                        low = f32::max(low, 0.01 / scale);
+                        high = high.min(5. / scale);
+                    }
                 }
+            }
+            if low > high {
+                return;
+            }
+            let factor = (0.44 / radius.sqrt()).clamp(low, high);
+            for p in self.model.parts.iter_mut().filter(|p| p.parent.is_none()) {
                 let center = p.center();
                 for (j, c) in center.into_iter().enumerate() {
                     p.offset[j] = c * factor - p.pivot[j];
-                    p.scale[j] = (p.scale[j] * factor).clamp(0.01, 5.);
+                    p.scale[j] *= factor;
                 }
             }
             self.dirty = true;
@@ -991,10 +1052,44 @@ impl Studio {
             }
             if ui.button("Reset light").clicked() {
                 self.model.light = None;
+                self.model.look = None;
+                self.model.practical = None;
+                self.model.finish = None;
                 self.dirty = true;
+            }
+            if self.model.shot.is_none() {
+                ui.separator();
+                self.dirty |= super::look::controls(ui, &mut self.model.look);
+                ui.separator();
+                self.dirty |=
+                    super::practical::controls(ui, &mut self.model.practical, self.seq.time());
+                ui.separator();
+                let before = self.model.finish;
+                let mut enabled = before.is_some();
+                if ui
+                    .checkbox(&mut enabled, "Advanced WGSL shader finish")
+                    .changed()
+                {
+                    self.model.finish = enabled.then(Default::default);
+                }
+                if let Some(settings) = self.model.finish.as_mut() {
+                    super::shader_finish::controls(ui, settings);
+                }
+                self.dirty |= before != self.model.finish;
             }
         } else {
             if self.tool == Tool::Material {
+                let smooth_supported = self.model.end(i) - self.model.parts[i].start <= 65_536;
+                let planar_supported = self.model.shot.is_none()
+                    && self.model.planar_receiver(i)
+                    && (self.model.parts[i].reflection.is_some()
+                        || self
+                            .model
+                            .parts
+                            .iter()
+                            .filter(|p| p.reflection.is_some())
+                            .count()
+                            < super::reflection::MAX_RECEIVERS);
                 let p = &mut self.model.parts[i];
                 let before = p.color;
                 let mut rgb = p.color.unwrap_or(
@@ -1012,6 +1107,23 @@ impl Studio {
                     }
                 });
                 self.dirty |= before != p.color;
+                if !p.group && p.surface.is_none() && self.model.shot.is_none() {
+                    if !p.imported.is_empty() {
+                        ui.collapsing("Imported surfaces", |ui| {
+                            ui.small("Base-color texture and authored normals preserved. Procedural material overrides imported appearance.");
+                            ui.add_enabled_ui(p.material.is_none(), |ui| {
+                                for (j,r) in p.imported.iter_mut().enumerate() {
+                                    ui.label(format!("Surface {} · {} triangles{}",j+1,r.count,if r.texture.is_some(){" · texture"}else{""}));
+                                    self.dirty |= ui.add(egui::Slider::new(&mut r.roughness,0. ..=1.).text("Roughness")).changed();
+                                    self.dirty |= ui.add(egui::Slider::new(&mut r.metallic,0. ..=1.).text("Metallic")).changed();
+                                }
+                            });
+                        });
+                    }
+                    self.dirty |= super::material::controls(ui, &mut p.material, smooth_supported);
+                    self.dirty |=
+                        super::reflection::controls(ui, &mut p.reflection, planar_supported);
+                }
             } else {
                 self.transform_fields(ui);
                 if inline_strip {
@@ -1058,13 +1170,10 @@ impl Studio {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    self.model
-                        .parts
-                        .iter()
-                        .all(|p| p.keys.is_empty() && p.parent.is_none()),
+                    self.model.parts.iter().all(|p| p.keys.is_empty()),
                     egui::Button::new("Fit scene"),
                 )
-                .on_disabled_hover_text("Fit the scene before linking or animating objects")
+                .on_disabled_hover_text("Fit the scene before animating objects")
                 .clicked()
             {
                 self.fit_objects();
@@ -1202,6 +1311,8 @@ impl Studio {
         );
         let n = if camera && self.views.main {
             n.min(384)
+        } else if self.model.finish.is_some() {
+            n.min(1024)
         } else {
             n
         };
@@ -1248,6 +1359,7 @@ impl Studio {
                         .then(|| self.model.targets(self.kit.level))
                         .as_ref(),
                     &pictures,
+                    self.seq.time(),
                 )
             };
             // Mark visible silhouette pixels only in the editor texture.
@@ -1581,6 +1693,40 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fit_scene_keeps_imported_rigid_chain_connected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rig.glb");
+        std::fs::write(&path, import::fixtures::joint_chain_glb()).unwrap();
+        let (_, mut model) = load(&[path]).unwrap();
+        model.parts[0].scale = [1.6; 3];
+        model.parts[0].offset = [0.3, 0.1, 0.];
+        model.parts[0].angles[2] = 45.;
+        model.parts[1].angles[2] = -20.;
+        let mut st = Studio::new("Imported rigid chain".into(), model);
+        st.fit_objects();
+        let m = &st.model;
+        assert_eq!(m.parts[1].scale, [1.; 3]);
+        let world = m.transforms(None);
+        let a = world[0].point(m.faces[0].0[1]);
+        let b = world[1].point(m.faces[1].0[0]);
+        assert!(a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6));
+        let radius = world
+            .iter()
+            .enumerate()
+            .flat_map(|(i, matrix)| {
+                m.faces[m.parts[i].start..m.end(i)]
+                    .iter()
+                    .flat_map(move |(face, _)| {
+                        face.iter()
+                            .map(|&v| matrix.point(v).iter().map(|c| c * c).sum::<f32>())
+                    })
+            })
+            .fold(0., f32::max)
+            .sqrt();
+        assert!((radius - 0.44).abs() < 1e-6, "{radius}");
+    }
 
     #[test]
     fn model_texture_scales_in_preview_only() {

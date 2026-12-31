@@ -464,6 +464,7 @@ impl Studio {
     pub(super) fn camera_controls(&mut self, ui: &mut egui::Ui) {
         let p = theme::palette();
         ui.spacing_mut().item_spacing = Vec2::new(4., 4.);
+        self.camera_tracking_controls(ui);
         ui.horizontal(|ui| {
             let w = ((ui.available_width() - 122.) / 2.).clamp(42., 74.);
             for (aim, label) in [(false, "Move"), (true, "Aim")] {

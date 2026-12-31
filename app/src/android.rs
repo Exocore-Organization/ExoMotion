@@ -394,6 +394,55 @@ pub(crate) fn app_files_dir() -> Result<PathBuf, String> {
         }
     })
 }
+/// Secret material is never stored in Android's shared external project folder.
+pub(crate) fn voice_private_dir() -> Result<PathBuf, String> {
+    with_activity(
+        "Private voice credential directory unavailable",
+        |env, a| {
+            let file = env
+                .call_method(a, "getNoBackupFilesDir", "()Ljava/io/File;", &[])?
+                .l()?;
+            let path = env
+                .call_method(&file, "getAbsolutePath", "()Ljava/lang/String;", &[])?
+                .l()?;
+            let text: String = env.get_string(&JString::from(path))?.into();
+            Ok(PathBuf::from(text))
+        },
+    )
+    .and_then(|path| {
+        if path.is_absolute() {
+            Ok(path)
+        } else {
+            Err("Invalid private directory".into())
+        }
+    })
+}
+
+pub(crate) fn voice_vault_crypto(data: &[u8], encrypt: bool) -> Result<Vec<u8>, String> {
+    with_activity(
+        "Android Keystore could not protect the voice vault",
+        |env, a| {
+            let input = env.byte_array_from_slice(data)?;
+            let method = if encrypt {
+                "voiceVaultSeal"
+            } else {
+                "voiceVaultOpen"
+            };
+            let answer = env
+                .call_method(a, method, "([B)[B", &[JValue::Object(&input)])?
+                .l()?;
+            let array = jni::objects::JByteArray::from(answer);
+            let result = env.convert_byte_array(&array)?;
+            // When decrypting, scrub the Java-side copy as well.
+            if !encrypt {
+                let zeros = vec![0i8; result.len()];
+                env.set_byte_array_region(&array, 0, &zeros)?;
+            }
+            Ok(result)
+        },
+    )
+}
+
 /// Full Rust manifest/shader validation for legacy SAF sources before the
 /// Java bridge commits a private copy. Does not access the GPU or store locks.
 #[no_mangle]

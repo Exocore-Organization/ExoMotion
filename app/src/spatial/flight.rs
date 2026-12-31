@@ -42,6 +42,7 @@ impl FlightView {
         }));
         let o = m.vector(self.eye);
         m.0[3] = [-o[0], -o[1], 1. / proj.lens - o[2]];
+        proj.world_to_view = Some(m);
         for part in world {
             *part = m.child(*part);
         }

@@ -69,7 +69,20 @@ impl Snapshot {
                         + p.keys.len() * std::mem::size_of::<motion::Key>()
                         + p.face.as_ref().map_or(0, |x| x.len())
                         + p.surface.as_ref().map_or(0, |m| m.uri.len())
+                        + p.imported
+                            .iter()
+                            .map(|r| {
+                                r.uv.as_ref().map_or(0, |v| v.len() * 24)
+                                    + r.normals.as_ref().map_or(0, |v| v.len() * 36)
+                            })
+                            .sum::<usize>()
                 })
+                .sum::<usize>()
+            + self
+                .model
+                .textures
+                .values()
+                .map(|t| t.memory())
                 .sum::<usize>()
             + self.keys.len() * std::mem::size_of::<motion::Key>()
             + self.marks.len() * 4
@@ -538,6 +551,7 @@ impl Studio {
         });
         let is_group = self.model.parts[root].group;
         if !is_group {
+            self.ik_controls(ui);
             ui.checkbox(&mut self.kit.members_only, "Members only");
         }
         if action(
@@ -914,6 +928,10 @@ impl Model {
     pub(super) fn branch(&self, root: usize) -> Self {
         let mut result = Model {
             light: self.light,
+            look: self.look,
+            practical: self.practical.clone(),
+            finish: self.finish.clone(),
+            import_normalization: self.import_normalization.clone(),
             ..Default::default()
         };
         let mut remap = vec![None; self.parts.len()];
@@ -943,6 +961,15 @@ impl Model {
         for part in &mut result.parts {
             part.owner = part.owner.and_then(|i| *remap.get(i)?);
             part.parent = part.parent.and_then(|i| *remap.get(i)?);
+        }
+        for key in result
+            .parts
+            .iter()
+            .flat_map(|p| p.imported.iter().filter_map(|s| s.texture.as_ref()))
+        {
+            if let Some(t) = self.textures.get(key) {
+                result.textures.insert(key.clone(), t.clone());
+            }
         }
         result
     }

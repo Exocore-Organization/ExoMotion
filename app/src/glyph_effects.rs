@@ -489,7 +489,7 @@ mod tests {
         crate::theme::install_fonts(&ctx);
         ctx.begin_pass(Default::default());
         let painter = ctx.layer_painter(egui::LayerId::background());
-        let g = text_tool::layout(&painter, layer, vec2(400., 120.), Color32::WHITE, f);
+        let g = text_tool::layout(&painter, layer, vec2(400., 120.), Color32::WHITE, f, 60.);
         ctx.end_pass().textures_delta.clear();
         g
     }

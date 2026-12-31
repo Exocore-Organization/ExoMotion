@@ -634,6 +634,93 @@ mod tests {
         state
     }
     #[test]
+    fn native_caption_outline_and_highlight_render_and_persist() {
+        use crate::text_tool::{CaptionStyle, WordCue};
+        let mut s = scene();
+        s.layers.clear();
+        s.project.width = 420;
+        s.project.height = 240;
+        s.add_layer(LayerKind::Text, "Caption", "Text", Color32::WHITE);
+        let l = &mut s.layers[0];
+        l.text = "ONE TWO".into();
+        l.text_style.face = crate::text_tool::Face::Bold;
+        l.position = [0.5, 0.7];
+        l.scale = [0.92, 0.32];
+        l.caption_style = Some(CaptionStyle {
+            words: vec![
+                WordCue {
+                    word_index: 0,
+                    start_sec: 0.,
+                    end_sec: 1.,
+                },
+                WordCue {
+                    word_index: 1,
+                    start_sec: 1.,
+                    end_sec: 2.,
+                },
+            ],
+            outline_width: 4.,
+            ..Default::default()
+        });
+        l.caption_style.as_ref().unwrap().validate(&l.text).unwrap();
+        s.sync_project().unwrap();
+        let project =
+            serde_json::from_slice::<Project>(&serde_json::to_vec(&s.project).unwrap()).unwrap();
+        let mut renderer = Renderer::new(project.clone()).unwrap();
+        assert_eq!(renderer.state.layers.len(), 1);
+        assert_eq!(
+            renderer.state.layers[0].caption_style,
+            s.layers[0].caption_style
+        );
+        renderer.state.seek_frame(0);
+        let a = renderer.render().unwrap();
+        renderer.state.seek_frame(24);
+        let b = renderer.render().unwrap();
+        let yellow_x = |img: &image::RgbaImage| {
+            let ys: Vec<_> = img
+                .enumerate_pixels()
+                .filter(|(_, _, p)| p[0] > 180 && p[1] > 160 && p[2] < 80 && p[3] > 200)
+                .map(|(x, _, _)| x as f32)
+                .collect();
+            assert!(ys.len() > 30, "expected active-word pixels");
+            ys.iter().sum::<f32>() / ys.len() as f32
+        };
+        assert!(
+            yellow_x(&a) + 30. < yellow_x(&b),
+            "active word should move to TWO at exact frame 24"
+        );
+        renderer.state.layers[0]
+            .caption_style
+            .as_mut()
+            .unwrap()
+            .outline_width = 0.;
+        renderer.state.seek_frame(0);
+        let plain = renderer.render().unwrap();
+        assert!(
+            a.enumerate_pixels()
+                .any(|(x, y, p)| p.0 != plain.get_pixel(x, y).0
+                    && p[0] < 30
+                    && p[1] < 30
+                    && p[2] < 30),
+            "outline adds real dark contour pixels"
+        );
+        assert_eq!(
+            a.get_pixel(0, 239),
+            plain.get_pixel(0, 239),
+            "no footer background added"
+        );
+        assert!(
+            renderer.state.layers[0].effects.is_empty(),
+            "outline is a native style, not a persisted effect"
+        );
+        let mut legacy = serde_json::to_value(&s.layers[0]).unwrap();
+        legacy.as_object_mut().unwrap().remove("caption_style");
+        assert!(serde_json::from_value::<crate::state::Layer>(legacy)
+            .unwrap()
+            .caption_style
+            .is_none());
+    }
+    #[test]
     fn timing_export_and_seek_share_half_open_stacked_frames() {
         let mut s = scene();
         s.layers[0].color = [195, 175, 231, 255];

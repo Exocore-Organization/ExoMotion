@@ -577,7 +577,7 @@ impl Assets {
             if !path.starts_with(&format!("{dir}/")) || !path.ends_with(&format!(".{ext}")) {
                 return Err("Asset path does not match its type".into());
             }
-            let len = self.files.get(&path).ok_or("Missing asset in ZIP")?.len();
+            let len = self.files.get(&path).ok_or("Missing project asset")?.len();
             self.charge(len.div_ceil(3) * 4 + mime.len() + 13)?;
             let mut url = format!("data:{mime};base64,");
             STANDARD.encode_string(&self.files[&path], &mut url);
@@ -694,7 +694,7 @@ fn parse(xml: &[u8], mut assets: Assets) -> Result<Project, String> {
         || !matches!(event(&mut r)?, Event::Eof)
         || assets.used.len() != assets.files.len()
     {
-        return Err("Unexpected project data or unused ZIP entries".into());
+        return Err("Unexpected project data or unused asset entries".into());
     }
     drop(assets);
     if value.get("typefaces").is_some() {
@@ -818,6 +818,46 @@ pub(crate) fn read(data: &[u8]) -> Result<Project, String> {
     } else {
         parse(data, Assets::default())
     }?;
+    validate_import(p)
+}
+
+/// Read a loose native project folder from already verified in-memory files.
+/// Filenames are logical project asset paths, never opened from XML.
+pub(crate) fn read_folder(xml: &[u8], files: HashMap<String, Vec<u8>>) -> Result<Project, String> {
+    if files.len() > MAX_ASSETS || xml.is_empty() || xml.len() > MAX_XML {
+        return Err(TOO_BIG.into());
+    }
+    let mut size = xml.len();
+    for (path, bytes) in &files {
+        let (dir, name) = path.split_once('/').ok_or("Unexpected project asset")?;
+        if path.len() > 100
+            || !matches!(dir, "audio" | "images" | "videos" | "fonts")
+            || name.is_empty()
+            || name.starts_with('.')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || bytes.is_empty()
+            || bytes.len() > DOCUMENT
+        {
+            return Err("Invalid loose project asset".into());
+        }
+        size = size.checked_add(bytes.len()).ok_or(TOO_BIG)?;
+        if size > MAX_XML {
+            return Err(TOO_BIG.into());
+        }
+    }
+    let p = parse(
+        xml,
+        Assets {
+            files,
+            ..Default::default()
+        },
+    )?;
+    validate_import(p)
+}
+
+fn validate_import(p: Project) -> Result<Project, String> {
     check_document_size(&p, DOCUMENT)?;
     portable(&p, true)?;
     if let Some(layers) = p.metadata.get("exoalign.editor.layers") {

@@ -6,6 +6,16 @@ mod roblox;
 use super::MAX_TRIANGLES;
 use super::{Model, Point};
 use std::path::{Path, PathBuf};
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Normalization {
+    source_center: Point,
+    radius: f32,
+    native_radius: f32,
+    factor: f32,
+    // Apply this axis sign to glTF world positions before subtracting source_center.
+    axis_sign: Point,
+}
+
 pub(crate) const MODEL_BYTES: usize = 64 << 20;
 pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
 // Standalone glTF uses the large-scene mesh store, not the old small
@@ -232,6 +242,21 @@ impl Model {
                 }
             }
         }
+        if !self.imported_node_pivots.is_empty() {
+            for pivot in &mut self.imported_node_pivots {
+                *pivot = std::array::from_fn(|i| (pivot[i] - center[i]) / radius * 0.44);
+                if !pivot.iter().all(|v| v.is_finite()) {
+                    return Err("Invalid authored node origin".into());
+                }
+            }
+            self.import_normalization = Some(Normalization {
+                source_center: center,
+                radius,
+                native_radius: 0.44,
+                factor: 0.44 / radius,
+                axis_sign: [1., -1., 1.],
+            });
+        }
         Ok((center, radius / 0.44))
     }
     pub(super) fn ufbx(&mut self, bytes: &[u8], obj: bool, mtl: &[u8]) -> Result<(), String> {
@@ -433,7 +458,7 @@ impl Model {
         } else {
             "base RGB"
         };
-        self.import_note=format!("Imported geometry and {channels} only. Textures (including KHR_texture_transform, BasisU and WebP), PBR shading, opacity, authored normals, rigs and animation are omitted. Vertex colors, when supplied, are averaged per triangle.");
+        self.import_note=format!("Imported geometry and {channels}, authored normals, core base-color UV textures (PNG/JPEG/WebP), KHR_texture_transform, alpha cutouts, scalar emissive factor/strength (strength capped at 4) and approximate scalar metallic/roughness. Normal/occlusion/metallic-roughness/emission maps, alpha blending, IBL, source lights, weighted rigs and source animation clips are omitted. Vertex colors are averaged per triangle. Rigid node origins and mesh parent links are retained.");
         if !omitted.is_empty() {
             self.import_note.push_str(&format!(
                 " Omitted visual extensions: {}.",
@@ -585,8 +610,9 @@ impl Model {
         if scene.nodes().len() > 4096 {
             return Err(limit("Scene root count", scene.nodes().len(), 4096));
         }
-        let mut stack: Vec<(_, [[f32; 4]; 4])> = scene.nodes().map(|n| (n, identity)).collect();
-        while let Some((node, parent)) = stack.pop() {
+        let mut stack: Vec<(_, [[f32; 4]; 4], Option<usize>)> =
+            scene.nodes().map(|n| (n, identity, None)).collect();
+        while let Some((node, parent, parent_part)) = stack.pop() {
             if !seen.insert(node.index()) || seen.len() > 4096 {
                 return Err("Too many nodes or cyclic glTF".into());
             }
@@ -597,8 +623,8 @@ impl Model {
             if stack.len() + node.children().len() > 4096 {
                 return Err("Invalid glTF node hierarchy".into());
             }
-            stack.extend(node.children().map(|child| (child, m)));
             let Some(mesh) = node.mesh() else {
+                stack.extend(node.children().map(|child| (child, m, parent_part)));
                 continue;
             };
             if self.parts.len() >= super::studio::MAX_PARTS {
@@ -609,6 +635,7 @@ impl Model {
                 ));
             }
             let part_start = self.faces.len();
+            let mut imported_surfaces = Vec::new();
             for prim in mesh.primitives() {
                 use gltf::mesh::Mode;
                 let mode = prim.mode();
@@ -762,6 +789,208 @@ impl Model {
                 } else {
                     None
                 };
+                // Decode validated attributes once per primitive. Each retained triangle
+                // carries exact per-corner attributes; strip degenerates are skipped together.
+                let normals = if let Some(a) = prim.get(&gltf::Semantic::Normals) {
+                    if a.count() != position.count() || a.dimensions() != Dimensions::Vec3 {
+                        return Err("Invalid normal accessor".into());
+                    }
+                    validate(&a)?;
+                    let matrix = [
+                        [m[0][0], m[0][1], m[0][2]],
+                        [m[1][0], m[1][1], m[1][2]],
+                        [m[2][0], m[2][1], m[2][2]],
+                    ];
+                    let transform_n = |n: Point| {
+                        let [x, y, z] = exomotion_raster::world::transform_normal(n, matrix);
+                        [x, -y, z]
+                    };
+                    let v: Vec<Point> = match a.data_type() {
+                        DataType::F32 => gltf::accessor::Iter::<Point>::new(a.clone(), fetch)
+                            .ok_or("Missing normals")?
+                            .map(transform_n)
+                            .collect(),
+                        DataType::I8 if quantized && a.normalized() => {
+                            gltf::accessor::Iter::<[i8; 3]>::new(a.clone(), fetch)
+                                .ok_or("Missing normals")?
+                                .map(|n| transform_n(n.map(|v| (v as f32 / 127.).max(-1.))))
+                                .collect()
+                        }
+                        DataType::I16 if quantized && a.normalized() => {
+                            gltf::accessor::Iter::<[i16; 3]>::new(a.clone(), fetch)
+                                .ok_or("Missing normals")?
+                                .map(|n| transform_n(n.map(|v| (v as f32 / 32767.).max(-1.))))
+                                .collect()
+                        }
+                        _ => return Err("Unsupported normal component type".into()),
+                    };
+                    if v.len() != a.count() || v.iter().flatten().any(|v| !v.is_finite()) {
+                        return Err("Invalid normals".into());
+                    }
+                    Some(v)
+                } else {
+                    None
+                };
+                let pbr = mat.pbr_metallic_roughness();
+                let mut surface = super::imported::Surface {
+                    start: self.faces.len() - part_start,
+                    count: 0,
+                    texture: None,
+                    wraps: [0; 2],
+                    linear: true,
+                    metallic: pbr.metallic_factor(),
+                    roughness: pbr.roughness_factor(),
+                    alpha: pbr.base_color_factor()[3],
+                    cutoff: if mat.alpha_mode() == gltf::material::AlphaMode::Mask {
+                        Some(mat.alpha_cutoff().unwrap_or(0.5))
+                    } else {
+                        None
+                    },
+                    unlit: mat.unlit(),
+                    emissive: color(mat.emissive_factor()),
+                    emissive_strength: if mat.emissive_factor().iter().any(|&x| x > 0.) {
+                        mat.emissive_strength().unwrap_or(1.).clamp(0., 4.)
+                    } else {
+                        0.
+                    },
+                    uv: None,
+                    normals: None,
+                };
+                let mut uv_coords = None;
+                if let Some(info) = pbr.base_color_texture() {
+                    let coord = info
+                        .texture_transform()
+                        .and_then(|t| t.tex_coord())
+                        .unwrap_or(info.tex_coord());
+                    let accessor = prim
+                        .get(&gltf::Semantic::TexCoords(coord))
+                        .ok_or("Missing base-color texture coordinates")?;
+                    if accessor.count() != position.count()
+                        || accessor.dimensions() != Dimensions::Vec2
+                    {
+                        return Err("Invalid UV accessor".into());
+                    }
+                    validate(&accessor)?;
+                    let transform_uv = |uv: [f32; 2]| {
+                        if let Some(t) = info.texture_transform() {
+                            let [x, y] = [uv[0] * t.scale()[0], uv[1] * t.scale()[1]];
+                            let (sin, cos) = t.rotation().sin_cos();
+                            [
+                                x * cos - y * sin + t.offset()[0],
+                                x * sin + y * cos + t.offset()[1],
+                            ]
+                        } else {
+                            uv
+                        }
+                    };
+                    // gltf::Reader::read_tex_coords uses unreachable!() for
+                    // signed KHR_mesh_quantization UVs; decode explicitly.
+                    let mut uv = Vec::new();
+                    uv.try_reserve_exact(accessor.count())
+                        .map_err(|_| "Insufficient memory for texture coordinates")?;
+                    let normalize = accessor.normalized();
+                    macro_rules! uv_data {
+                        ($ty:ty,$max:expr,$min:expr) => {{
+                            let iter =
+                                gltf::accessor::Iter::<[$ty; 2]>::new(accessor.clone(), fetch)
+                                    .ok_or("Missing UV data")?;
+                            uv.extend(iter.map(|p| {
+                                transform_uv(p.map(|v| {
+                                    if normalize {
+                                        (v as f32 / $max).max($min)
+                                    } else {
+                                        v as f32
+                                    }
+                                }))
+                            }));
+                        }};
+                    }
+                    match accessor.data_type() {
+                        DataType::F32 => uv.extend(
+                            gltf::accessor::Iter::<[f32; 2]>::new(accessor.clone(), fetch)
+                                .ok_or("Missing UV data")?
+                                .map(transform_uv),
+                        ),
+                        DataType::U8 if normalize || quantized => uv_data!(u8, 255., 0.),
+                        DataType::U16 if normalize || quantized => uv_data!(u16, 65535., 0.),
+                        DataType::I8 if quantized => uv_data!(i8, 127., -1.),
+                        DataType::I16 if quantized => uv_data!(i16, 32767., -1.),
+                        _ => return Err("Unsupported texture coordinate component type".into()),
+                    };
+                    if uv.len() != position.count() || uv.iter().flatten().any(|x| !x.is_finite()) {
+                        return Err("Invalid UV data".into());
+                    }
+                    let texture = info.texture();
+                    if let Some(source) = texture.source() {
+                        use sha2::{Digest, Sha256};
+                        let encoded = match source.source() {
+                            gltf::image::Source::View { view, .. } => {
+                                if view.length() > 16 << 20 {
+                                    return Err("Embedded image exceeds 16 MiB".into());
+                                }
+                                let data = buffers[view.buffer().index()].as_ref();
+                                data[view.offset()..view.offset() + view.length()].to_vec()
+                            }
+                            gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
+                                let (_, data) = uri
+                                    .split_once(";base64,")
+                                    .ok_or("Unsupported image data URI")?;
+                                if data.len() > (16 << 20) * 4 / 3 {
+                                    return Err("Texture data URI exceeds 16 MiB".into());
+                                }
+                                STANDARD
+                                    .decode(data)
+                                    .map_err(|_| "Invalid image data URI")?
+                            }
+                            _ => {
+                                self.import_note.push_str(
+                                    " External texture URI omitted (import an embedded GLB).",
+                                );
+                                Vec::new()
+                            }
+                        };
+                        if !encoded.is_empty() {
+                            let key = format!("{:x}", Sha256::digest(&encoded));
+                            if !self.textures.contains_key(&key) {
+                                let tex = super::imported::Texture::new(encoded)?;
+                                let used =
+                                    self.textures.values().map(|t| t.memory()).sum::<usize>();
+                                if used.saturating_add(tex.memory())
+                                    > super::imported::TEXTURE_BUDGET
+                                {
+                                    return Err(
+                                        "Decoded textures exceed 48 MiB scene budget".into()
+                                    );
+                                }
+                                self.textures.insert(key.clone(), std::sync::Arc::new(tex));
+                            }
+                            surface.texture = Some(key);
+                            let sampler = texture.sampler();
+                            let wrap = |w| match w {
+                                gltf::texture::WrappingMode::MirroredRepeat => 1,
+                                gltf::texture::WrappingMode::ClampToEdge => 2,
+                                _ => 0,
+                            };
+                            surface.wraps = [wrap(sampler.wrap_s()), wrap(sampler.wrap_t())];
+                            surface.linear =
+                                sampler.mag_filter() != Some(gltf::texture::MagFilter::Nearest);
+                            uv_coords = Some(uv);
+                        }
+                    } else {
+                        self.import_note
+                            .push_str(" Unsupported extension-only texture omitted.");
+                    }
+                }
+                let mut face_uv = uv_coords.as_ref().map(|_| Vec::new());
+                let mut face_normals = normals.as_ref().map(|_| Vec::new());
+                if let Some(v) = &mut face_uv {
+                    v.try_reserve_exact(n)
+                        .map_err(|_| "Insufficient memory for UVs")?;
+                }
+                if let Some(v) = &mut face_normals {
+                    v.try_reserve_exact(n)
+                        .map_err(|_| "Insufficient memory for normals")?;
+                }
                 let mut indices = Vec::new();
                 indices
                     .try_reserve_exact(count)
@@ -799,14 +1028,40 @@ impl Model {
                         }))
                     });
                     self.faces.push((t.map(|i| pos[i as usize]), rgb));
+                    if let (Some(dst), Some(src)) = (&mut face_uv, &uv_coords) {
+                        dst.push(t.map(|i| src[i as usize]));
+                    }
+                    if let (Some(dst), Some(src)) = (&mut face_normals, &normals) {
+                        dst.push(t.map(|i| src[i as usize]));
+                    }
+                    surface.count += 1;
+                }
+                if surface.count > 0 {
+                    surface.uv = face_uv.map(std::sync::Arc::new);
+                    surface.normals = face_normals.map(std::sync::Arc::new);
+                    imported_surfaces.push(surface);
                 }
             }
-            if self.faces.len() > part_start {
-                self.parts.push(super::Part::new(
-                    part_start,
-                    node.name().or(mesh.name()).unwrap_or("Mesh"),
-                ));
-            }
+            let child_parent = if self.faces.len() > part_start {
+                let mut part =
+                    super::Part::new(part_start, node.name().or(mesh.name()).unwrap_or("Mesh"));
+                // The imported faces are already in source world space; an
+                // identity pose must retain that exact geometry. Preserve the
+                // authored local origin in the same coordinate system as faces.
+                let pivot = [m[3][0], -m[3][1], m[3][2]];
+                if !pivot.iter().all(|v| v.is_finite()) {
+                    return Err("Invalid authored node origin".into());
+                }
+                part.parent = parent_part;
+                part.imported = imported_surfaces;
+                let index = self.parts.len();
+                self.parts.push(part);
+                self.imported_node_pivots.push(pivot);
+                Some(index)
+            } else {
+                parent_part
+            };
+            stack.extend(node.children().map(|child| (child, m, child_parent)));
         }
         Ok(())
     }
@@ -901,6 +1156,42 @@ pub(crate) mod fixtures {
     }
     pub(crate) fn glb(legacy: bool) -> Vec<u8> {
         let (doc, bin) = scene(legacy);
+        let mut j = doc.to_string().into_bytes();
+        j.resize(j.len().next_multiple_of(4), b' ');
+        let mut out = b"glTF".to_vec();
+        for n in [2, 28 + j.len() + bin.len(), j.len()] {
+            out.extend((n as u32).to_le_bytes());
+        }
+        out.extend(b"JSON");
+        out.extend(j);
+        out.extend((bin.len() as u32).to_le_bytes());
+        out.extend(b"BIN\0");
+        out.extend(bin);
+        out
+    }
+    // Parent and child share one actual triangle endpoint. An intervening
+    // non-mesh node contributes to the composed child origin.
+    pub(crate) fn joint_chain_glb() -> Vec<u8> {
+        let (mut doc, _) = scene(false);
+        doc["nodes"] = json!([
+            {"mesh":0,"name":"Upper","children":[1]},
+            {"name":"Offset group","translation":[0.4,0,0],"children":[2]},
+            {"mesh":1,"name":"Lower","translation":[0.6,0,0]}
+        ]);
+        doc["meshes"] = json!([
+            {"primitives":[{"attributes":{"POSITION":0},"material":0}]},
+            {"primitives":[{"attributes":{"POSITION":0},"material":1}]}
+        ]);
+        doc["materials"] = json!([
+            {"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1]}},
+            {"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1]}}
+        ]);
+        doc["accessors"][0]["min"] = json!([0, 0, 0]);
+        doc["accessors"][0]["max"] = json!([1, 0.4, 0]);
+        let bin: Vec<u8> = [0f32, 0., 0., 1., 0., 0., 0., 0.4, 0.]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
         let mut j = doc.to_string().into_bytes();
         j.resize(j.len().next_multiple_of(4), b' ');
         let mut out = b"glTF".to_vec();
@@ -1049,6 +1340,109 @@ pub(crate) mod fixtures {
         out.extend(b"BIN\0");
         out.extend(bytes);
         out
+    }
+
+    #[test]
+    fn textured_glb_uv_normals_roundtrip_render_pixels() {
+        let (mut doc, mut bin) = scene(false);
+        // Visible red and blue texels on an unlit core base color map, with
+        // per-vertex UVs and normal data. The image stays embedded.
+        for v in [[0f32, 0.], [1., 0.], [0.5, 1.]].into_iter().flatten() {
+            bin.extend(v.to_le_bytes());
+        }
+        for _ in 0..3 {
+            for v in [0f32, 0., 1.] {
+                bin.extend(v.to_le_bytes());
+            }
+        }
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(
+            image::RgbaImage::from_raw(
+                2,
+                2,
+                vec![
+                    255, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255, 0, 0, 255, 255,
+                ],
+            )
+            .unwrap(),
+        )
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        let png_len = png.len();
+        bin.extend(png);
+        doc["bufferViews"] = json!([{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":24},{"buffer":0,"byteOffset":60,"byteLength":36},{"buffer":0,"byteOffset":96,"byteLength":png_len}]);
+        doc["buffers"][0]["byteLength"] = json!(bin.len());
+        doc["accessors"].as_array_mut().unwrap().extend([
+            json!({"bufferView":1,"componentType":5126,"type":"VEC2","count":3}),
+            json!({"bufferView":2,"componentType":5126,"type":"VEC3","count":3}),
+        ]);
+        doc["meshes"][0]["primitives"][0]["attributes"] =
+            json!({"POSITION":0,"TEXCOORD_0":1,"NORMAL":2});
+        doc["images"] = json!([{"bufferView":3,"mimeType":"image/png"}]);
+        doc["samplers"] = json!([{"magFilter":9728,"wrapS":33071,"wrapT":33071}]);
+        doc["textures"] = json!([{"source":0,"sampler":0}]);
+        doc["materials"][0] = json!({"pbrMetallicRoughness":{"baseColorFactor":[1,1,1,1],"baseColorTexture":{"index":0}},"extensions":{"KHR_materials_unlit":{}}});
+        doc["extensionsUsed"] = json!(["KHR_materials_unlit"]);
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("textured.glb");
+        std::fs::write(&file, glb_from(&doc, bin)).unwrap();
+        let (_, m) = load(&[file]).unwrap();
+        assert_eq!(m.textures.len(), 1);
+        assert_eq!(
+            m.parts[0].imported[0].normals.as_ref().unwrap()[0],
+            [[0., 0., 1.]; 3]
+        );
+        let frame = m.render([0.; 3], 192);
+        let count = |rgb: [u8; 3]| {
+            frame
+                .pixels()
+                .iter()
+                .filter(|p| p.to_array()[..3] == rgb)
+                .count()
+        };
+        assert!(count([255, 0, 0]) > 500);
+        assert!(count([0, 0, 255]) > 500);
+        let archive = serde_json::to_vec(&m).unwrap();
+        let restored = super::super::studio::kit::decode(&archive).unwrap();
+        let reopened = restored.render([0.; 3], 192);
+        assert_eq!(frame.pixels(), reopened.pixels());
+        let mut bare = restored;
+        bare.parts[0].imported.clear();
+        assert_ne!(frame.pixels(), bare.render([0.; 3], 192).pixels());
+    }
+    #[test]
+    #[ignore = "set EXO_REAL_GLB_ROOT to the reference asset pack"]
+    fn textured_real_worlds_roundtrip() {
+        let root = PathBuf::from(std::env::var_os("EXO_REAL_GLB_ROOT").unwrap());
+        for name in ["house", "classroom"] {
+            let path = root.join(format!("{name}-textured-grouped.glb"));
+            let (_, m) = load(&[path]).unwrap();
+            assert!(!m.textures.is_empty());
+            assert!(m
+                .parts
+                .iter()
+                .any(|p| p.imported.iter().any(|r| r.normals.is_some())));
+            let frame = m.render([-16., 28., 20.], 512);
+            let archive = serde_json::to_vec(&m).unwrap();
+            let restored = super::super::studio::kit::decode(&archive).unwrap();
+            assert_eq!(
+                frame.pixels(),
+                restored.render([-16., 28., 20.], 512).pixels()
+            );
+            let output = root.join(format!("{name}-native-texture-qa.jpg"));
+            let rgb: Vec<_> = frame
+                .pixels()
+                .iter()
+                .flat_map(|p| p.to_array()[..3].to_vec())
+                .collect();
+            image::save_buffer(output, &rgb, 512, 512, image::ColorType::Rgb8).unwrap();
+            eprintln!(
+                "{name}: {} triangles, {} textures, {} archive bytes",
+                m.faces.len(),
+                m.textures.len(),
+                archive.len()
+            );
+        }
     }
 
     #[test]

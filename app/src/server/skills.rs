@@ -57,6 +57,14 @@ pub(super) const ALL: &[Skill] = &[
     topic!("masks", "Mask, exclude and stencil order"),
     topic!("border_shadow", "Stroke trim, borders and shadows"),
     topic!("rig2d", "Named 2D character cutout joints and poses"),
+    topic!(
+        "advanced_shaders",
+        "Advanced native surface shaders and GPU cinematic finish"
+    ),
+    topic!(
+        "animation_director",
+        "Story animation direction and measured native review"
+    ),
     topic!("transform", "Position, scale, pivot and rotation"),
     topic!("keyframes", "Independent channels and cubic curves"),
     topic!("camera", "Camera view and depth"),
@@ -67,6 +75,10 @@ pub(super) const ALL: &[Skill] = &[
     topic!("layers", "Select, order, align and duplicate"),
     topic!("presets", "Style presets and effect favorites"),
     topic!("audio", "Sound placement, fades and speed"),
+    topic!(
+        "elevenlabs",
+        "Saved ElevenLabs voice-over profiles and timing"
+    ),
     topic!("preview", "Preview quality, inspection and playback"),
     topic!("projects", "Project selection, backup and recovery"),
     topic!("export", "Temporary renders and editable archives"),

@@ -1,6 +1,7 @@
 pub(crate) mod compact;
 pub(crate) mod effect_browser;
 pub(crate) mod effect_panel;
+mod rig_controls;
 use crate::state::{
     fill_preview_key, AddSubTab, BlendMode, BorderPosition, BorderShadowKeyframe, BorderShadowTab,
     DrawTool, EditorState, FillMediaFit, FillMode, GradientStop, GradientType, InspectorTab, Layer,
@@ -46,6 +47,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                 | InspectorTab::Browser
                 | InspectorTab::Transform
                 | InspectorTab::Info
+                | InspectorTab::Rig
                 | InspectorTab::Camera
                 | InspectorTab::Drawing
                 | InspectorTab::Presets
@@ -199,6 +201,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                         InspectorTab::Effects => effects(ui, state),
                         InspectorTab::Browser => browser(ui, state),
                         InspectorTab::Info => layer_info(ui, state),
+                        InspectorTab::Rig => rig_controls::draw(ui, state),
                         InspectorTab::Add => add_layer(ui, state),
                         InspectorTab::Drawing => drawing(ui, state),
                         InspectorTab::Transform => transform(ui, state),
@@ -252,6 +255,7 @@ pub(crate) fn panel_title(state: &EditorState) -> &str {
 fn title(tab: InspectorTab) -> &'static str {
     match tab {
         InspectorTab::Info => "Layer Info",
+        InspectorTab::Rig => "2D Character Rig",
         InspectorTab::LayerActions => "Layer Actions",
         InspectorTab::ColorFill => "Color & Fill",
         InspectorTab::BorderShadow => "Border & Shadow",
@@ -486,6 +490,10 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     let mobile = crate::mobile::stacked(ui.ctx().content_rect().size());
     let camera = layer.kind == LayerKind::Camera;
     let muted = layer.muted_audio;
+    if rig_controls::available(state) && ui.button("2D Character Rig").clicked() {
+        state.tab = InspectorTab::Rig;
+        return;
+    }
     if camera && ui.button("Camera Options").clicked() {
         state.tab = InspectorTab::Camera;
     }

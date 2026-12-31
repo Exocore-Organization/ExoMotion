@@ -410,6 +410,7 @@ Poll `export_status`, read successive chunks with `export_download` and release 
 Read the scene3d skill first. Use media_upload with the original filenames. Substitute the actual returned upload and project IDs. Use model_import to create a layer from a file, or scene3d_create for a native starting shape. Both return layer_id. Inspect again after structural changes because part indices can shift.
 
 {"name":"import_capabilities_get","arguments":{}}
+{"name":"scene_shader_capabilities","arguments":{}}
 {"name":"model_upload_status","arguments":{"upload_id":"MODEL"}}
 {"name":"model_preflight","arguments":{"upload_ids":["MODEL","BIN"]}}
 {"name":"model_import","arguments":{"project_id":"PROJECT","upload_ids":["MODEL","BIN"]}}
@@ -453,6 +454,24 @@ Create separate native layers for each independently articulated part. Use the a
 {"name":"rig2d_list","arguments":{"project_id":"PROJECT"}}
 {"name":"rig2d_get","arguments":{"project_id":"PROJECT","rig_id":"TORSO","frame":12}}
 {"name":"rig2d_pose","arguments":{"project_id":"PROJECT","rig_id":"TORSO","frame":12,"easing":"ease-in-out","joints":[{"joint":"head","rotation":12},{"joint":"forearm_l","rotation":-40}]}}
+{"name":"rig2d_pose_sequence","arguments":{"project_id":"PROJECT","rig_id":"TORSO","poses":[{"frame":0,"joints":[{"joint":"forearm_l","rotation":0,"easing":"ease-in"}]},{"frame":12,"joints":[{"joint":"forearm_l","rotation":-30}]}],"pin":{"joint":"foot_l","start_frame":4,"end_frame":12,"offset_px":[0,10]},"validate_only":true}}
 {"name":"rig2d_save","arguments":{"project_id":"PROJECT","rig_id":"TORSO","name":"Traveler rig"}}
 {"name":"rig2d_add","arguments":{"project_id":"PROJECT","element_id":"ELEMENT","validate_only":true}}
+```
+
+
+## ElevenLabs voice support
+
+For explicitly authorized online dialogue, use `skill_read: elevenlabs`. Local Settings manages saved keys; MCP uses profile IDs only.
+
+
+Examples (replace IDs with actual discovered values; authorize generation before setting confirmed to true):
+
+```json
+{"name":"elevenlabs_profiles_list","arguments":{}}
+{"name":"elevenlabs_quota_overview","arguments":{}}
+{"name":"elevenlabs_quota_get","arguments":{"profile_id":"PROFILE"}}
+{"name":"elevenlabs_voices_list","arguments":{"profile_id":"PROFILE"}}
+{"name":"elevenlabs_models_list","arguments":{"profile_id":"PROFILE"}}
+{"name":"elevenlabs_tts_generate","arguments":{"profile_id":"PROFILE","project_id":"PROJECT","frame":0,"text":"Hello.","voice_id":"VOICE","model_id":"eleven_v4","confirmed":false}}
 ```

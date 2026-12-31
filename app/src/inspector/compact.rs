@@ -616,6 +616,7 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let model = l.model.is_some();
     let group = l.is_group;
     let vector = l.vector.is_some();
+    let rig_available = super::rig_controls::available(s);
     let a = area.shrink2(Vec2::new(13., 10.));
     let mut top = a;
     top.max.y = a.top() + (a.height() * 0.24).min(43.);
@@ -725,6 +726,9 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
             },
             EditShape,
         )),
+    }
+    if rig_available {
+        items.push((Icon::Transform, "2D Rig", Rig));
     }
     items.extend([
         (Icon::Star, "Presets", Presets),

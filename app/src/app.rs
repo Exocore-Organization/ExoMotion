@@ -2099,6 +2099,11 @@ fn draw_settings_drawer(
                                     app.connections.update_card(ui);
                                     egui::Frame::new()
                                         .fill(palette.surface)
+                                        .inner_margin(12.0)
+                                        .corner_radius(14.0)
+                                        .show(ui, |ui| app.voice_panel.settings_draw(ui));
+                                    egui::Frame::new()
+                                        .fill(palette.surface)
                                         .inner_margin(16.0)
                                         .corner_radius(18.0)
                                         .show(ui, |ui| {
@@ -2572,6 +2577,7 @@ pub(crate) struct MotionApp {
     session: session::Session,
     preferences: Option<preferences::Settings>,
     connections: connect::Panel,
+    voice_panel: crate::elevenlabs::ui::Panel,
     remote: remote::Client,
     feed: home::Feed,
     library: library::Library,
@@ -2617,6 +2623,7 @@ impl Default for MotionApp {
             session: Default::default(),
             preferences: None,
             connections: Default::default(),
+            voice_panel: Default::default(),
             remote: Default::default(),
             feed: Default::default(),
             library: Default::default(),
@@ -2956,6 +2963,9 @@ impl MotionApp {
         composition::create(ctx, self);
         let settings_just_opened = !settings_was_open && self.settings_open;
         let _ = draw_settings_drawer(ctx, self, settings_just_opened);
+        if !self.settings_open {
+            self.voice_panel.clear_secret();
+        }
     }
 
     fn editor_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context, dt: f32) {
@@ -2964,6 +2974,15 @@ impl MotionApp {
             return;
         };
         crate::media::poll(ctx, state);
+        let mut voice = std::mem::take(&mut state.voice_panel);
+        voice.poll_editor(ctx, state);
+        if state.tab != InspectorTab::Add
+            || state.add_tab != state::AddSubTab::Audio
+            || !state.inspector_open
+        {
+            voice.clear_secret();
+        }
+        state.voice_panel = voice;
         if crate::custom_effects::ui::studio_workspace(root_ui, state) {
             return;
         }

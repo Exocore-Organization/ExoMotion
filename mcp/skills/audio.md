@@ -10,3 +10,6 @@ Read the media guide first. Check media_list for existing audio and source has_a
 ```
 
 Volume runs from 0 to 200 and speed from 0.25 to 4. Place fade keys at actual project seconds. Check the source in-point and clip range after speed edits. Listen to a temporary MP4 across the fade and a marked beat. A PNG cannot verify sound. Never promise extraction when the uploaded original has no audio stream.
+
+
+For user-authorized online speech synthesis, read [ElevenLabs voice-over](elevenlabs.md). Generated speech is placed as a real editable audio track using the native audio system.

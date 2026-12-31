@@ -27,7 +27,18 @@ pub fn draw(
     planes: &mut [Plane<'_>],
     out: &mut ColorImage,
     depth: &mut [f32],
+    ids: Option<&mut [u16]>,
+) {
+    draw_with_emission(planes, out, depth, ids, None);
+}
+/// Transparent media attenuates the actual HDR source behind it; opaque
+/// media clears it. Ordinary preview callers need no emissive allocation.
+pub fn draw_with_emission(
+    planes: &mut [Plane<'_>],
+    out: &mut ColorImage,
+    depth: &mut [f32],
     mut ids: Option<&mut [u16]>,
+    mut emission: Option<&mut [[u8; 4]]>,
 ) {
     let [w, h] = out.resolution();
     let pixels = out.pixels_mut();
@@ -83,6 +94,9 @@ pub fn draw(
                 }
                 pixels[i] = src + pixels[i].gamma_multiply_u8(255 - src.a());
                 depth[i] = z;
+                if let Some(mask) = emission.as_deref_mut() {
+                    mask[i][3] = ((mask[i][3] as u16 * (255 - src.a()) as u16 + 127) / 255) as u8;
+                }
                 if let Some(map) = ids.as_deref_mut() {
                     map[i] = plane.hit
                 }

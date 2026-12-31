@@ -384,6 +384,22 @@ fn draw_art(
     guide: Option<&paths::Guide>,
     texture_key: &str,
 ) {
+    // Reuse the native alpha-distance outline pass. This temporary rendering
+    // layer never creates extra timeline layers or alters the saved effects.
+    let caption_layer = if layer.kind == LayerKind::Text {
+        layer
+            .caption_style
+            .as_ref()
+            .and_then(|style| style.outline_effect(layer.opacity))
+            .map(|effect| {
+                let mut copy = layer.clone();
+                copy.effects.insert(0, effect);
+                copy
+            })
+    } else {
+        None
+    };
+    let layer = caption_layer.as_ref().unwrap_or(layer);
     let fps = rig.fps;
     let size = stage.size() * Vec2::from(layer.scale).abs();
     let center = layer_bounds(stage, layer).center();

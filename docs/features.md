@@ -149,3 +149,30 @@ ZIP saves directly. On Android grant folder access to **DCIM/ExoMotion** when pr
 Choose [Add → 3D](editing.md#import-a-3d-model) to import a model, edit a scene or extrude text. Import [Roblox places and models](editing.md#import-a-roblox-scene) as static, editable geometry. Use [Move & Transform](editing.md#animate-3d-type) to animate its rotation.
 
 To change the preview memory budget, open Settings and tap **Custom limit** to enter MiB or drag the value. Select **Auto** to restore device-based budgeting. This soft threshold controls cache pressure. It cannot reserve RAM or change the hardware clock speed.
+
+
+### ElevenLabs voice-over
+
+Use saved, explicitly authorized local voice profiles to generate editable dialogue on the timeline and through MCP. [Setup, key storage, quota checks and supported tools](elevenlabs.md).
+
+
+### Cinematic native 3D appearance
+
+For editable native solid mesh scenes, Studio Light includes optional world-anchored directional cast shadows, screen-space contact shading, depth haze, warmth and vignette. Studio Color includes six per-part source-local procedural albedo patterns (wood, fabric, plaster, stone, grass, water). They are editable, deterministic, save with the scene, require no image payload, and use the same software scene renderer in preview and export. Older scenes default to the legacy look. The shadow map is bounded to at most 1 MiB and adaptively downsampled for large meshes; the existing 3D geometry limits remain unchanged. Picture planes still participate in native depth compositing, but do not cast shadows. Imported UV/PBR, weighted rigs, real liquid reflections, and full physical material shading are not implemented by these controls.
+
+For round faces, eyes, cloth bodies and curved props, a native material can set `"smooth":true` to blend actual shared vertex lighting normals on parts up to 65,536 triangles. Set `amount:0` for pure smooth shading without a surface pattern. Manual Color → Surface pattern → Smooth mesh lighting uses the same control. Do not enable it indiscriminately on crisp furniture edges. Larger models still support ordinary flat/patterned materials; imported artistic UV/PBR and weighted skinning remain separate unsupported features.
+
+### Keyed practical lights in editable 3D scenes
+
+For a lantern, sign, monitor glow, sunlight cue, or other scene-local light event, set `scene3d_edit` action `practical_light` with settings: world position (XYZ −5…5 in scene units), RGB color bytes, radius 0.02…5, base power 0…2. It applies a real attenuated color fill using the native rendered camera depth and estimated facing on visible solid/image surfaces. It is not an emissive PBR material, does not cast local point-light shadows, and does not light unrelated separate timeline layers. The directional cinematic shadow map remains independent. Create a power key with another practical_light action using frame and power (absolute project frame). At most 600 editable power keys, interpolated with smooth cue transitions. Use neighboring keys for fast on/off. Set settings:null without frame or power to clear the light. The native Light panel exposes Practical color light, XYZ, color, radius, and key power at playhead.
+
+Example actions for a lantern ignition (replace frame/position with actual shot values):
+- `{"op":"practical_light","settings":{"position":[0.105,0.028,0.215],"color":[255,178,70],"radius":0.6,"power":0}}`
+- `{"op":"practical_light","frame":100,"power":0}`
+- `{"op":"practical_light","frame":108,"power":1.6}`
+
+Inspect before/after at the same shot exposure and camera; ensure eyes/face remain readable and surfaces near the prop actually respond. Make a character recoil, anticipation, and reaction key timed to the light event, not merely a color change. Respect the user's requested audio policy.
+
+### Advanced native shader finish
+
+Optional native WGPU finishing uses real scene depth and explicitly marked HDR emitters, with depth-limited ambient occlusion, depth-aware focus blur, three-pass bloom, depth fog, bounded eight-step view-local unshadowed volume, ACES-inspired filmic mapping and vignette. The material stage provides object-local procedural normal/roughness fields, specular, Fresnel rim, artist scatter approximation, animated procedural caustics and emission. Two true planar receivers can mirror actual clipped solid geometry. Directional shadows include an optional nine-tap PCF spread. All controls persist in native editable meshes/scenes and are available from Studio Color/Light and the MCP tool catalog. GPU finish is opt-in and bounded at 1024×1024 native scene pixels, with an explicit failure report and native base fallback. Imported UV/PBR textures, physically simulated subsurface transport, multiple full-volume shadowed light bounces, and media-plane reflections are not provided by these approximations. See [Advanced shader direction](../mcp/skills/advanced_shaders.md). Upstream shader expressions are adapted from NoCodeHack Animation Engine under Apache-2.0; see third_party/nocodehack-animation-engine.

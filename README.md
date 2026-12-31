@@ -68,6 +68,7 @@ Prefer a guided start? Open the eight-step lesson on **Home** and try the sample
 | Select several layers | Hold a thumbnail, then sweep across the rows. |
 | Animate several layers together | Add a Null and choose it as the parent of each layer. |
 | Separate sound from video | Select an MP4 with AAC audio and choose **⋯ → Extract Audio**. |
+| Generate voice-over | Save a local API profile and choose **Add → Audio → ElevenLabs Voice-over**. [Setup and MCP guide](docs/elevenlabs.md) |
 
 The [editing guide](docs/editing.md) covers shortcuts, custom fonts, project
 recovery, and copying keyframes. The [effect coverage report](EFFECT_COVERAGE.md)

@@ -49,6 +49,8 @@ public final class EditorActivity extends NativeActivity {
     private final ExportFiles exports = new ExportFiles(this);
     private final EffectFiles effectFiles = new EffectFiles(this);
     public String effectsScan() { return effectFiles.scan(); }
+    public byte[] voiceVaultSeal(byte[] bytes) throws Exception { return VoiceVaultCrypto.seal(bytes); }
+    public byte[] voiceVaultOpen(byte[] bytes) throws Exception { return VoiceVaultCrypto.open(bytes); }
     public String effectsInstall(byte[] archive,String expected) { return effectFiles.install(archive,expected); }
     public void effectsEnsureAccess() { effectFiles.ensureAccess(); }
     public void effectsExport(byte[] archive,String name) { effectFiles.exportPackage(archive,name); }
@@ -323,6 +325,8 @@ public final class EditorActivity extends NativeActivity {
         private final ExportFiles exports = new ExportFiles(this);
         private final EffectFiles effectFiles = new EffectFiles(this);
         public String effectsScan() { return effectFiles.scan(); }
+        public byte[] voiceVaultSeal(byte[] bytes) throws Exception { return VoiceVaultCrypto.seal(bytes); }
+        public byte[] voiceVaultOpen(byte[] bytes) throws Exception { return VoiceVaultCrypto.open(bytes); }
         public String effectsInstall(byte[] archive,String expected) { return effectFiles.install(archive,expected); }
 
         public void downloadTemplateFile(String endpoint, String path, long limit) throws IOException {

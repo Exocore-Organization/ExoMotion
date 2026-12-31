@@ -413,9 +413,15 @@ impl Studio {
                 .as_ref()
                 .is_none_or(|t| t.resolution()[0] != n)
         {
-            let image =
-                self.model
-                    .raster_pictures(proj, n, None, &self.inspection_world(), None, pictures);
+            let image = self.model.raster_pictures(
+                proj,
+                n,
+                None,
+                &self.inspection_world(),
+                None,
+                pictures,
+                self.seq.time(),
+            );
             if let Some(t) = &mut self.views.texture {
                 t.set(image, egui::TextureOptions::LINEAR);
             } else {

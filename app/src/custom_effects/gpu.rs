@@ -84,6 +84,16 @@ fn with_gpu<T>(f: impl FnOnce(&mut Runtime) -> Result<T, String>) -> Result<T, S
     }
     f(gpu.as_mut().unwrap())
 }
+/// Internal native scene shaders share the bounded SDK device/queue. No SDK source
+/// execution is involved; the callback only receives the existing native WGPU handles.
+pub(crate) fn with_device<T>(
+    f: impl FnOnce(&w::Device, &w::Queue, &str) -> Result<T, String>,
+) -> Result<T, String> {
+    with_gpu(|g| f(&g.device, &g.queue, &g.info))
+}
+pub(crate) fn shared_adapter_info() -> Value {
+    adapter_info()
+}
 pub fn adapter_info() -> Value {
     match with_gpu(|g| Ok(g.info.clone())) {
         Ok(info) => json!({"available":true,"adapter":info}),

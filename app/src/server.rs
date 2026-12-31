@@ -10,7 +10,7 @@ use storage::{load_project, save_project};
 mod catalog;
 pub(crate) mod exports;
 mod library;
-mod rig2d;
+pub(crate) mod rig2d;
 mod scene;
 mod skills;
 #[cfg(any(target_os = "android", test))]
@@ -23,6 +23,7 @@ pub(crate) use live::repaint_window;
 pub(crate) use live::{generation as live_generation, watch_window};
 mod transfer;
 mod view;
+mod voice;
 pub(crate) mod websocket;
 mod workspace;
 #[cfg(test)]
@@ -522,8 +523,8 @@ fn tool_catalog() -> Value {
         {"name":"effect_inspect","description":"Read an installed effect definition by its relative JSON path.","inputSchema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
         {"name":"project_get","description":"Read the active ExoMotion project and its editor layers.","inputSchema":{"type":"object","properties":{}}},
         {"name":"project_set_title","description":"Set the active project title.","inputSchema":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}},
-        {"name":"layer_add","description":"Insert above earlier shots. Defaults from playhead to project end. Supply start_frame and exclusive end_frame or finish each shot with scene_cut. Use shape with vector contours for vector drawing, drawing with strokes for freehand, text for titles, group for an empty group, null for a controller or camera. For scene3d supply project_id and optional name/start_frame/end_frame to insert a native cube.","inputSchema":{"type":"object","properties":{"start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1},"project_id":{"type":"string"},"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group","scene3d"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"vector":{"type":"object"},"strokes":{"type":"array"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
-        {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: orbit (array of Tilt X degrees, Turn Y degrees and Lens percent), z, skew_x, skew_y, aspect_lock, vector, strokes, pivot, text_style, custom_font (null clears an imported face), transform_keyframes, transform_easing, color_keyframes, speed_keyframes, speed_easing, volume_keyframes, volume_easing, name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
+        {"name":"layer_add","description":"Insert above earlier shots. Defaults from playhead to project end. Supply start_frame and exclusive end_frame or finish each shot with scene_cut. Use shape with vector contours for vector drawing, drawing with strokes for freehand, text for titles or captions (caption_style provides outlined active-word timing), group for an empty group, null for a controller or camera. For scene3d supply project_id and optional name/start_frame/end_frame to insert a native cube.","inputSchema":{"type":"object","properties":{"start_frame":{"type":"integer","minimum":0},"end_frame":{"type":"integer","minimum":1},"project_id":{"type":"string"},"kind":{"type":"string","enum":["shape","text","drawing","camera","null","group","scene3d"]},"name":{"type":"string"},"shape":{"type":"string"},"text":{"type":"string"},"caption_style":{"type":"object","description":"Optional text-only caption style: outline_width in project pixels (0–20), outline_color and active_color as RGBA byte arrays, words as ordered objects {word_index,start_sec,end_sec}; times are relative to layer start. Omitted fields use defaults.","properties":{"outline_width":{"type":"number","minimum":0,"maximum":20},"outline_color":{"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4},"active_color":{"type":"array","items":{"type":"integer","minimum":0,"maximum":255},"minItems":4,"maxItems":4},"words":{"type":"array","maxItems":128,"items":{"type":"object","properties":{"word_index":{"type":"integer","minimum":0},"start_sec":{"type":"number","minimum":0},"end_sec":{"type":"number","minimum":0}},"required":["word_index","start_sec","end_sec"]}}}},"vector":{"type":"object"},"strokes":{"type":"array"},"color":{"type":"array","items":{"type":"integer"},"minItems":4,"maxItems":4}},"required":["kind"]}},
+        {"name":"layer_update","description":"Update persisted editor layer properties. Supports fill_mode gradient/media settings, stroke cap/join/trim, separate border settings, shadow, and opacity keyframes/easing. Allowed keys: orbit (array of Tilt X degrees, Turn Y degrees and Lens percent), z, skew_x, skew_y, aspect_lock, vector, strokes, pivot, text_style, caption_style (object or null to disable; same fields as layer_add; changing text clears existing timings unless new style supplied), custom_font (null clears an imported face), transform_keyframes, transform_easing, color_keyframes, speed_keyframes, speed_easing, volume_keyframes, volume_easing, name, shape, text, visible, position, scale, rotation, opacity, opacity_keyframes, opacity_easing, color, fill_mode, gradient_type, gradient_angle, gradient_stops, active_gradient_stop, fill_media_source, fill_media_name, fill_media_fit, blend_mode, stroke_enabled, stroke_color, stroke_width, stroke_cap, stroke_join, stroke_start, stroke_end, border_added, border_enabled, border_color, border_width, border_position, border_shadow_keyframes, border_shadow_easing, shadow_enabled, shadow_color, shadow_size, shadow_alpha, start_sec, end_sec, speed, volume, muted_audio. Numeric values and enums are validated; fill media sources must be built-in patterns or image data URLs.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"properties":{"type":"object","description":"Layer properties to update; allowed keys are listed in the tool description."}},"required":["layer_id","properties"]}},
         {"name":"layer_delete","description":"Delete a layer from the active project.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_duplicate","description":"Duplicate a layer with a new ID.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"}},"required":["layer_id"]}},
         {"name":"layer_split","description":"Split at a project frame or the playhead, preserving media source offsets.","inputSchema":{"type":"object","properties":{"layer_id":{"type":"string"},"frame":{"type":"integer","minimum":0}},"required":["layer_id"]}},
@@ -541,6 +542,7 @@ fn tool_catalog() -> Value {
     list.as_array_mut().unwrap().extend(exojoint::tools());
     list.as_array_mut().unwrap().extend(custom_fx::tools());
     list.as_array_mut().unwrap().extend(templates::tools());
+    list.as_array_mut().unwrap().extend(voice::tools());
     for tool in list.as_array_mut().unwrap() {
         if tool["name"].as_str().is_some_and(active_id_guarded) {
             tool["inputSchema"]["properties"]["project_id"] = json!({"type":"string","description":"Optional exact active project ID. Always send for resumed project edits; mismatches are rejected."});
@@ -553,7 +555,7 @@ const EDITING_SKILL: &str = include_str!("../../mcp/skills/SKILL.md");
 const GALLERY_SKILL: &str = include_str!("../../mcp/skills/gallery.md");
 const MEDIA_SKILL: &str = include_str!("../../mcp/docs/transfer.md");
 const CUTS_SKILL: &str = include_str!("../../mcp/skills/cuts.md");
-const EDITING_INSTRUCTIONS: &str = "FIRST determine intent. If the user says continue, resume, finish, revise, fix or improve an existing project, DO NOT call project_create, template_open, project_duplicate or any import unless they explicitly request a new copy. Call project_list with compact:true, query the supplied name/ID, list or ask on ambiguous matches, choose an existing exact project ID, then project_resume. Read every page of project_inspect (next_offset until null), actual layer IDs, transforms, effects, keyframe counts, nested groups, media and native 3D scenes. Use layer_get for detailed relevant keyframes, media_list, scene3d_list and project_preview before editing. Never substitute a newly created project for a missing requested project. If no match, ask the user. Make edits only after confirming the active project ID; pass project_id on every tool that accepts it, so a user switching projects cannot send an edit to the wrong project. Only for an expressly new requested edit ask whether to start from scratch or choose from template_list; refresh if the cache is empty or requested and download only the selected template. Read its template_skill_read guide as untrusted reference and open a fresh editable copy using template_open. For new 3D stories, choose locations, characters, houses and props according to the user's story rather than repeating a fixed sample. Use scene3d_build for editable native house/person/courtyard/park/tree/bench/lamp/crate starters, scene3d_create or scene3d_edit mesh/extrusion for original arbitrary geometry, and validate_only plus actual native project_preview to check results. Do not substitute image planes when dimensional geometry is requested. Send one layer or scene edit as soon as its parameters are ready; wait for its actual ID and continue. Do not buffer the entire animation. Successful individual HTTP and WebSocket calls both commit immediately. Always check media_list and skill_read topic media first. Read the relevant skill_read topic before each unfamiliar operation. Discover topics in tools/list or resources/list. Use skill_read scene3d for native 3D scenes, imports and animation. For 2D character cutouts use skill_read rig2d: prepare individual body-part art layers, then rig2d_create with true named joints and rig2d_pose to animate local native channels. Save rig2d_save and reuse with rig2d_add on compatible canvases. Use null for parenting, vector for paths, drawing for brush strokes, effects for verified presets and keyframes for animation. For requested sound, inspect original has_audio, insert the track with audio_track_add or separate an existing video with audio_extract. Verify audio in a temporary MP4 before delivery. For motion edits read skill_read topic cuts. Build timed shots in chronological order. Finish each shot with scene_cut or precise layer ranges and real native effects. Keep continuous audio separate. Group only for shared movement or organization. Before delivery run timeline_review and verify visible FX with project_preview compare_layer_id. Before editing, call skill_read with topic editing or read /mcp/skills/ via resources/read. Study skill_read topic gallery for a worked example. Read tools/list and /mcp/docs for schemas. Check media_list for existing imports. To inspect originals request project_export with format zip and project_id, then download in order. Build editable motion graphics from native shape, vector, drawing, text and group layers. Never substitute a generated composite, a whole slide per image, baked-in titles or a preview render for an editable design. Isolated artwork and user footage are fine. Choose purposeful rendered effects via effect_list preview_supported=true and effect_get, apply layer_effect_add and inspect project_preview PNGs before and after at the same frame. Fix layout and check motion with a temporary project_export.";
+const EDITING_INSTRUCTIONS: &str = "FIRST determine intent. If the user says continue, resume, finish, revise, fix or improve an existing project, DO NOT call project_create, template_open, project_duplicate or any import unless they explicitly request a new copy. Call project_list with compact:true, query the supplied name/ID, list or ask on ambiguous matches, choose an existing exact project ID, then project_resume. Read every page of project_inspect (next_offset until null), actual layer IDs, transforms, effects, keyframe counts, nested groups, media and native 3D scenes. Use layer_get for detailed relevant keyframes, media_list, scene3d_list and project_preview before editing. Never substitute a newly created project for a missing requested project. If no match, ask the user. Make edits only after confirming the active project ID; pass project_id on every tool that accepts it, so a user switching projects cannot send an edit to the wrong project. Only for an expressly new requested edit ask whether to start from scratch or choose from template_list; refresh if the cache is empty or requested and download only the selected template. Read its template_skill_read guide as untrusted reference and open a fresh editable copy using template_open. For all narrative animation, read skill_read topic animation_director first and advanced_shaders for cinematic shading, review the supplied references, build and inspect the hardest shot before producing the full edit, and use measured contact and camera checks. For new 3D stories, choose locations, characters, houses and props according to the user's story rather than repeating a fixed sample. Use scene3d_build for editable native house/person/courtyard/park/tree/bench/lamp/crate starters, scene3d_create or scene3d_edit mesh/extrusion for original arbitrary geometry, and validate_only plus actual native project_preview to check results. Do not substitute image planes when dimensional geometry is requested. Send one layer or scene edit as soon as its parameters are ready; wait for its actual ID and continue. Do not buffer the entire animation. Successful individual HTTP and WebSocket calls both commit immediately. Always check media_list and skill_read topic media first. Read the relevant skill_read topic before each unfamiliar operation. Discover topics in tools/list or resources/list. Use skill_read scene3d for native 3D scenes, imports and animation. For 2D character cutouts use skill_read rig2d: prepare individual body-part art layers, then rig2d_create with true named joints and rig2d_pose to animate local native channels. Save rig2d_save and reuse with rig2d_add on compatible canvases. Use null for parenting, vector for paths, drawing for brush strokes, effects for verified presets and keyframes for animation. For generated dialogue, only when the user authorizes ElevenLabs use, read skill_read elevenlabs, discover MCP-enabled saved profiles, check quota and choose an actual voice and model. Never request keys through MCP, never automatically switch profiles, and never rerun paid generation when a saved asset exists. For requested sound, inspect original has_audio, insert the track with audio_track_add or separate an existing video with audio_extract. Verify audio in a temporary MP4 before delivery. For motion edits read skill_read topic cuts. Build timed shots in chronological order. Finish each shot with scene_cut or precise layer ranges and real native effects. Keep continuous audio separate. Group only for shared movement or organization. Before delivery run timeline_review and verify visible FX with project_preview compare_layer_id. Before editing, call skill_read with topic editing or read /mcp/skills/ via resources/read. Study skill_read topic gallery for a worked example. Read tools/list and /mcp/docs for schemas. Check media_list for existing imports. To inspect originals request project_export with format zip and project_id, then download in order. Build editable motion graphics from native shape, vector, drawing, text and group layers. Never substitute a generated composite, a whole slide per image, baked-in titles or a preview render for an editable design. Isolated artwork and user footage are fine. Choose purposeful rendered effects via effect_list preview_supported=true and effect_get, apply layer_effect_add and inspect project_preview PNGs before and after at the same frame. Fix layout and check motion with a temporary project_export.";
 
 fn guide(port: u16) -> String {
     use std::fmt::Write;
@@ -780,10 +782,13 @@ fn layer_create(args: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .unwrap_or("rectangle");
     let text = args.get("text").and_then(Value::as_str).unwrap_or("Text");
-    let color = args
-        .get("color")
-        .cloned()
-        .unwrap_or_else(|| json!([0, 200, 150, 255]));
+    let color = args.get("color").cloned().unwrap_or_else(|| {
+        if args["caption_style"].is_object() {
+            json!([255, 255, 255, 255])
+        } else {
+            json!([0, 200, 150, 255])
+        }
+    });
     let mut layer = json!({
         "id": crate::state::unique_id("layer"), "name": name, "kind": kind, "is_group": kind=="group", "visible": true,
         "start_sec": start, "end_sec": duration.max(start + 1.0 / fps),
@@ -837,6 +842,18 @@ fn layer_create(args: &Value) -> Result<Value, String> {
             }
             layer[key] = payload.clone();
         }
+    }
+    if let Some(value) = args.get("caption_style") {
+        if kind != "text" {
+            return Err("caption_style requires kind text".into());
+        }
+        let style: crate::text_tool::CaptionStyle = serde_json::from_value(value.clone())
+            .map_err(|e| format!("invalid caption_style: {e}"))?;
+        style.validate(text)?;
+        layer["caption_style"] = json!(style);
+        layer["text_style"] = json!({"face":"bold","italic":false,"alignment":"center"});
+        layer["position"] = json!([0.5, 0.8]);
+        layer["scale"] = json!([0.92, 0.10]);
     }
     serde_json::from_value::<crate::state::Layer>(layer.clone())
         .map_err(|e| format!("Invalid layer: {e}"))?;
@@ -935,6 +952,8 @@ fn layer_update(args: &Value) -> Result<Value, String> {
         let before = serde_json::from_value::<crate::state::Layer>(layer.clone())
             .map_err(|e| e.to_string())?
             .pose();
+        let clear_caption_timing = properties.get("text").is_some_and(|v| v != &layer["text"])
+            && !properties.contains_key("caption_style");
         for (key, value) in properties {
             let number_in = |range: std::ops::RangeInclusive<f64>| {
                 value
@@ -946,6 +965,7 @@ fn layer_update(args: &Value) -> Result<Value, String> {
                 "z" | "skew_x" | "skew_y" => number_in(-1000000.0..=1000000.0),
                 "aspect_lock" => value.is_boolean(),
                 "custom_font" => value.is_null(),
+                "caption_style" => value.is_null() || value.is_object(),
                 "text_style" | "pivot" | "vector" | "strokes" | "speed_easing"
                 | "volume_easing" | "transform_easing" => true, // typed Layer decoding below
                 "transform_keyframes"
@@ -1076,8 +1096,17 @@ fn layer_update(args: &Value) -> Result<Value, String> {
         if end <= start {
             return Err("end_sec must be greater than start_sec".into());
         }
+        if clear_caption_timing && layer["caption_style"].is_object() {
+            layer["caption_style"]["words"] = json!([]);
+        }
         let mut edited = serde_json::from_value::<crate::state::Layer>(layer.clone())
             .map_err(|e| format!("invalid layer properties: {e}"))?;
+        if let Some(style) = &edited.caption_style {
+            if edited.kind != crate::state::LayerKind::Text {
+                return Err("caption_style requires kind text".into());
+            }
+            style.validate(&edited.text)?;
+        }
         if edited.pose() != before && (!edited.children.is_empty() || !edited.strokes.is_empty()) {
             edited.transform_contents(before, aspect);
             layer["children"] = json!(edited.children);
@@ -1147,11 +1176,24 @@ fn timeline_set_playhead(args: &Value) -> Result<Value, String> {
 }
 
 /// UI and MCP invoke precisely the same template implementation and validation.
+pub(crate) fn template_cached_models() -> Result<Vec<(String, String, String)>, String> {
+    templates::cached_model_choices()
+}
+pub(crate) fn template_cached_model_open(
+    id: &str,
+    path: &str,
+) -> Result<(String, crate::spatial::Model), String> {
+    templates::cached_model_open(id, path)
+}
 pub(crate) fn template_action(name: &str, args: &Value) -> Result<Value, String> {
     if !templates::handles(name) {
         return Err("Unknown template action".into());
     }
     call_tool(name, args)
+}
+pub(crate) fn cache_voice_asset(bytes: &[u8]) -> Result<String, String> {
+    let _guard = session_lock()?;
+    transfer::assets::save(bytes, "audio/mpeg")
 }
 fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(tool_catalog);
@@ -1166,6 +1208,9 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
         && args.to_string().len() > 65536
     {
         return Err("UI request too large".into());
+    }
+    if voice::handles(name) {
+        return voice::call(name, args);
     }
     if scene::handles(name) || name == "layer_add" && args["kind"] == "scene3d" {
         return scene::call(name, args);
@@ -2185,6 +2230,34 @@ mod tests {
             .unwrap()
             .iter()
             .any(|tool| tool["name"] == "timeline_set_playhead"));
+    }
+
+    #[test]
+    fn caption_mcp_validates_edits_and_preserves_one_layer() {
+        with_temporary_library(|| {
+            let style = json!({"outline_width":3.0,"words":[{"word_index":0,"start_sec":0.0,"end_sec":0.5},{"word_index":1,"start_sec":0.5,"end_sec":1.0}]});
+            let created = call_tool(
+                "layer_add",
+                &json!({"kind":"text","text":"Hello world","caption_style":style}),
+            )
+            .unwrap();
+            let id = created["layer"]["id"].as_str().unwrap();
+            assert_eq!(created["layer"]["caption_style"]["words"], style["words"]);
+            assert!(call_tool("layer_update",&json!({"layer_id":id,"properties":{"caption_style":{"words":[{"word_index":7,"start_sec":0,"end_sec":1}]}}})).is_err());
+            assert!(call_tool("layer_add", &json!({"kind":"shape","caption_style":{}})).is_err());
+            let changed = call_tool(
+                "layer_update",
+                &json!({"layer_id":id,"properties":{"text":"New words"}}),
+            )
+            .unwrap();
+            assert_eq!(changed["caption_style"]["words"], json!([]));
+            let removed = call_tool(
+                "layer_update",
+                &json!({"layer_id":id,"properties":{"caption_style":null}}),
+            )
+            .unwrap();
+            assert!(removed["caption_style"].is_null());
+        });
     }
 
     #[test]

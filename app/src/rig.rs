@@ -337,6 +337,27 @@ fn inherited_except(
     Some(world)
 }
 
+/// Sample a point on an already-evaluated rigid cutout, before projection.
+pub(crate) fn canvas_contact(
+    state: &EditorState,
+    id: &str,
+    offset_px: [f32; 2],
+) -> Result<[f32; 2], String> {
+    let all = layers_by_id(&state.layers);
+    let layer = all.get(id).copied().ok_or("Missing contact layer")?;
+    let size = [state.project.width as f32, state.project.height as f32];
+    let matrix = inherited(layer, &all, size, state)
+        .ok_or("Invalid contact hierarchy")?
+        .compose(local(layer, size));
+    let anchor = layer.pivot.map_or([0.; 2], |p| p.anchor);
+    let p = matrix.point(anchor[0] + offset_px[0], anchor[1] + offset_px[1]);
+    if p.iter().all(|x| x.is_finite()) {
+        Ok(p)
+    } else {
+        Err("Nonfinite contact point".into())
+    }
+}
+
 fn layers_by_id(layers: &[Layer]) -> HashMap<&str, &Layer> {
     let mut flat = Vec::new();
     collect_layers(layers, &mut flat);
@@ -621,6 +642,10 @@ fn valid_parent(parent: &Layer, selected: &[String], layers: &[Layer]) -> bool {
 impl EditorState {
     pub(crate) fn bind_selected(&mut self, parent: Option<&str>, locked: bool) -> bool {
         self.apply_binding(&self.selected_ids.clone(), parent, locked, true)
+    }
+
+    pub(crate) fn bind_selected_without_history(&mut self, parent: Option<&str>) -> bool {
+        self.apply_binding(&self.selected_ids.clone(), parent, false, false)
     }
 
     pub(crate) fn new_null_parent(&mut self) -> bool {

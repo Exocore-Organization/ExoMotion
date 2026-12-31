@@ -151,3 +151,8 @@ Start with the [Studio walkthrough](../mcp/skills/scene3d.md). See [validation r
 Studio edits commit to the saved project in one batch. A desktop or Android user owns any open local draft. Finish that draft before remote editing. The server cannot take over the local draft, its live orbit, X-ray overlay or undo stack. Use project_preview and project_contact_sheet to see the rendered composition. Use a project ZIP to preserve the composition and layer camera.
 
 The native character uses rigid parts. There is no weighted rig, IK, clip conversion, physics or facial animation import. Use the transform and key actions for poses and letter motion. There is no automatic simplification, texture conversion, PBR lighting, remote model library rename or deletion, cross-tool transaction or general-purpose job queue. Preview controls affect the connected editor. Export uses the requested output size.
+
+
+### ElevenLabs voice-over
+
+Use saved, explicitly authorized local voice profiles to generate editable dialogue on the timeline and through MCP. [Setup, key storage, quota checks and supported tools](elevenlabs.md).

@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "templates": [
+    {
+      "id": "org.exocore.ang-ilaw",
+      "name": "Exocore 3D Animation",
+      "description": "Editable Filipino-inspired animation starter with optional 3D characters, worlds, props and native guides.",
+      "author": "Exocore Organization",
+      "version": "1.1.0",
+      "folder": "Ang-Ilaw-sa-Dulo-ng-Daan",
+      "thumbnail": "thumbnail.webp",
+      "project": "examples/native-project/project.xml",
+      "skills": "SKILL.md",
+      "format": "folder",
+      "files": [
+        {
+          "path": "SKILL.md",
+          "sizeBytes": 3929,
+          "sha256": "433461974074ce0328a3d992a9eb0b3bf3764b08cc0026a4167504fe98be57ed"
+        },
+        {
+          "path": "thumbnail.webp",
+          "sizeBytes": 154276,
+          "sha256": "ef0451c66c7b916084d2b9f2a550ab2625e7b0ca81b3570d03485a655b8ce527"
+        },
+        {
+          "path": "examples/native-project/project.xml",
+          "sizeBytes": 1484920,
+          "sha256": "2f9a4ad9b9ae1cdbc243456ff4c083ee5578961fd1c3a2271d7f901e900f8489"
+        },
+        {
+          "path": "examples/native-project/fonts/0001.ttf",
+          "sizeBytes": 421796,
+          "sha256": "e6756ad5690b77606aa62249a7b420d9902d45cae4b0048a24911fd4324b0a22"
+        }
+      ],
+      "sizeBytes": 2064921,
+      "assetIndex": {
+        "path": "assets.json",
+        "sizeBytes": 12401,
+        "sha256": "55f218219bf0256e60ae09ff2f6ecdb3b4309792a2ecd639593b4ed94731b48c"
+      }
+    }
+  ]
+}

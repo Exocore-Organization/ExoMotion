@@ -106,6 +106,97 @@ pub struct Style {
     pub italic: bool,
     pub alignment: Alignment,
 }
+/// Optional style for a single editable caption phrase. Cue times are relative
+/// to the layer start, in seconds. Ordinary text is unchanged.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptionStyle {
+    pub outline_width: f32,
+    pub outline_color: [u8; 4],
+    pub active_color: [u8; 4],
+    pub words: Vec<WordCue>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WordCue {
+    pub word_index: usize,
+    pub start_sec: f32,
+    pub end_sec: f32,
+}
+impl Default for CaptionStyle {
+    fn default() -> Self {
+        Self {
+            outline_width: 3.,
+            outline_color: [0, 0, 0, 255],
+            active_color: [255, 225, 0, 255],
+            words: Vec::new(),
+        }
+    }
+}
+impl CaptionStyle {
+    pub const MAX_WORDS: usize = 128;
+    pub fn validate(&self, text: &str) -> Result<(), String> {
+        if !self.outline_width.is_finite() || !(0. ..=20.).contains(&self.outline_width) {
+            return Err("caption outline_width must be in 0..=20 project pixels".into());
+        }
+        if self.words.len() > Self::MAX_WORDS {
+            return Err("caption supports at most 128 timed words per phrase".into());
+        }
+        let count = text.split_whitespace().count();
+        let mut end = 0.;
+        for cue in &self.words {
+            if cue.word_index >= count
+                || !cue.start_sec.is_finite()
+                || !cue.end_sec.is_finite()
+                || cue.start_sec < end
+                || cue.end_sec <= cue.start_sec
+                || cue.end_sec > 86400.
+            {
+                return Err("caption words require valid word_index and ordered, nonoverlapping start_sec/end_sec cues in 0..=86400".into());
+            }
+            end = cue.end_sec;
+        }
+        Ok(())
+    }
+    fn active_at(&self, time: f32) -> Option<usize> {
+        self.words
+            .iter()
+            .take(Self::MAX_WORDS)
+            .find(|cue| cue.start_sec <= time && time < cue.end_sec)
+            .map(|cue| cue.word_index)
+    }
+    pub(crate) fn outline_effect(&self, opacity: f32) -> Option<exomotion_shared::project::Effect> {
+        if !self.outline_width.is_finite() || self.outline_width <= 0. || self.outline_color[3] == 0
+        {
+            return None;
+        }
+        let [r, g, b, a] = self.outline_color;
+        let a = (a as f32 * opacity.clamp(0., 1.)).round() as u8;
+        if a == 0 {
+            return None;
+        }
+        Some(exomotion_shared::project::Effect {
+            id: "native-caption-outline".into(),
+            effect_type: "outline".into(),
+            enabled: true,
+            strength: 1.,
+            parameters: [
+                (
+                    "radius".into(),
+                    serde_json::json!(self.outline_width.min(20.)),
+                ),
+                (
+                    "color".into(),
+                    serde_json::json!(format!("#{a:02X}{r:02X}{g:02X}{b:02X}")),
+                ),
+                ("style".into(), serde_json::json!(0)),
+            ]
+            .into_iter()
+            .collect(),
+            keyframes: Default::default(),
+        })
+    }
+}
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Panel {
     #[default]
@@ -113,6 +204,7 @@ enum Panel {
     Fonts,
     Size,
     Color,
+    Caption,
 }
 
 #[derive(Default)]
@@ -142,6 +234,7 @@ pub(super) fn layout(
     size: Vec2,
     color: Color32,
     frame: f32,
+    fps: f32,
 ) -> std::sync::Arc<egui::Galley> {
     let px = (size.y * 0.36).clamp(3., 512.);
     let font = l
@@ -197,7 +290,50 @@ pub(super) fn layout(
         color,
         ..Default::default()
     };
-    if word_gap == 0. {
+    if let Some((style, active)) = l
+        .caption_style
+        .as_ref()
+        .and_then(|s| s.active_at(frame / fps.max(0.001)).map(|a| (s, a)))
+    {
+        // Retain whitespace and logical indices. Only the active word changes color.
+        let mut word = 0;
+        let mut offset = 0;
+        while offset < l.text.len() {
+            let rest = &l.text[offset..];
+            let ws = rest.chars().next().unwrap().is_whitespace();
+            let length = rest
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace() != ws)
+                .map(|(i, _)| i)
+                .unwrap_or(rest.len());
+            let part = &rest[..length];
+            let mut f = format.clone();
+            if ws {
+                if word_gap != 0. {
+                    for ch in part.chars() {
+                        f.extra_letter_spacing =
+                            format.extra_letter_spacing + if ch == ' ' { word_gap } else { 0. };
+                        job.append(ch.encode_utf8(&mut [0; 4]), 0., f.clone());
+                    }
+                } else {
+                    job.append(part, 0., f);
+                }
+            } else {
+                if word == active {
+                    let [r, g, b, a] = style.active_color;
+                    f.color = Color32::from_rgba_unmultiplied(
+                        r,
+                        g,
+                        b,
+                        (a as f32 * color.a() as f32 / 255.).round() as u8,
+                    );
+                }
+                job.append(part, 0., f);
+                word += 1;
+            }
+            offset += length;
+        }
+    } else if word_gap == 0. {
         job.append(&l.text, 0., format);
     } else {
         // Retain a single logical text string and glyph indices for selectors.
@@ -233,7 +369,7 @@ pub fn paint(
     guide: Option<&crate::viewport::paths::Guide>,
     canvas: Vec2,
 ) {
-    let mut galley = layout(p, l, size, color, frame);
+    let mut galley = layout(p, l, size, color, frame, metrics.0);
     let x = l.text_style.alignment.anchor().1 * size.x;
     let center_local = Pos2::new(-x, galley.size().y * 0.5);
     crate::glyph_effects::apply(&mut galley, l, frame, metrics, center_local, guide, canvas);
@@ -434,10 +570,11 @@ pub fn header(ui: &mut egui::Ui, s: &mut EditorState) {
     let box_at =
         |x: f32, w: f32| Rect::from_min_size(a.min + Vec2::X * x, Vec2::new(w, a.height()));
     let unit = if a.width() < 300. { 31. } else { 38. };
-    let font_width = a.width() - unit * 4.5;
+    let font_width = (a.width() - unit * 5.5).max(24.);
     let align = box_at(0., unit);
     let face = box_at(unit, font_width);
     let size = box_at(unit + font_width, unit * 1.5);
+    let caption = box_at(a.width() - unit * 3., unit);
     let swatch = box_at(a.width() - unit * 2., unit);
     let done = box_at(a.width() - unit, unit);
     for (r, on) in [
@@ -445,6 +582,7 @@ pub fn header(ui: &mut egui::Ui, s: &mut EditorState) {
         (face, false),
         (size, panel == Panel::Size),
         (swatch, panel == Panel::Color),
+        (caption, panel == Panel::Caption),
     ] {
         ui.painter().rect_filled(
             r.shrink(1.),
@@ -525,6 +663,24 @@ pub fn header(ui: &mut egui::Ui, s: &mut EditorState) {
             Panel::Color
         };
     }
+    ui.painter().text(
+        caption.center(),
+        Align2::CENTER_CENTER,
+        "CC",
+        theme::font_medium(13.),
+        if panel == Panel::Caption {
+            p.mint
+        } else {
+            p.text
+        },
+    );
+    if click(caption, "Caption styling and word timing") {
+        s.text_ui.panel = if panel == Panel::Caption {
+            Panel::Entry
+        } else {
+            Panel::Caption
+        };
+    }
     let c = done.center();
     ui.painter().add(egui::Shape::line(
         vec![
@@ -563,6 +719,156 @@ fn has_text_name(layer: &Layer) -> bool {
                 .name
                 .strip_prefix("Text ")
                 .is_some_and(|n| n.parse::<u32>().is_ok()))
+}
+
+fn caption_controls(ui: &mut egui::Ui, l: &mut Layer) -> bool {
+    let mut enabled = l.caption_style.is_some();
+    let mut changed = ui.checkbox(&mut enabled, "Caption styling").changed();
+    if enabled && l.caption_style.is_none() {
+        l.caption_style = Some(Default::default());
+        l.color = [255; 4];
+        l.text_style.face = Face::Bold;
+        l.text_style.alignment = Alignment::Center;
+    } else if !enabled {
+        l.caption_style = None;
+        return changed;
+    }
+    let Some(style) = &mut l.caption_style else {
+        return changed;
+    };
+    ui.small("Outlined text • no background • layer-relative timing");
+    changed |= ui
+        .add(
+            egui::Slider::new(&mut style.outline_width, 0. ..=20.)
+                .suffix(" px")
+                .text("Outline"),
+        )
+        .changed();
+    ui.horizontal(|ui| {
+        ui.label("Outline");
+        changed |= ui
+            .color_edit_button_srgba_unmultiplied(&mut style.outline_color)
+            .changed();
+        ui.label("Active word");
+        changed |= ui
+            .color_edit_button_srgba_unmultiplied(&mut style.active_color)
+            .changed();
+    });
+    let words: Vec<_> = l
+        .text
+        .split_whitespace()
+        .take(CaptionStyle::MAX_WORDS + 1)
+        .collect();
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !words.is_empty()
+                    && words.len() <= CaptionStyle::MAX_WORDS
+                    && l.end_sec > l.start_sec,
+                egui::Button::new("Draft even timing"),
+            )
+            .clicked()
+        {
+            let step = (l.end_sec - l.start_sec) / words.len() as f32;
+            style.words = (0..words.len())
+                .map(|i| WordCue {
+                    word_index: i,
+                    start_sec: i as f32 * step,
+                    end_sec: (i + 1) as f32 * step,
+                })
+                .collect();
+            changed = true;
+        }
+        if ui.button("Clear timing").clicked() {
+            style.words.clear();
+            changed = true;
+        }
+    });
+    // A person can author arbitrary cue lists, not only the even-spacing
+    // draft. Choose a word from the exact same index set accepted by MCP.
+    let last_end = style.words.last().map(|c| c.end_sec).unwrap_or(0.);
+    let available_end = (l.end_sec - l.start_sec).min(86400.);
+    if ui
+        .add_enabled(
+            !words.is_empty()
+                && style.words.len() < CaptionStyle::MAX_WORDS
+                && available_end > last_end,
+            egui::Button::new("+ Add cue"),
+        )
+        .clicked()
+    {
+        let word_index = (0..words.len())
+            .find(|i| !style.words.iter().any(|c| c.word_index == *i))
+            .unwrap_or(0);
+        style.words.push(WordCue {
+            word_index,
+            start_sec: last_end,
+            end_sec: (last_end + 0.5).min(available_end),
+        });
+        changed = true;
+    }
+    let mut remove = None;
+    if style.words.is_empty() {
+        ui.small(
+            "No active highlight until word timing is added. Draft timing is not speech alignment.",
+        );
+    } else {
+        ui.small("Adjust Start / End in seconds");
+        for i in 0..style.words.len().min(CaptionStyle::MAX_WORDS) {
+            let prev = if i == 0 {
+                0.
+            } else {
+                style.words[i - 1].end_sec
+            };
+            let next = style
+                .words
+                .get(i + 1)
+                .map(|c| c.start_sec)
+                .unwrap_or(86400.);
+            let cue = &mut style.words[i];
+            let original = cue.clone();
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_id_salt(("caption-word", &l.id, i))
+                    .width((ui.available_width() - 70.).clamp(70., 200.))
+                    .selected_text(words.get(cue.word_index).copied().unwrap_or("Missing word"))
+                    .show_ui(ui, |ui| {
+                        for (index, word) in words.iter().enumerate() {
+                            ui.selectable_value(&mut cue.word_index, index, *word);
+                        }
+                    });
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let max_start = (cue.end_sec - 0.001).max(prev);
+                ui.add(
+                    egui::DragValue::new(&mut cue.start_sec)
+                        .range(prev..=max_start)
+                        .speed(0.01)
+                        .fixed_decimals(3)
+                        .prefix("Start "),
+                );
+                let min_end = (cue.start_sec + 0.001).min(next);
+                ui.add(
+                    egui::DragValue::new(&mut cue.end_sec)
+                        .range(min_end..=next)
+                        .speed(0.01)
+                        .fixed_decimals(3)
+                        .prefix("End "),
+                );
+            });
+            if cue.start_sec >= cue.end_sec {
+                *cue = original.clone();
+            }
+            changed |= *cue != original;
+        }
+    }
+    if let Some(index) = remove {
+        style.words.remove(index);
+        changed = true;
+    }
+    changed
 }
 
 pub fn phone(ui: &mut egui::Ui, s: &mut EditorState) {
@@ -609,6 +915,9 @@ pub fn phone(ui: &mut egui::Ui, s: &mut EditorState) {
         response.request_focus();
     }
     if response.changed() {
+        if let Some(style) = &mut l.caption_style {
+            style.words.clear();
+        }
         if auto_name {
             l.name = text_name(&l.text);
         }
@@ -618,6 +927,22 @@ pub fn phone(ui: &mut egui::Ui, s: &mut EditorState) {
         s.text_ui.panel = Panel::Entry;
     }
     match panel {
+        Panel::Caption => {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(view.shrink(6.)), |ui| {
+                egui::Frame::new()
+                    .fill(p.card)
+                    .inner_margin(8.)
+                    .show(ui, |ui| {
+                        ui.set_width((view.width() - 28.).max(1.));
+                        egui::ScrollArea::vertical()
+                            .id_salt("caption-controls-phone")
+                            .max_height((view.height() * 0.55).max(80.))
+                            .show(ui, |ui| {
+                                changed |= caption_controls(ui, s.selected_mut().unwrap());
+                            });
+                    });
+            });
+        }
         Panel::Color => {
             let size = Vec2::new(
                 (a.width() * 0.78).clamp(245., 340.).min(a.width()),
@@ -707,8 +1032,13 @@ pub fn wide(ui: &mut egui::Ui, s: &mut EditorState) {
                 .desired_rows(3),
         )
         .changed();
-    if changed && auto_name {
-        l.name = text_name(&l.text);
+    if changed {
+        if let Some(style) = &mut l.caption_style {
+            style.words.clear();
+        }
+        if auto_name {
+            l.name = text_name(&l.text);
+        }
     }
     let old = l.text_style;
     ui.horizontal(|ui| {
@@ -757,6 +1087,12 @@ pub fn wide(ui: &mut egui::Ui, s: &mut EditorState) {
         }
     });
     changed |= l.text_style != old;
+    ui.separator();
+    egui::CollapsingHeader::new("Caption styling and word timing")
+        .default_open(l.caption_style.is_some())
+        .show(ui, |ui| {
+            changed |= caption_controls(ui, l);
+        });
     let mut pt = points(l, h);
     if ui
         .add(egui::Slider::new(&mut pt, 4.0..=288.).suffix("pt"))

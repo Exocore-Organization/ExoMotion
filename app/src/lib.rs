@@ -8,6 +8,7 @@ mod custom_effects;
 #[cfg(not(target_os = "android"))]
 pub mod desktop_delta;
 mod effect_menu;
+mod elevenlabs;
 mod export;
 mod fonts;
 mod frame_cache;

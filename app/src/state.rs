@@ -136,6 +136,8 @@ pub struct Layer {
     pub text: String,
     #[serde(default)]
     pub text_style: crate::text_tool::Style,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption_style: Option<crate::text_tool::CaptionStyle>,
     pub effects: Vec<Effect>,
     pub strokes: Vec<LayerStroke>,
     #[serde(default)]
@@ -1154,6 +1156,7 @@ impl Layer {
             shape: shape.into(),
             text: "Text".to_owned(),
             text_style: Default::default(),
+            caption_style: None,
             effects: Vec::new(),
             strokes: Vec::new(),
             source: None,
@@ -1266,6 +1269,7 @@ pub enum InspectorTab {
     Browser,
     Info,
     Add,
+    Rig,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -1397,6 +1401,7 @@ pub struct EditorState {
     pub status: Option<String>,
     pub dirty: bool,
     pub(crate) media_browser: crate::media::Browser,
+    pub(crate) voice_panel: crate::elevenlabs::ui::Panel,
     pub(crate) save_element: bool,
     damaged_layers: bool,
 }
@@ -1623,6 +1628,7 @@ impl EditorState {
             status: metadata_warning,
             dirty: false,
             media_browser: Default::default(),
+            voice_panel: Default::default(),
             save_element: false,
             damaged_layers,
         }

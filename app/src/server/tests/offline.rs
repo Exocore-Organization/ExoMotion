@@ -528,6 +528,7 @@ fn mcp_all_tools_over_http() {
             !super::custom_fx::handles(name)
                 && !super::story_assets::handles(name)
                 && !super::exojoint::handles(name)
+                && !super::voice::handles(name) // exercised without external credits by voice::tests
                 && (!super::templates::handles(name) || *name == "template_list")
         })
         .collect();
@@ -1823,7 +1824,13 @@ fn task_skills_execute_against_isolated_mcp_projects() {
             // and immutable series workflows with isolated real fixtures.
             if matches!(
                 skill.topic,
-                "templates" | "story_assets" | "rig2d" | "exojoint"
+                "templates"
+                    | "story_assets"
+                    | "rig2d"
+                    | "exojoint"
+                    | "elevenlabs"
+                    | "animation_director"
+                    | "advanced_shaders"
             ) {
                 let catalog = tool_catalog();
                 for line in skill.body.lines().filter(|line| line.starts_with('{')) {
@@ -1983,6 +1990,9 @@ fn studio_workflow(tool: &mut impl FnMut(&'static str, Value) -> Value) {
         "project_create",
         json!({"title":"Studio","width":96,"height":96,"fps":24}),
     )["id"];
+    let shader_capabilities = tool("scene_shader_capabilities", json!({}));
+    assert_eq!(shader_capabilities["finish"]["wgsl"], true);
+    assert!(shader_capabilities["gpu"]["available"].is_boolean());
     let capabilities = tool("import_capabilities_get", json!({}));
     assert_eq!(
         capabilities["source_bytes"],

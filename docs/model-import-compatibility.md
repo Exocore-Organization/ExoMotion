@@ -11,12 +11,9 @@ The independent Roblox companion budget remains unchanged.
 
 GLB/glTF recognizes texture-transform and common appearance-only
 extensions, triangle strips and fans, mesh quantization, validated sparse
-accessors and vertex colors (averaged into each native face). Known visual
-extensions that the flat-color renderer cannot reproduce are reported in
-the import note. Required geometry compression (Draco/Meshopt), points/lines,
+accessors and vertex colors (averaged into each native face). Known visual extensions not implemented by the native renderer are reported in the import note. Required geometry compression (Draco/Meshopt), points/lines,
 unknown required extensions, and malformed inputs remain explicit failures.
-The renderer still does not import texture/UV shading, full PBR/material
-graphs, transparency, weighted rigs or source animation clips.
+Core embedded base-color textures (PNG/JPEG/WebP), UV0/UV1, supported texture transforms, authored normals, scalar roughness/metallic approximations, scalar emissive factor/strength (capped at 4), and alpha cutouts are retained. Rigid node origins and mesh parent links are retained; weighted skinning and source animation clips are distinct unsupported capabilities. Native texture axes are capped at 2048, encoded bytes at 16 MiB per texture, and decoded+encoded texture budget at 48 MiB per scene. External image URLs, full PBR/material graphs, normal/metallic/roughness/occlusion/emission maps, IBL, source lights and arbitrary alpha blending remain outside the supported subset.
 
 The Android native BLEND decoder is a bounded static mesh reader, not
 Blender itself. It cannot evaluate arbitrary modifiers, scripts, node graphs,
@@ -57,5 +54,5 @@ Verified on Linux x86_64 with Rust 1.101.0 and FFmpeg:
   preserved all 78,978 triangles and 10 objects, with no simplification.
   Camera animation, save/reopen, editable ZIP import, and 24-frame 480x480
   H.264 MP4 succeeded. Tested process peak RSS 72,642,560 bytes
-  (~69.3 MiB). Native preview intentionally omits texture appearance.
+  (~69.3 MiB). That historical v1.1.5 preview omitted texture appearance; the native texture update has its own regression tests.
   The source asset is not included in this patch.

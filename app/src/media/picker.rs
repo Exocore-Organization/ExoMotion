@@ -46,6 +46,22 @@ impl Picker {
         result.transpose()
     }
 
+    pub(super) fn template_model(&mut self, ctx: &egui::Context, id: String, path: String) {
+        if self.busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result =
+                std::panic::catch_unwind(|| crate::server::template_cached_model_open(&id, &path))
+                    .unwrap_or_else(|_| Err("Unable to read downloaded template model".into()))
+                    .map(|(name, model)| Some(Pick::Model(name, model)));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
     pub(super) fn model(&mut self, ctx: &egui::Context) {
         if self.busy() {
             return;

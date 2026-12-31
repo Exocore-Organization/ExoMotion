@@ -34,7 +34,7 @@ impl Default for Palette {
 }
 type Rgb = [u8; 3];
 
-/// Local geometry stays within ±0.45: this is also the native archive's bound.
+/// Local starter geometry stays within ±0.45 for compatibility with older archives.
 /// Placement of the completed group uses its transform instead of baking vertices.
 #[derive(Clone, Copy)]
 struct Place {

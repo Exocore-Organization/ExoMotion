@@ -3,34 +3,239 @@
   "title": "ExoMotion template repository catalog v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "templates"],
+  "required": [
+    "schemaVersion",
+    "templates"
+  ],
   "properties": {
-    "schemaVersion": {"const": 1},
+    "schemaVersion": {
+      "const": 1
+    },
     "templates": {
       "type": "array",
       "maxItems": 256,
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "name", "description", "author", "version", "folder", "thumbnail", "project", "skills", "archive", "sha256", "sizeBytes"],
+        "required": [
+          "id",
+          "name",
+          "description",
+          "author",
+          "version",
+          "folder",
+          "thumbnail",
+          "project",
+          "skills",
+          "sizeBytes"
+        ],
         "properties": {
-          "id": {"$ref":"#/$defs/component"},
-          "name": {"type":"string","minLength":1,"maxLength":120},
-          "description": {"type":"string","minLength":1,"maxLength":800},
-          "author": {"type":"string","minLength":1,"maxLength":120},
-          "version": {"type":"string","pattern":"^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$","maxLength":64},
-          "folder":{"$ref":"#/$defs/component"},
-          "thumbnail":{"allOf":[{"$ref":"#/$defs/component"},{"pattern":"\\.(png|jpeg|jpg|webp)$"}]},
-          "project":{"allOf":[{"$ref":"#/$defs/component"},{"pattern":"\\.zip$"}]},
-          "skills":{"allOf":[{"$ref":"#/$defs/component"},{"pattern":"\\.md$"}]},
-          "archive":{"allOf":[{"$ref":"#/$defs/component"},{"pattern":"\\.zip$"}]},
-          "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
-          "sizeBytes":{"type":"integer","minimum":1,"maximum":67108864}
-        }
+          "id": {
+            "$ref": "#/$defs/component"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 800
+          },
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+            "maxLength": 64
+          },
+          "folder": {
+            "$ref": "#/$defs/component"
+          },
+          "thumbnail": {
+            "$ref": "#/$defs/relativePath"
+          },
+          "project": {
+            "$ref": "#/$defs/relativePath"
+          },
+          "skills": {
+            "$ref": "#/$defs/relativePath"
+          },
+          "archive": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/component"
+              },
+              {
+                "pattern": "\\.zip$"
+              }
+            ]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 67108864
+          },
+          "format": {
+            "enum": [
+              "zip",
+              "folder"
+            ],
+            "default": "zip"
+          },
+          "files": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 515,
+            "items": {
+              "$ref": "#/$defs/fileDescriptor"
+            }
+          },
+          "assetIndex": {
+            "$ref": "#/$defs/fileDescriptor"
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "format"
+              ],
+              "properties": {
+                "format": {
+                  "const": "folder"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "files"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "archive"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "sha256"
+                    ]
+                  }
+                ]
+              },
+              "properties": {
+                "project": {
+                  "pattern": "(^|/)project\\.xml$"
+                },
+                "thumbnail": {
+                  "pattern": "\\.(png|jpg|jpeg|webp)$"
+                },
+                "skills": {
+                  "pattern": "\\.md$"
+                }
+              }
+            },
+            "else": {
+              "required": [
+                "archive",
+                "sha256"
+              ],
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "files"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "assetIndex"
+                    ]
+                  }
+                ]
+              },
+              "properties": {
+                "project": {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/component"
+                    },
+                    {
+                      "pattern": "\\.zip$"
+                    }
+                  ]
+                },
+                "thumbnail": {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/component"
+                    },
+                    {
+                      "pattern": "\\.(png|jpg|jpeg|webp)$"
+                    }
+                  ]
+                },
+                "skills": {
+                  "allOf": [
+                    {
+                      "$ref": "#/$defs/component"
+                    },
+                    {
+                      "pattern": "\\.md$"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ]
       }
     }
   },
-  "$defs":{
-    "component":{"type":"string","minLength":1,"maxLength":100,"pattern":"^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9_-])?$"}
+  "$defs": {
+    "component": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100,
+      "pattern": "^[A-Za-z0-9]([A-Za-z0-9_.-]*[A-Za-z0-9_-])?$"
+    },
+    "relativePath": {
+      "type": "string",
+      "maxLength": 240,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9][A-Za-z0-9_.-]*){0,7}$"
+    },
+    "fileDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "sizeBytes",
+        "sha256"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/relativePath"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
   }
 }

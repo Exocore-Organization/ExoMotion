@@ -1,6 +1,6 @@
 //! Camera and transform edits share the same immutable mesh. Large worlds use
 //! a versioned, lossless stream to avoid millions of JSON and XML nodes.
-use super::{Face, MAX_SCENE_FACES, MAX_TRIANGLES};
+use super::{Face, MAX_AUTHORED_VERTEX, MAX_SCENE_FACES, MAX_TRIANGLES};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Serialize, Serializer};
 use std::{
@@ -98,7 +98,7 @@ impl Mesh {
             for v in tri.iter_mut().flatten() {
                 reader.read_exact(&mut word)?;
                 *v = f32::from_le_bytes(word);
-                if !v.is_finite() || v.abs() > 0.45 {
+                if !v.is_finite() || v.abs() > MAX_AUTHORED_VERTEX {
                     return Err(invalid());
                 }
             }

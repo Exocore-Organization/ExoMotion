@@ -1,5 +1,7 @@
 //! Project-scoped edits. Prepare off the shared document lock, then compare
 //! revisions and persist exactly once, even for a multi-track edit.
+#[cfg(test)]
+mod cinematic_tests;
 mod jobs;
 use super::*;
 use crate::{
@@ -43,6 +45,8 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool("model_library_open","Insert a saved model by model name or append to layer_id.",&["project_id","model"],library),
         tool("model_export_exomodel","Download this native scene mesh, objects and object tracks through export_download. Use project_export ZIP for the layer camera, markers and project.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"part":part})),
         tool("project_contact_sheet","Inspect up to 12 native composition frames as one PNG in row order without moving the playhead.",&["project_id","frames"],json!({"project_id":text,"frames":{"type":"array","minItems":1,"maxItems":12,"items":frame},"tile_size":{"type":"integer","minimum":64,"maximum":384}})),
+        tool("scene_shader_presets","List exact editable procedural surface and scene-light presets shared by native Studio controls and MCP. Apply returned settings via scene3d_edit.",&[],json!({})),
+        tool("scene_shader_capabilities","Read actual native surface/look/finish support and GPU adapter readiness. GPU finishing is optional and falls back to base native rendering when unavailable.",&[],json!({})),
         tool("import_capabilities_get","Native 3D formats, upload and geometry limits, disk availability, material omissions and supported Studio operations.",&[],json!({})),
         tool("model_upload_status","Check a temporary model media_upload or release it with cancel=true.",&["upload_id"],json!({"upload_id":text,"cancel":{"type":"boolean"}})),
         tool("model_import_status","Poll a background import or preflight. Request cancellation before commit using cancel=true. Only the finished result confirms insertion.",&["job_id"],json!({"job_id":text,"cancel":{"type":"boolean"}})),
@@ -52,7 +56,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
         tool("scene3d_create","Create a native Studio layer with a cube (default), character, or seed=actions to start directly with text, extrusion or mesh. Optionally apply actions. end_frame is exclusive.",&["project_id"],create),
         tool("scene3d_list","List nested 3D layers and geometry counts, plus revision for conditional writes.",&["project_id"],query),
         tool("scene3d_get","Read evaluated transforms and camera at an absolute project frame. Include part index to get its keys and source bounds. Refresh indices after structural edits.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"frame":frame,"part":{"type":"integer","minimum":0,"maximum":255}})),
-        tool("scene3d_edit","Apply 1–128 ordered Studio actions atomically. Read skill_read topic scene3d for fields, native curves and examples. validate_only discards the result.",&["project_id","layer_id","actions"],json!({"project_id":text,"layer_id":text,"revision":text,"actions":actions(),"validate_only":{"type":"boolean"}})),
+        tool("scene3d_edit","Apply 1–128 ordered Studio actions atomically, including planar_ik, camera_track, look (cinematic cast shadows/haze), and material (procedural surface detail). Read skill_read topic scene3d for fields, native curves and examples. validate_only discards the result.",&["project_id","layer_id","actions"],json!({"project_id":text,"layer_id":text,"revision":text,"actions":actions(),"validate_only":{"type":"boolean"}})),
         tool("media3d_import","Append a saved media asset or completed media upload as a flat image, looping GIF or silent MP4 in a native scene. Use audio_track_add separately.",&["project_id","layer_id"],json!({"project_id":text,"layer_id":text,"revision":text,"frame":frame,"replace_part":part,"asset_id":text,"upload_id":text,"name":text})),
         tool("scene3d_history","Undo or redo a Studio MCP commit. History is bounded and expires on intervening edits or project changes.",&["project_id","revision","action"],json!({"project_id":text,"revision":text,"action":{"type":"string","enum":["undo","redo"]}})),
     ];
@@ -60,7 +64,7 @@ static TOOLS: LazyLock<Vec<Value>> = LazyLock::new(|| {
     tools
 });
 fn actions() -> Value {
-    json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["transform","camera","aspect","mesh","key","marker","rename","visible","color","light","pivot","parent","arrange","copy_pose","group","ungroup","delete","duplicate","cube","character","text","split_letters","extrude","media_start","fit"]}}}})
+    json!({"type":"array","minItems":1,"maxItems":128,"items":{"type":"object","required":["op"],"properties":{"op":{"type":"string","enum":["transform","camera","camera_track","aspect","mesh","key","marker","rename","visible","color","light","look","practical_light","finish","material","imported_surface","planar_reflection","pivot","parent","arrange","planar_ik","copy_pose","group","ungroup","delete","duplicate","cube","character","text","split_letters","extrude","media_start","fit"]}}}})
 }
 pub(super) fn handles(name: &str) -> bool {
     TOOLS.iter().any(|t| t["name"] == name)
@@ -340,11 +344,17 @@ fn run(name: &str, a: &Value, job: Option<&str>) -> Result<Value, String> {
             models.sort();
             return Ok(json!({"seeds":["cube","character"],"saved":models,"truncated":truncated}));
         }
+        "scene_shader_presets" => return Ok(crate::spatial::shader_presets()),
+        "scene_shader_capabilities" => {
+            return Ok(
+                json!({"gpu":crate::spatial::shader_info(),"native_surface":{"procedural_noise":true,"procedural_normal":true,"procedural_roughness":true,"specular":true,"fresnel_rim":true,"artist_scatter_approximation":true,"procedural_caustics":true,"emission":true,"imported_uv_pbr_maps":false,"imported_base_color_texture":true,"imported_authored_normals":true,"imported_alpha_mask":true,"imported_emissive_factor_strength":true,"imported_scalar_metallic_roughness_approximation":true},"look":{"directional_soft_pcf":true,"contact_shading":true,"practical_color_fill":true,"mirrored_geometry_planar_reflections":true,"reflected_media_planes":false,"max_planar_receivers":2},"finish":{"wgsl":true,"depth_ao":true,"depth_of_field":true,"distance_fog":true,"view_local_unshadowed_volume_steps":8,"hdr_emission_bloom":true,"aces_fit":true,"physical_shadowed_volume":false},"default":"legacy/native until enabled; unavailable GPU leaves CPU base renderer"}),
+            );
+        }
         "import_capabilities_get" => {
             let memory = exomotion_health::Memory::sample();
             return Ok(
                 json!({"formats":["glb","gltf","obj","fbx","blend","rbxl","rbxlx","rbxm","rbxmx","rblx","zip (Roblox)","exomodel"],
-            "supported_material_extensions":["KHR_materials_pbrSpecularGlossiness"],"accepted_visual_extensions":["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_unlit","KHR_materials_transmission","KHR_materials_ior","KHR_texture_basisu","EXT_texture_webp","MSFT_texture_dds"],"supported_geometry_extensions":["KHR_mesh_quantization"],"gltf_primitives":["triangles","triangle_strip","triangle_fan"],"gltf_sparse_accessors":true,"materials":"Base RGB or diffuse factor only. Known appearance-only extensions are accepted with explicit import notes; no PBR, textures or rig import.",
+            "supported_material_extensions":["KHR_materials_pbrSpecularGlossiness (diffuse factor only)","KHR_texture_transform","KHR_materials_unlit","KHR_materials_emissive_strength"],"accepted_visual_extensions":["KHR_texture_transform","KHR_materials_emissive_strength","KHR_materials_unlit","KHR_materials_transmission","KHR_materials_ior","KHR_texture_basisu","EXT_texture_webp","MSFT_texture_dds"],"supported_geometry_extensions":["KHR_mesh_quantization"],"gltf_primitives":["triangles","triangle_strip","triangle_fan"],"gltf_sparse_accessors":true,"materials":"Embedded base-color PNG/JPEG/WebP UV textures, UV transform, authored normals, alpha masks, scalar emissive factor/strength (capped at 4), and approximate scalar metallic/roughness. Vertex RGB is triangle averaged. External image URIs, PBR texture maps, alpha blend, IBL, source lighting, and rigs/animation are omitted. Native procedural material overrides imported appearance.","native_material_patterns":["wood","fabric","plaster","stone","grass","water"],"native_smooth_lighting_triangle_limit":65536,"native_cinematic_look":{"world_anchored_directional_cast_shadows":true,"depth_contact_shading":true,"depth_haze":true,"color_grade":true,"animated_local_color_fill":true,"planar_reflections":{"method":"actual mirrored solid geometry clipped to planar receiver","max_receivers":2,"media_plane_reflection":false},"point_light_cast_shadows":false,"transparent_plane_shadow_casting":false,"imported_uv_pbr":false,"imported_base_color_uv":true,"imported_authored_normals":true,"imported_alpha_mask":true,"imported_emissive_factor_strength":true},
             "upload":"media_upload","process_rss_bytes":memory.resident,"process_peak_bytes":memory.peak,"chunk_bytes":transfer::CHUNK,"stage_bytes":spatial::import::MODEL_BYTES,"source_bytes":spatial::import::STANDARD_BYTES,
             "triangles_per_standard_model":spatial::import::STANDARD_TRIANGLES,"roblox_companion_bytes":spatial::import::MAX_BYTES,"roblox_companion_triangles":spatial::MAX_TRIANGLES,"gltf_source_bytes":spatial::import::GLTF_BYTES,"gltf_triangles_scene_capacity":spatial::import::GLTF_TRIANGLES,"gltf_memory_budget":"Adaptive available-RAM guard; native scene and transfer bounds still apply.","scene_tracks":256,"files":16,"available_disk_bytes":exports::available(),"available_memory_bytes":memory.available,"actions":actions()["items"]["properties"]["op"]["enum"],"procedural_presets":bridge::PRESETS,"platform":std::env::consts::OS}),
             );

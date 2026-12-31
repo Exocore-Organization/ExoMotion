@@ -36,6 +36,9 @@ pub(crate) enum Action {
         frame: Option<i64>,
         curve: Option<Curve>,
     },
+    CameraTrack {
+        track: super::camera_track::Track,
+    },
     Key {
         part: Option<usize>,
         frame: i64,
@@ -60,6 +63,31 @@ pub(crate) enum Action {
     Light {
         direction: Option<Point>,
     },
+    Look {
+        settings: Option<crate::spatial::look::Look>,
+    },
+    PracticalLight {
+        settings: Option<crate::spatial::practical::Settings>,
+        frame: Option<i64>,
+        power: Option<f32>,
+    },
+    Finish {
+        settings: Option<crate::spatial::shader_finish::Settings>,
+    },
+    PlanarReflection {
+        part: usize,
+        settings: Option<crate::spatial::reflection::Reflection>,
+    },
+    Material {
+        part: usize,
+        settings: Option<crate::spatial::material::Material>,
+    },
+    ImportedSurface {
+        part: usize,
+        region: usize,
+        metallic: Option<f32>,
+        roughness: Option<f32>,
+    },
     Pivot {
         part: usize,
         point: Point,
@@ -73,6 +101,17 @@ pub(crate) enum Action {
         axis: Axis,
         mode: Arrangement,
         frame: Option<i64>,
+    },
+    PlanarIk {
+        upper: usize,
+        lower: usize,
+        end: usize,
+        axis: super::rig::JointAxis,
+        target: Point,
+        bend: i8,
+        frame: i64,
+        end_rotation: Option<f32>,
+        curve: Option<Curve>,
     },
     CopyPose {
         from: usize,
@@ -186,7 +225,7 @@ pub(crate) fn extract(model: &Model, part: Option<usize>) -> Result<Model, Strin
     }
 }
 pub(crate) fn stats(m: &Model) -> Value {
-    json!({"triangles":m.faces.len(),"objects":m.parts.len(),"media":m.surfaces().count(),"import_note":m.import_note})
+    json!({"triangles":m.faces.len(),"objects":m.parts.len(),"media":m.surfaces().count(),"import_note":m.import_note,"import_normalization":m.import_normalization,"imported_textures":m.textures.len(),"imported_surface_regions":m.parts.iter().map(|p|p.imported.len()).sum::<usize>()})
 }
 pub(crate) fn inspect(
     s: &EditorState,
@@ -200,12 +239,13 @@ pub(crate) fn inspect(
     if let Some(i) = part {
         st.pick(i)?;
     }
-    let world = st.model.transforms(None);
+    let world = st.model.at_time(st.seq.time(), false);
     let hidden = st.model.group_styles().0;
     let tracks=st.model.parts.iter().enumerate().filter(|(i,_)|part.is_none_or(|p|p==*i)).map(|(i,p)|{
         let mut row=json!({"part":i,"name":p.name,"parent":p.parent,"group":p.group,"owner":p.owner,
         "world_pivot":world[i].point(p.pivot),"pivot":p.pivot,"position":p.offset,"rotation":p.angles,"scale":p.scale,"visible":!p.hidden,"visible_in_scene":!p.hidden&&!hidden[i],
-        "color_override":p.color,"font":p.face.as_deref().map(|f|match f.as_str(){"Inter"|"Lora"|"Mono"=>f.as_str(),_=>"custom"}),"text":p.text,"key_count":p.keys.len(),"triangles":st.model.end(i)-p.start});
+        "color_override":p.color,"material":p.material,"reflection":p.reflection,"reflection_supported":st.model.shot.is_none()&&st.model.planar_receiver(i),"material_supported":st.model.shot.is_none()&&!p.group&&p.surface.is_none(),"smooth_supported":st.model.shot.is_none()&&!p.group&&p.surface.is_none()&&st.model.end(i)-p.start<=65_536,"font":p.face.as_deref().map(|f|match f.as_str(){"Inter"|"Lora"|"Mono"=>f.as_str(),_=>"custom"}),"text":p.text,"key_count":p.keys.len(),"triangles":st.model.end(i)-p.start});
+        if !p.imported.is_empty(){row["imported_surfaces"]=json!(p.imported.iter().enumerate().map(|(region,r)|json!({"region":region,"triangles":r.count,"textured":r.texture.is_some(),"authored_normals":r.normals.is_some(),"metallic":r.metallic,"roughness":r.roughness,"alpha_cutoff":r.cutoff,"unlit":r.unlit})).collect::<Vec<_>>());}
         if let Some(surface)=&p.surface{row["media"]=json!({"size":surface.size,"start":surface.start,"duration_ms":surface.duration_ms,"silent":true});}
         if part.is_some(){
             row["keys"]=st.track(&p.keys);
@@ -231,7 +271,7 @@ pub(crate) fn inspect(
         row
     }).collect::<Vec<_>>();
     Ok(
-        json!({"layer_id":st.target,"stats":stats(&st.model),"parts":tracks,"light":st.model.light,
+        json!({"layer_id":st.target,"stats":stats(&st.model),"parts":tracks,"light":st.model.light,"look":st.model.look,"finish":st.model.finish,"finish_last_render":crate::spatial::shader_finish::last_report(),"look_supported":st.model.shot.is_none(),"practical_light":st.model.practical.as_ref().map(|l|json!({"settings":l.settings,"power":l.sample(st.seq.time()),"keys":l.keys.iter().map(|k|json!({"frame":st.seq.at(k.time),"power":k.power})).collect::<Vec<_>>()})),
         "frame":st.seq.frame,"first_frame":st.seq.first,"last_frame":st.seq.last,"fps":st.seq.fps,
         "markers":s.markers.iter().map(|t|s.frame(*t)).collect::<Vec<_>>(),
         "camera":{"frame_size":st.views.project,"position":st.seq.position,"eye":st.seq.eye,"rotation":[st.pose[0],st.pose[1],st.seq.roll],"lens":st.pose[2],"keys":st.track(&st.seq.camera_keys)}}),
@@ -435,7 +475,7 @@ impl Studio {
                     return Err("Provide vertices and at least one indexed triangle".into());
                 }
                 for v in &vertices {
-                    bounded(*v, -1., 1.)?;
+                    bounded(*v, -MAX_AUTHORED_VERTEX, MAX_AUTHORED_VERTEX)?;
                 }
                 for ids in triangles {
                     if ids.iter().any(|&i| i >= vertices.len())
@@ -465,6 +505,7 @@ impl Studio {
                         p.start = p.start - (end - start) + n;
                     }
                     self.model.parts[i].name = name;
+                    self.model.parts[i].imported.clear();
                 } else {
                     mesh.parts.push(Part::new(0, &name));
                     mesh.centers()?;
@@ -515,6 +556,9 @@ impl Studio {
                     self.pose[2] = bounded([v], -1000., 1000.)?[0];
                 }
                 self.commit_key(frame, curve)?;
+            }
+            CameraTrack { track } => {
+                self.author_camera_track(&track)?;
             }
             Key {
                 part,
@@ -580,6 +624,128 @@ impl Studio {
                     return Err("Use a nonzero light direction".into());
                 }
                 self.model.light = direction.map(|v| bounded(v, -1., 1.)).transpose()?;
+            }
+            Look { settings } => {
+                if self.model.shot.is_some() {
+                    return Err("Cinematic look applies to native editable mesh scenes, not imported sampled shot cameras".into());
+                }
+                self.model.look = settings
+                    .map(crate::spatial::look::Look::validate)
+                    .transpose()?;
+            }
+            PracticalLight {
+                settings,
+                frame,
+                power,
+            } => {
+                if self.model.shot.is_some() {
+                    return Err("Practical light requires a native editable mesh scene".into());
+                }
+                if let Some(settings) = settings {
+                    let settings = settings.validate()?;
+                    self.model
+                        .practical
+                        .get_or_insert_with(Default::default)
+                        .settings = settings;
+                }
+                match (frame, power) {
+                    (Some(frame), Some(power)) => {
+                        self.go(frame)?;
+                        let time = self.seq.time();
+                        self.model
+                            .practical
+                            .as_mut()
+                            .ok_or("Configure the practical light before setting a key")?
+                            .key(time, power)?;
+                    }
+                    (None, None) => {
+                        if settings.is_none() {
+                            self.model.practical = None;
+                        }
+                    }
+                    _ => {
+                        return Err(
+                            "Provide both frame and power to set a practical-light intensity key"
+                                .into(),
+                        )
+                    }
+                }
+            }
+            Finish { settings } => {
+                if settings.is_some() && self.model.shot.is_some() {
+                    return Err("Advanced finish requires native editable mesh rendering".into());
+                }
+                self.model.finish = settings
+                    .map(crate::spatial::shader_finish::Settings::validate)
+                    .transpose()?;
+            }
+            PlanarReflection { part, settings } => {
+                self.pick(part)?;
+                if settings.is_some() {
+                    if self.model.shot.is_some() || !self.model.planar_receiver(part) {
+                        return Err("Planar reflection requires a separate coplanar solid mesh receiver (not a cube, group, or media plane).".into());
+                    }
+                    if self.model.parts[part].reflection.is_none()
+                        && self
+                            .model
+                            .parts
+                            .iter()
+                            .filter(|p| p.reflection.is_some())
+                            .count()
+                            >= crate::spatial::reflection::MAX_RECEIVERS
+                    {
+                        return Err("Two actual planar reflection receivers are supported per scene. Disable another receiver first.".into());
+                    }
+                }
+                self.model.parts[part].reflection = settings
+                    .map(crate::spatial::reflection::Reflection::validate)
+                    .transpose()?;
+            }
+            Material { part, settings } => {
+                self.pick(part)?;
+                if self.model.shot.is_some()
+                    || self.model.parts[part].group
+                    || self.model.parts[part].surface.is_some()
+                {
+                    return Err(
+                        "Procedural materials require a solid mesh part in a native editable scene"
+                            .into(),
+                    );
+                }
+                if settings.is_some_and(|m| m.smooth)
+                    && self.model.end(part) - self.model.parts[part].start > 65_536
+                {
+                    return Err("Smooth lighting supports parts up to 65,536 triangles. Use flat procedural material for larger parts or split them into editable objects.".into());
+                }
+                self.model.parts[part].material = settings
+                    .map(crate::spatial::material::Material::validate)
+                    .transpose()?;
+            }
+            ImportedSurface {
+                part,
+                region,
+                metallic,
+                roughness,
+            } => {
+                self.pick(part)?;
+                let p = &mut self.model.parts[part];
+                if p.material.is_some() {
+                    return Err("Disable procedural material override first".into());
+                }
+                let r = p
+                    .imported
+                    .get_mut(region)
+                    .ok_or("Unknown imported surface region")?;
+                let valid = |v: f32| v.is_finite() && (0. ..=1.).contains(&v);
+                if metallic.is_some_and(|v| !valid(v)) || roughness.is_some_and(|v| !valid(v)) {
+                    return Err("Metallic and roughness must be 0–1".into());
+                }
+                if let Some(v) = metallic {
+                    r.metallic = v;
+                }
+                if let Some(v) = roughness {
+                    r.roughness = v;
+                }
             }
             Pivot { part, point } => {
                 self.pick(part)?;
@@ -658,6 +824,31 @@ impl Studio {
                         bounded([low + (high - low) * factor - p.pivot[axis]], -1., 1.)?[0];
                     self.commit_key(frame, None)?;
                 }
+            }
+            PlanarIk {
+                upper,
+                lower,
+                end,
+                axis,
+                target,
+                bend,
+                frame,
+                end_rotation,
+                curve,
+            } => {
+                self.planar_ik(
+                    super::rig::IkTarget {
+                        upper,
+                        lower,
+                        end,
+                        axis,
+                        target,
+                        bend,
+                        frame,
+                        end_rotation,
+                    },
+                    curve.map(curve_ok).transpose()?,
+                )?;
             }
             Group { parts } => {
                 if parts.len() < 2 {
@@ -787,13 +978,8 @@ impl Studio {
                 Arc::make_mut(surface).start = self.seq.time();
             }
             Fit => {
-                if self
-                    .model
-                    .parts
-                    .iter()
-                    .any(|p| p.parent.is_some() || !p.keys.is_empty())
-                {
-                    return Err("Use Fit before parenting or animating".into());
+                if self.model.parts.iter().any(|p| !p.keys.is_empty()) {
+                    return Err("Use Fit before animating".into());
                 }
                 self.fit_objects();
             }

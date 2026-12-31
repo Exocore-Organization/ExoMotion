@@ -11253,7 +11253,13 @@ mod editor_checks {
                     if editing && workspace == theme::WorkspaceTheme::Exocore {
                         use crate::mobile::ExocoreView;
                         let view=match page {"timeline"=>ExocoreView::Timeline,"properties"=>ExocoreView::Properties,"insert"=>ExocoreView::Insert,_=>ExocoreView::Canvas};
-                        if size.x<500. { crate::mobile::select_exocore_view(&ctx,app.editor.as_mut().unwrap(),view); }
+                        if size.x<500. {
+                            let st=app.editor.as_mut().unwrap();
+                            // Start with a stable selection as after an actual frame;
+                            // opening Canvas must not be overridden by first-selection sync.
+                            app.inspector_selection=st.selected_layer.clone();
+                            crate::mobile::select_exocore_view(&ctx,st,view);
+                        }
                         else if page=="insert" {let st=app.editor.as_mut().unwrap();st.tab=InspectorTab::Add;st.inspector_open=true;app.inspector_selection=st.selected_layer.clone();}
                     }
                     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
@@ -11274,6 +11280,12 @@ mod editor_checks {
                             }
                         }
                         if i == 5 {
+                            if editing && workspace == theme::WorkspaceTheme::Exocore && size.x < 500. {
+                                use crate::mobile::ExocoreView;
+                                let expected = match page {"timeline"=>ExocoreView::Timeline,"properties"=>ExocoreView::Properties,"insert"=>ExocoreView::Insert,_=>ExocoreView::Canvas};
+                                let key=egui::Id::unique(("exocore-workbench-tab",&app.editor.as_ref().unwrap().project.id));
+                                assert_eq!(ctx.data(|d|d.get_temp::<ExocoreView>(key)),Some(expected),"capture must display the requested tab");
+                            }
                             let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
                             let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
                             exomotion_raster::compose(&mut pixels, [0,0,0,255], &meshes, &textures).unwrap();

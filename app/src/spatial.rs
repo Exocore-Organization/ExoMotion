@@ -31,6 +31,8 @@ pub(crate) use studio::{
     kit::{encode, save_library},
 };
 pub(crate) use studio::{edit, menu, open_import, workspace, FlyControls, Studio};
+#[cfg(test)]
+pub(crate) use studio::qa_open_character;
 /// Discover the exact same editable values exposed by the human Studio preset controls.
 pub(crate) fn shader_presets() -> serde_json::Value {
     let materials: Vec<_> = material::Material::PRESET_NAMES

@@ -11226,6 +11226,62 @@ mod editor_checks {
     }
 
     #[test]
+    fn workspace_native_3d_previews_and_commit() {
+        use std::{collections::HashMap, sync::Arc};
+        let folder = std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from);
+        if let Some(folder) = &folder { std::fs::create_dir_all(folder).unwrap(); }
+        for size in [Vec2::new(360., 780.), Vec2::new(1280., 800.)] {
+            for workspace in [theme::WorkspaceTheme::Exocore, theme::WorkspaceTheme::Classic] {
+                for tracks in [false, true] {
+                    let ctx = egui::Context::default();
+                    if size.x < 500. { ctx.set_os(egui::os::OperatingSystem::Android); }
+                    let mut app = editor();
+                    app.workspace_theme = workspace;
+                    app.theme_mode = theme::ThemeMode::Dark;
+                    app.apply_theme(&ctx);
+                    let state = app.editor.as_mut().unwrap();
+                    let prior = state.layers.len();
+                    crate::spatial::qa_open_character(state);
+                    let studio = state.studio.as_mut().unwrap();
+                    if tracks { studio.toggle_tracks(); } else if size.x < 500. { studio.set_sample_folded(false); }
+                    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                    let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+                    for i in 0..6 {
+                        let frame = ctx.run_ui(egui::RawInput {screen_rect: Some(screen), time: Some(i as f64 * 0.16), ..Default::default()}, |ui| app.editor_ui(ui, &ctx, 0.016));
+                        for (&id, deltas) in &frame.textures_delta.set {
+                            for delta in deltas {
+                                let egui::ImageData::Color(im) = &delta.image;
+                                if let Some([x, y]) = delta.pos {
+                                    if let Some(dst) = textures.get_mut(&id) {
+                                        let dst = Arc::make_mut(dst);
+                                        for j in 0..im.height() { for k in 0..im.width() { dst[(x+k, y+j)] = im[(k,j)]; } }
+                                    }
+                                } else { textures.insert(id, im.clone()); }
+                            }
+                        }
+                        if i == 5 {
+                            let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                            assert!(meshes.iter().all(|m| match &m.primitive { egui::epaint::Primitive::Mesh(mesh) => mesh.is_valid() && mesh.vertices.iter().all(|v| v.pos.is_finite()), _=> true }));
+                            if let Some(folder) = &folder {
+                                let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                                exomotion_raster::compose(&mut pixels, [0,0,0,255], &meshes, &textures).unwrap();
+                                image::DynamicImage::ImageRgba8(pixels).to_rgb8().save(folder.join(format!("{}-3d-{}-{}.jpg", workspace.label(), if tracks {"tracks"} else {"studio"}, size.x as u32))).unwrap();
+                            }
+                        }
+                        frame.drop_without_applying_deltas();
+                    }
+                    let done = phone_label(&ctx, &mut app, size, "Done");
+                    phone_gesture(&ctx, &mut app, size, done, done);
+                    let state = app.editor.as_ref().unwrap();
+                    assert!(state.studio.is_none(), "{workspace:?} must commit the native 3D scene");
+                    assert_eq!(state.layers.len(), prior + 1);
+                    assert!(state.selected().unwrap().model.is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn workspace_native_previews() {
         use std::{collections::HashMap, sync::Arc};
         let Some(folder) = std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from) else { return; };

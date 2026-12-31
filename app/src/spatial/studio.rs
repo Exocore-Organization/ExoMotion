@@ -204,6 +204,12 @@ pub(crate) fn open_import(s: &mut EditorState, name: String, m: Model) {
         s.studio = Some(Box::new(st));
     }
 }
+/// Exercise the exact native 3D Character action in screenshot/commit QA.
+#[cfg(test)]
+pub(crate) fn qa_open_character(s: &mut EditorState) {
+    open_import(s, "Character".into(), Model::figure());
+}
+
 pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
     ui.spacing_mut().item_spacing.y = 5.;
     let w = ui.available_width();

@@ -101,7 +101,12 @@ def main():
     parser.add_argument("--apksigner", type=Path, default=build_tools / "apksigner")
     parser.add_argument("--aapt2", type=Path, default=build_tools / "aapt2")
     parser.add_argument("--variant", choices=["release", "debug"], default="release")
+    parser.add_argument("--abi", choices=ABIS, action="append", help="Select one or more APK labels; default: all")
+    parser.add_argument("--min-savings-percent",type=int,default=10)
+
     a = parser.parse_args()
+    if not 10 <= a.min_savings_percent <= 99:
+        parser.error("APK minimum savings must be 10..99 percent")
     def version(tag):
         if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
             parser.error("Use stable release tags, e.g. v1.1.3")
@@ -116,7 +121,8 @@ def main():
     rows = []
     with tempfile.TemporaryDirectory(prefix=".delta-", dir=a.output_dir) as temp:
         stage = Path(temp)
-        for label, abi in ABIS.items():
+        for label in dict.fromkeys(a.abi or ABIS):
+            abi=ABIS[label]
             apk = f"ExoMotion-{label}-{a.variant}.apk"
             base, target = a.old_dir / apk, a.new_dir / apk
             old_cert, old_code = inspect(base, a.from_tag, a.variant, abi, a.aapt2, a.apksigner, pin)
@@ -127,7 +133,7 @@ def main():
             name = f"{apk[:-4]}-{a.from_tag}-to-{a.to_tag}-{base_sha}.exodelta"
             patch = stage / name
             subprocess.run([str(a.generator), str(base), str(target), str(patch)], check=True)
-            if patch.stat().st_size > target.stat().st_size * 9 // 10:
+            if patch.stat().st_size > target.stat().st_size * (100-a.min_savings_percent) // 100:
                 patch.unlink()
                 print(f"{abi}: no meaningful savings, full APK only")
                 continue

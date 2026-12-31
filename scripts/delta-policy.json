@@ -1,0 +1,8 @@
+{
+  "recentBases": 3,
+  "minimumBase": "v1.1.4",
+  "compatibilityAnchors": ["v1.1.7"],
+  "maxDownloadMiB": 2048,
+  "apkMinimumSavingsPercent": 10,
+  "desktopMinimumSavingsPercent": 5
+}

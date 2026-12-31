@@ -28,18 +28,19 @@ def artifact(path,kind,tag):
     return path.stat().st_size,sha(path)
 def generate(a):
     if ver(a.old)>=ver(a.new):raise ValueError("Target must be newer")
+    if not 1<=a.min_savings_percent<=99:raise ValueError("Desktop minimum savings must be 1..99 percent")
     a.output.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=a.output) as td:
         stage=Path(td)
         rows=[]
-        for kind in a.kind or KINDS:
+        for kind in dict.fromkeys(a.kind or KINDS):
             base,target=a.old_dir/name(kind,a.old),a.new_dir/name(kind,a.new)
             old_size,old_sha=artifact(base,kind,a.old)
             target_size,target_sha=artifact(target,kind,a.new)
             patch_name=f"Desktop-{kind}-{a.old}-to-{a.new}-{old_sha}.exodelta"
             patch=stage/patch_name
             subprocess.run([str(a.generator.resolve()),str(base),str(target),str(patch)],check=True)
-            if patch.stat().st_size>target_size*99//100:
+            if patch.stat().st_size>target_size*(100-a.min_savings_percent)//100:
                 print(f"{kind}: no meaningful saving");patch.unlink();continue
             rebuilt=stage/"rebuilt"
             apk.verify_patch(base,patch,target,rebuilt)
@@ -91,6 +92,6 @@ def verify(a):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest="cmd",required=True)
-    g=sub.add_parser("generate");g.add_argument("--old",required=True);g.add_argument("--new",required=True);g.add_argument("--old-dir",type=Path,required=True);g.add_argument("--new-dir",type=Path,required=True);g.add_argument("--output",type=Path,required=True);g.add_argument("--generator",type=Path,default=Path("target/release/exodelta"));g.add_argument("--kind",choices=KINDS,action="append")
+    g=sub.add_parser("generate");g.add_argument("--old",required=True);g.add_argument("--new",required=True);g.add_argument("--old-dir",type=Path,required=True);g.add_argument("--new-dir",type=Path,required=True);g.add_argument("--output",type=Path,required=True);g.add_argument("--generator",type=Path,default=Path("target/release/exodelta"));g.add_argument("--kind",choices=KINDS,action="append");g.add_argument("--min-savings-percent",type=int,default=1)
     v=sub.add_parser("verify");v.add_argument("--new",required=True);v.add_argument("--directory",type=Path,required=True)
     a=p.parse_args();(generate if a.cmd=="generate" else verify)(a)

@@ -117,3 +117,79 @@ java -cp /path/to/compiled/classes com.exomotion.ApkDeltaTest \
 Android device installer and physical-device performance still need separate
 QA. Do not claim a fixed download saving for every update: a changed artwork
 pack or re-compressed native library may require much more new data.
+
+## Future releases: direct updates from several older versions
+
+Users do not need to install intermediate versions. The updater can select a
+matching patch directly from their **exact** installed release to the latest
+release, including v1.1.7 → v1.4.2 *if* a compatible, worthwhile direct delta
+was published. The release policy in [scripts/delta-policy.json](../scripts/delta-policy.json)
+keeps v1.1.7 as a compatibility anchor, alongside the latest three prior
+stable releases (v1.1.4 and newer). Adjust this tracked policy as support
+requirements change; add more exact prior releases with `--include vOLD`.
+Up to eight unique bases are allowed per run, pins take priority over recent
+versions, and the default new-download budget is 2 GiB.
+
+After building the final complete signed target APKs, Windows executable,
+Linux executables and Debian packages, **plan** the direct updates:
+
+```sh
+bash scripts/generate-release-deltas.sh --multi v1.4.2 /verified/new
+```
+
+The plan reads public GitHub release metadata but downloads no installer
+assets and builds no generator. If it looks good, the one-command generation is:
+
+```sh
+bash scripts/generate-release-deltas.sh --multi v1.4.2 /verified/new --execute
+```
+
+Options (repeat where needed):
+
+- `--last 3`, `--include v1.1.5`, `--min-base v1.1.4`, and
+  `--no-anchors` override selection. Drafts, prereleases, and versions at or
+  above the target are never selected. The rolling list uses stable version
+  ordering across the latest 100 public records; explicit older pins are
+  fetched separately as metadata.
+- `--kind apk-64bit` (or `apk-32bit`, `apk-x86`, `apk-x86_64`,
+  `windows-x64`, `linux-amd64`, `linux-i386`, `deb-amd64`, `deb-i386`)
+  limits artifact pairs.
+- `--base-dir v1.1.7=/verified/old` uses predownloaded, exact official
+  source bytes; `--cache-dir /verified/cache` selects the reusable cache.
+  The script checks GitHub's published size and SHA-256 for every base file.
+  It refuses mismatched cached bytes rather than replacing them.
+- `--release-index /verified/releases.json` uses an offline saved JSON
+  array of public GitHub release records. Execution requires compatible
+  verified base files locally, and never downloads on this mode.
+- `--max-download-mib 2048` controls the uncached source byte budget, applied
+  in priority order by whole base, with explicitly logged skipped bases.
+- `--apk-min-savings 10` and `--desktop-min-savings 5` set minimum percentage
+  savings. APK minimum must be at least 10% and desktop at least 1%.
+  Missing digest, missing platform, or insufficient savings means full fallback.
+
+The original APK/desktop generators independently reconstruct each candidate
+against its final target, check APK signer/ABI/package/version or desktop
+architecture/DEB version, and produce the same per-base manifests and names
+that current clients understand. Existing output manifests are verified
+against their target and retained without overwrite; to add a platform to
+an already generated manifest use a fresh staging directory and review the
+replacement manually. Sources and already published releases are never changed.
+The source cache persists for reuse; remove only your own unnecessary cache
+files when freeing disk space. No automatic CI downloads, signing, or
+publication occur.
+
+Review the results, then use the existing approved release script, setting
+`EXOMOTION_INCLUDE_DELTAS=1` and/or `EXOMOTION_INCLUDE_DESKTOP_DELTAS=1` only
+when that family has generated manifests in target/dist. The release script
+verifies the manifests, full packages, patch framing, and includes their
+SHA-256s in release checksums. Keep every full installer available as the
+verified fallback. An unsupported, repackaged or modified older installation
+will not match, and an old app without update protocol support cannot use
+skip-version patches. Full fallback requires explicit user approval.
+
+Offline regression (with the Rust generator already built):
+
+```sh
+EXOMOTION_DELTA_GENERATOR="$PWD/target/release/exodelta" \
+    python3 scripts/check-multi-release-deltas.py
+```

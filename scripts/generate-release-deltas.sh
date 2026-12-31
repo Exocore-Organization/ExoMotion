@@ -3,8 +3,14 @@
 # Usage: bash scripts/generate-release-deltas.sh vOLD vNEW OLD_OFFICIAL_DIR NEW_OFFICIAL_DIR
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+if [[ "${1:-}" == --multi ]]; then
+    shift
+    export PYTHONDONTWRITEBYTECODE=1
+    exec python3 "$root/scripts/multi-release-deltas.py" "$@"
+fi
 if [[ $# -ne 4 ]]; then
     echo "Usage: $0 vOLD vNEW OLD_OFFICIAL_DIR NEW_OFFICIAL_DIR" >&2
+    echo "       $0 --multi vNEW NEW_OFFICIAL_DIR [--last 3] [--include vOLD] [--execute]" >&2
     exit 2
 fi
 old=$1

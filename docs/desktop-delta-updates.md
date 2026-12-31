@@ -67,3 +67,16 @@ verification of the official EXE/ELFs/DEBs, use:
 Set `EXOMOTION_DELTA_GENERATOR` or `EXOMOTION_ANDROID_BUILD_TOOLS` only if
 using explicitly installed local release tools. The wrapper generates and
 verifies patch assets in the new release directory; it does not publish.
+
+## Multi-base direct updates
+
+The shared [multi-base release workflow](apk-delta-updates.md#future-releases-direct-updates-from-several-older-versions)
+selects rolling stable source versions plus pinned compatibility anchors.
+By default it pins v1.1.7 and checks the latest three prior stable versions.
+Use the same one-command plan and explicit `--execute` after preparing
+the final release artifacts. Existing desktop patches are preserved. Direct
+updates are only offered for matching exact source file hashes, so users
+can skip intermediate releases only when a verified compatible direct
+patch was generated. In particular, DEBs are compressed; if a direct patch
+does not meet the configured savings threshold, the normal full-download
+approval remains available. Retain official full packages for every platform.

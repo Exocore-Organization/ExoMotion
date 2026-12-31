@@ -575,6 +575,7 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     if theme::is_exocore() {
         let is_model = state.selected().is_some_and(|l| l.model.is_some());
+        if audio && exocore_action_row(ui,Icon::Star,"Presets") { state.tab=InspectorTab::Presets; return; }
         ui.label(egui::RichText::new("TIMING").font(theme::font_mono_semibold(10.)).color(theme::palette().text_muted));
         for button in TimingButton::row(state) {
             let (icon,label)=button.appearance(muted);
@@ -599,7 +600,7 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
                 }
             }
         }
-        if exocore_action_row(ui,Icon::Star,"Presets") { state.tab=InspectorTab::Presets; }
+        if !audio && exocore_action_row(ui,Icon::Star,"Presets") { state.tab=InspectorTab::Presets; }
         if exocore_action_row(ui,Icon::More,"Layer info") { state.tab=InspectorTab::Info; }
         return;
     }

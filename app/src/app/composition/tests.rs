@@ -253,6 +253,8 @@ fn capture(name: &str, size: Vec2, folder: Option<&Path>, clip: &Asset) -> Vec<S
         panic!()
     };
     let mut app = scene(&ctx, name, p);
+    // Exercise the actual active workspace palette, not a Classic-style hybrid.
+    app.apply_theme(&ctx);
     let mut textures = std::collections::HashMap::<egui::TextureId, egui::ColorImage>::new();
     let mut labels = Vec::new();
     let screen = Rect::from_min_size(egui::Pos2::ZERO, size);

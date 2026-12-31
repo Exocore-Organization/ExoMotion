@@ -288,7 +288,7 @@ pub(crate) fn exocore_workspace(ui: &mut egui::Ui, state: &mut EditorState, vide
     let mut view = ui.ctx().data(|d| d.get_temp::<ExocoreView>(key)).unwrap_or_default();
     if state.inspector_open && state.tab == InspectorTab::Add {
         view = ExocoreView::Insert;
-    } else if state.inspector_open && (state.tab != InspectorTab::LayerActions || view == ExocoreView::Insert) {
+    } else if state.inspector_open && (state.tab != InspectorTab::LayerActions || matches!(view, ExocoreView::Canvas | ExocoreView::Insert)) {
         view = ExocoreView::Properties;
     } else if !state.inspector_open && matches!(view, ExocoreView::Properties | ExocoreView::Insert) {
         view = ExocoreView::Canvas;

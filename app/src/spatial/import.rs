@@ -725,8 +725,45 @@ impl Model {
         if scene.nodes().len() > 4096 {
             return Err(limit("Scene root count", scene.nodes().len(), 4096));
         }
+        // Dense static exports often represent every floorboard, book or
+        // grille slat as a root object. Keep the normal 256 editable-track
+        // budget and all their real geometry by consolidating repeated names
+        // only when required, and only for flat, unrigged, unanimated scenes.
+        // A named joint hierarchy is never batched.
+        let roots: Vec<_> = scene.nodes().collect();
+        let root_meshes = roots.iter().filter(|n| n.mesh().is_some()).count();
+        let static_batch = root_meshes > super::studio::MAX_PARTS
+            && roots
+                .iter()
+                .all(|n| n.children().len() == 0 && n.skin().is_none())
+            && file.animations().len() == 0
+            && file.skins().len() == 0;
+        let key = |node: &gltf::Node<'_>| -> String {
+            let fallback = format!("Mesh {}", node.index());
+            let name = node
+                .name()
+                .map(str::to_owned)
+                .or_else(|| node.mesh().and_then(|m| m.name().map(str::to_owned)))
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(fallback);
+            let clean = name.trim_end_matches(|c: char| {
+                c.is_ascii_digit() || c == '_' || c == '.' || c == '-' || c == ' '
+            });
+            if clean.is_empty() {
+                name
+            } else {
+                clean.to_owned()
+            }
+        };
         let mut stack: Vec<(_, [[f32; 4]; 4], Option<usize>)> =
-            scene.nodes().map(|n| (n, identity, None)).collect();
+            roots.into_iter().map(|n| (n, identity, None)).collect();
+        if static_batch {
+            // Stable by name and index; reverse ordering for stack pop.
+            stack.sort_by_cached_key(|(n, _, _)| (key(n), n.index()));
+            stack.reverse();
+        }
+        let mut batch_key: Option<String> = None;
+        let mut batch_sizes = Vec::<usize>::new();
         while let Some((node, parent, parent_part)) = stack.pop() {
             if !seen.insert(node.index()) || seen.len() > 4096 {
                 return Err("Too many nodes or cyclic glTF".into());
@@ -742,9 +779,15 @@ impl Model {
                 stack.extend(node.children().map(|child| (child, m, parent_part)));
                 continue;
             };
-            if self.parts.len() >= super::studio::MAX_PARTS {
+            let current_key = static_batch.then(|| key(&node));
+            let merge = static_batch && current_key == batch_key && !self.parts.is_empty();
+            if !merge && self.parts.len() >= super::studio::MAX_PARTS {
                 return Err(limit(
-                    "Object count",
+                    if static_batch {
+                        "Static named group count"
+                    } else {
+                        "Object count"
+                    },
                     self.parts.len() + 1,
                     super::studio::MAX_PARTS,
                 ));
@@ -1167,16 +1210,70 @@ impl Model {
                 if !pivot.iter().all(|v| v.is_finite()) {
                     return Err("Invalid authored node origin".into());
                 }
-                part.parent = parent_part;
-                part.imported = imported_surfaces;
-                let index = self.parts.len();
-                self.parts.push(part);
-                self.imported_node_pivots.push(pivot);
-                Some(index)
+                if merge {
+                    let index = self.parts.len() - 1;
+                    let previous = &mut self.parts[index];
+                    let delta = part_start - previous.start;
+                    for surface in &mut imported_surfaces {
+                        surface.start += delta;
+                    }
+                    previous.imported.extend(imported_surfaces);
+                    batch_sizes[index] += 1;
+                    Some(index)
+                } else {
+                    part.parent = parent_part;
+                    part.imported = imported_surfaces;
+                    let index = self.parts.len();
+                    self.parts.push(part);
+                    self.imported_node_pivots.push(pivot);
+                    if static_batch {
+                        batch_key = current_key;
+                        batch_sizes.push(1);
+                    }
+                    Some(index)
+                }
             } else {
                 parent_part
             };
             stack.extend(node.children().map(|child| (child, m, child_parent)));
+        }
+        if static_batch {
+            let mut grouped = 0;
+            for (i, &size) in batch_sizes.iter().enumerate() {
+                if size <= 1 {
+                    continue;
+                }
+                grouped += size - 1;
+                let start = self.parts[i].start;
+                let end = self.parts.get(i + 1).map_or(self.faces.len(), |p| p.start);
+                let first = self.parts[i].name.clone();
+                let clean = first.trim_end_matches(|c: char| {
+                    c.is_ascii_digit() || c == '_' || c == '.' || c == '-' || c == ' '
+                });
+                self.parts[i].name = format!(
+                    "{} ({} meshes)",
+                    if clean.is_empty() { &first } else { clean },
+                    size
+                )
+                .chars()
+                .take(80)
+                .collect();
+                let mut lo = [f32::INFINITY; 3];
+                let mut hi = [f32::NEG_INFINITY; 3];
+                for (tri, _) in &self.faces[start..end] {
+                    for p in tri {
+                        for j in 0..3 {
+                            lo[j] = lo[j].min(p[j]);
+                            hi[j] = hi[j].max(p[j]);
+                        }
+                    }
+                }
+                self.imported_node_pivots[i] =
+                    std::array::from_fn(|j| lo[j] + (hi[j] - lo[j]) * 0.5);
+            }
+            if grouped > 0 {
+                self.import_note.push_str(&format!(" Flat static scene: {} mesh roots consolidated into {} editable named groups ({} repeated mesh tracks merged). All supported geometry and material regions retained; batched parts share a bounds-center pivot and move together. Use the native grouped source or split the original to edit each repeated object independently.",root_meshes,self.parts.len(),grouped));
+            }
         }
         Ok(())
     }
@@ -1568,6 +1665,33 @@ pub(crate) mod fixtures {
         }
     }
 
+    #[test]
+    fn dense_static_glb_batches_repeated_names_without_dropping_geometry() {
+        let (mut doc, bytes) = scene(false);
+        let nodes: Vec<_>=(0..300).map(|i|json!({"name":format!("Floorboard_{i:03}"),"mesh":0,"translation":[i as f32*0.1,0.,0.]})).collect();
+        doc["nodes"] = json!(nodes);
+        doc["scenes"][0]["nodes"] = json!((0..300).collect::<Vec<_>>());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dense.glb");
+        std::fs::write(&path, glb_from(&doc, bytes.clone())).unwrap();
+        let m = load(&[path.clone()]).unwrap().1;
+        assert_eq!(m.faces.len(), 300);
+        assert_eq!(m.parts.len(), 1);
+        assert_eq!(m.parts[0].imported.len(), 300);
+        assert_eq!(m.parts[0].name, "Floorboard (300 meshes)");
+        assert!(m.import_note.contains("300 mesh roots consolidated into 1"));
+        assert_eq!(
+            super::super::studio::kit::decode(&serde_json::to_vec(&m).unwrap())
+                .unwrap()
+                .faces,
+            m.faces
+        );
+        // Hierarchical/rigged files must not silently lose joint identities.
+        doc["nodes"][0]["children"] = json!([299]);
+        doc["scenes"][0]["nodes"] = json!((0..299).collect::<Vec<_>>());
+        std::fs::write(&path, glb_from(&doc, bytes)).unwrap();
+        assert!(load(&[path]).unwrap_err().contains("Object count"));
+    }
     #[test]
     fn expanded_gltf_material_and_large_mesh_roundtrip() {
         let (mut doc, _) = scene(false);

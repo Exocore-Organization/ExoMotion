@@ -2307,3 +2307,160 @@ mod metric_import_tests {
         .unwrap();
     }
 }
+
+#[cfg(test)]
+mod public_pack_glb_audit {
+    use super::*;
+    use std::path::{Path, PathBuf};
+    fn bounds(model: &Model, range: std::ops::Range<usize>) -> [Point; 2] {
+        let transforms = model.transforms(None);
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for p in range {
+            for (tri, _) in &model.faces[model.parts[p].start..model.end(p)] {
+                for &v in tri {
+                    let v = transforms[p].point(v);
+                    assert!(v.iter().all(|x| x.is_finite()));
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(v[k]);
+                        hi[k] = hi[k].max(v[k]);
+                    }
+                }
+            }
+        }
+        assert!(lo.iter().chain(&hi).all(|v| v.is_finite()));
+        [lo, hi]
+    }
+    fn height(model: &Model, range: std::ops::Range<usize>) -> f32 {
+        let [lo, hi] = bounds(model, range);
+        hi[1] - lo[1]
+    }
+    fn source_factor(model: &Model) -> f32 {
+        serde_json::to_value(&model.import_normalization).unwrap()["factor"]
+            .as_f64()
+            .unwrap() as f32
+    }
+    fn reopen(model: &Model) -> Model {
+        let bytes = serde_json::to_vec(model).unwrap();
+        assert!(bytes.len() < 64 << 20);
+        let restored = kit::decode(&bytes).unwrap();
+        assert!(restored.valid_parts());
+        assert_eq!(restored.faces, model.faces);
+        assert_eq!(restored.parts, model.parts);
+        restored
+    }
+    fn gather(root: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(root).unwrap() {
+            let p = entry.unwrap().path();
+            if p.is_dir() {
+                gather(&p, out)
+            } else if matches!(p.extension().and_then(|e| e.to_str()), Some("glb" | "gltf")) {
+                out.push(p)
+            }
+        }
+    }
+    #[test]
+    #[ignore = "set EXO_PUBLIC_PACK to the verified current loose-folder GLB pack"]
+    fn every_public_pack_glb_native_archive_roundtrip() {
+        let root = PathBuf::from(std::env::var_os("EXO_PUBLIC_PACK").unwrap());
+        let mut files = Vec::new();
+        gather(&root, &mut files);
+        files.sort();
+        assert_eq!(
+            files.len(),
+            19,
+            "audit expects the pinned published pack's 19 GLBs"
+        );
+        for path in files {
+            let rel = path.strip_prefix(&root).unwrap();
+            let m = load(&[path.clone()])
+                .unwrap_or_else(|e| panic!("{}: {e}", rel.display()))
+                .1;
+            assert!(m.valid_parts(), "{}: invalid part geometry", rel.display());
+            assert!(
+                m.parts
+                    .iter()
+                    .all(|p| p.pivot.iter().all(|x| x.is_finite())),
+                "{}: nonfinite pivots",
+                rel.display()
+            );
+            let a = bounds(&m, 0..m.parts.len());
+            let im = m.render([-16., 28., 20.], 192);
+            let visible = im.pixels().iter().filter(|p| p.a() > 0).count();
+            assert!(visible > 20, "{}: empty native render", rel.display());
+            let restored = reopen(&m);
+            assert_eq!(a, bounds(&restored, 0..restored.parts.len()));
+            assert_eq!(im.pixels(), restored.render([-16., 28., 20.], 192).pixels());
+            eprintln!(
+                "PASS {}: {} triangles, {} tracks, {} textures, {} visible pixels, bounds {:?}; {}",
+                rel.display(),
+                m.faces.len(),
+                m.parts.len(),
+                m.textures.len(),
+                visible,
+                a,
+                m.import_note
+            );
+        }
+    }
+    #[test]
+    #[ignore = "set EXO_PUBLIC_PACK to the verified current loose-folder GLB pack"]
+    fn public_pack_metric_world_actor_props_both_orders_and_fit() {
+        let root = PathBuf::from(std::env::var_os("EXO_PUBLIC_PACK").unwrap());
+        let paths = [
+            "worlds/classroom/classroom.glb",
+            "characters/assembled_examples/light_school_uniform_bob_hair.glb",
+            "props/desk/desk.glb",
+            "props/chair/chair.glb",
+            "props/notebook/notebook.glb",
+            "props/pencil/pencil.glb",
+        ];
+        let models: Vec<_> = paths
+            .iter()
+            .map(|p| load(&[root.join(p)]).unwrap().1)
+            .collect();
+        let meters: Vec<_> = models
+            .iter()
+            .map(|m| height(m, 0..m.parts.len()) / source_factor(m))
+            .collect();
+        for order in [[0, 1, 2, 3, 4, 5], [1, 0, 2, 3, 4, 5]] {
+            let mut scene = Studio::new("Pack metric audit".into(), models[order[0]].clone());
+            let mut ranges = vec![(order[0], 0..scene.model.parts.len())];
+            for &idx in &order[1..] {
+                let first = scene.model.parts.len();
+                scene.add(models[idx].clone());
+                assert_eq!(
+                    scene.model.parts.len(),
+                    first + models[idx].parts.len(),
+                    "{}",
+                    scene.message
+                );
+                ranges.push((idx, first..scene.model.parts.len()));
+            }
+            let validate = |m: &Model| {
+                let ratio = height(m, ranges[0].1.clone()) / meters[ranges[0].0];
+                for (idx, range) in &ranges {
+                    let f = height(m, range.clone()) / meters[*idx];
+                    assert!(
+                        (f / ratio - 1.).abs() < 2e-4,
+                        "{} factor {f}, expected {ratio}",
+                        paths[*idx]
+                    );
+                }
+                ratio
+            };
+            let saved = reopen(&scene.model);
+            let before = validate(&saved);
+            scene.fit_objects();
+            let after = validate(&reopen(&scene.model));
+            let start = scene.model.parts.len();
+            scene.add(models[5].clone());
+            let last = height(&scene.model, start..scene.model.parts.len()) / meters[5];
+            assert!(
+                (last / after - 1.).abs() < 2e-4,
+                "after Fit new prop {last} expected {after}"
+            );
+            eprintln!("PASS metric {} first: meter unit factor {:.6} -> {:.6} after Fit; new prop {:.6}, {} tracks; source heights {:?}",paths[order[0]],before,after,last,scene.model.parts.len(),meters);
+        }
+    }
+}

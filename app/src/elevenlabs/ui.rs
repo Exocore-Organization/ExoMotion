@@ -582,12 +582,17 @@ impl Panel {
                     }
                     #[cfg(not(target_os = "android"))]
                     {
+                        self.status =
+                            "Paste requested. If nothing appears, copy the API key again.".into();
                         ui.memory_mut(|m| m.request_focus(id));
                         ui.ctx()
                             .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                     }
                 }
             });
+            if !self.status.is_empty() {
+                secondary(ui, &self.status);
+            }
             // Password widgets mask painting/copy; also discard undo history
             // so a cleared credential cannot be resurrected by Ctrl+Z.
             if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
@@ -658,6 +663,7 @@ impl Panel {
         .clicked()
         {
             self.adding = true;
+            self.status.clear();
         }
         if self.profiles.is_empty() && !self.adding {
             card(ui, |ui| {
@@ -821,23 +827,30 @@ impl Panel {
             card(ui, |ui| {
                 section(ui, "Included credits");
                 if let Some(summary) = &self.overview {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} remaining / {} total",
-                            summary.total_remaining, summary.total_limit
-                        ))
-                        .size(20.)
-                        .strong()
-                        .color(theme::palette().accent_dark),
-                    );
-                    secondary(
-                        ui,
-                        format!(
-                            "{} used · {} verified workspace(s)",
-                            summary.total_used, summary.verified_workspaces
-                        ),
-                    );
-                    usage_bar(ui, summary.total_used, summary.total_limit);
+                    if summary.verified_workspaces > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} remaining / {} total",
+                                summary.total_remaining, summary.total_limit
+                            ))
+                            .size(20.)
+                            .strong()
+                            .color(theme::palette().accent_dark),
+                        );
+                        secondary(
+                            ui,
+                            format!(
+                                "{} used · {} verified workspace(s)",
+                                summary.total_used, summary.verified_workspaces
+                            ),
+                        );
+                        usage_bar(ui, summary.total_used, summary.total_limit);
+                    } else {
+                        secondary(
+                            ui,
+                            "No verified workspace totals available. Check each key individually.",
+                        );
+                    }
                     if summary.unverified_profiles > 0 {
                         secondary(
                             ui,
@@ -867,7 +880,9 @@ impl Panel {
                 }
             });
         }
-        self.draw_status(ui);
+        if !self.adding {
+            self.draw_status(ui);
+        }
         secondary(ui,"MCP requests require authorization. Paid backup routing is separately opt-in. Free plan is noncommercial.");
     }
     fn draw_status(&self, ui: &mut egui::Ui) {
@@ -1128,9 +1143,16 @@ fn quota_card(ui: &mut egui::Ui, q: &api::Quota) {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let h = t.saturating_sub(now) / 3600;
-        secondary(ui, format!("Next reset: {}", api::reset_label(t)));
-        secondary(ui, format!("Resets in {}d {}h", h / 24, h % 24));
+        let label = api::reset_label(t);
+        secondary(ui, format!("Next reset: {label}"));
+        if label != "Reset date unavailable" {
+            if t > now {
+                let h = (t - now) / 3600;
+                secondary(ui, format!("Resets in {}d {}h", h / 24, h % 24));
+            } else {
+                secondary(ui, "Reported reset is due or past · refresh Get info");
+            }
+        }
     } else {
         secondary(ui, "Reset date not provided");
     }

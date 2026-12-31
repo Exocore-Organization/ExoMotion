@@ -2122,6 +2122,13 @@ fn draw_settings_drawer(
                                         .inner_margin(12.0)
                                         .corner_radius(12.0)
                                         .show(ui, |ui| draw_workspace_choice(ui, &mut app.workspace_theme));
+                                    // Keep the preview memory control reachable on small displays.
+                                    // The new theme panel must not push it below the first screen.
+                                    egui::Frame::new()
+                                        .fill(palette.surface)
+                                        .inner_margin(12.0)
+                                        .corner_radius(12.0)
+                                        .show(ui, |ui| app.playback_meter.settings(ui, &mut app.ram_limit_mib));
                                     app.connections.update_card(ui);
                                     egui::Frame::new()
                                         .fill(palette.surface)
@@ -2209,7 +2216,6 @@ fn draw_settings_drawer(
                                                     },
                                                 );
                                             });
-                                            app.playback_meter.settings(ui, &mut app.ram_limit_mib);
                                             ui.horizontal(|ui| {
                                                 ui.label(
                                                     RichText::new(if drawer_width < 300. {

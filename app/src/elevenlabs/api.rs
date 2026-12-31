@@ -773,6 +773,25 @@ mod tests {
         assert_eq!(result.unverified_profiles, 2);
         assert_eq!(result.inconsistent_workspaces, 1);
         assert_eq!(result.profiles[1].shared_with.as_deref(), Some("Primary"));
+        assert!(result.profiles[4].quota.is_none());
+        assert_eq!(result.profiles[4].error.as_deref(), Some("Unavailable"));
+        // A verified exhausted balance is distinct from a denied quota read.
+        let exhausted = aggregate(vec![
+            Observation {
+                info: info("6", "Exhausted"),
+                workspace: Some("workspaceC".into()),
+                quota: Ok(q(10000, 10000)),
+            },
+            Observation {
+                info: info("7", "Denied"),
+                workspace: None,
+                quota: Err("ElevenLabs denied this operation. Check key scope and plan.".into()),
+            },
+        ]);
+        assert_eq!(exhausted.verified_workspaces, 1);
+        assert_eq!(exhausted.profiles[0].quota.as_ref().unwrap().remaining, 0);
+        assert!(exhausted.profiles[1].quota.is_none());
+        assert!(exhausted.profiles[1].error.is_some());
         assert!(!serde_json::to_string(&result)
             .unwrap()
             .contains("workspaceA"));

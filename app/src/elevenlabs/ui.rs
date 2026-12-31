@@ -697,17 +697,23 @@ impl Panel {
                     }
                 });
                 secondary(ui, "••••••••  ·  Saved locally");
+                secondary(
+                    ui,
+                    "Workspace / subscription usage · key-specific cap unavailable",
+                );
                 if let Some(result) = info.as_ref() {
                     match result {
                         Ok(q) => quota_card(ui, q),
                         Err(e) => {
                             ui.label(RichText::new(e).size(12.).color(theme::palette().danger));
+                            secondary(ui, "Usage unavailable; no balance was verified.");
                         }
                     }
                 } else if let Some(q) = row.as_ref().and_then(|r| r.quota.as_ref()) {
                     quota_card(ui, q);
                 } else if let Some(e) = row.as_ref().and_then(|r| r.error.as_ref()) {
                     ui.label(RichText::new(e).size(12.).color(theme::palette().danger));
+                    secondary(ui, "Usage unavailable; no balance was verified.");
                 } else {
                     secondary(ui, "Credits and reset not checked yet.");
                 }
@@ -1478,6 +1484,7 @@ mod tests {
                 text.contains("Included credits")
                     && text.contains("8949")
                     && text.contains("10000")
+                    && text.contains("key-specific cap unavailable")
                     && text.contains("UTC"),
                 "{text}"
             );

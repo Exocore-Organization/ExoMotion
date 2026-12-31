@@ -2293,7 +2293,7 @@ mod metric_import_tests {
         eprintln!("Actual classroom/student: old normalized ratio {unrelated:.4}; authored metric height ratio {corrected:.4}; room {actual_room:?}, actor {actual_actor:?}");
         let image = restored.render([-16., 28., 20.], 768);
         let pixels: Vec<_> = image
-            .pixels
+            .pixels()
             .iter()
             .flat_map(|p| p.to_array()[..3].to_vec())
             .collect();

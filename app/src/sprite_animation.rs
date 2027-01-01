@@ -4,6 +4,8 @@ use eframe::egui;
 use image::{codecs::gif::{GifEncoder, Repeat}, imageops, Delay, Frame, RgbaImage};
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod detect;
+
 pub(crate) const MAX_FRAMES: usize = 256;
 const MAX_SIDE: u32 = 1024;
 const MAX_WORK_PIXELS: u64 = 16 * 1024 * 1024;
@@ -30,11 +32,28 @@ pub(crate) fn usable(layer: &Layer) -> bool {
 }
 
 pub(crate) fn source(state: &EditorState, id: &str) -> Result<RgbaImage, String> {
+    source_impl(state,id,false)
+}
+
+pub(crate) fn detection_source(state:&EditorState,id:&str)->Result<RgbaImage,String>{
+    source_impl(state,id,true)
+}
+
+fn source_impl(state:&EditorState,id:&str,detect_only:bool)->Result<RgbaImage,String>{
     let layer = state.active_layers().iter().find(|l| l.id == id)
         .filter(|l| usable(l)).ok_or("Select a still PNG, JPEG or WebP sprite sheet")?;
     let uri = layer.source.as_ref().ok_or("Missing sprite sheet")?;
     let (_, payload) = uri.split_once(',').ok_or("Invalid embedded image")?;
-    Ok(crate::media::decode_image(&crate::media::raw(payload)?)?.into_rgba8())
+    let data=crate::media::raw(payload)?;
+    if detect_only{
+        let(w,h)=image::ImageReader::new(std::io::Cursor::new(&data))
+            .with_guessed_format().map_err(|e|e.to_string())?
+            .into_dimensions().map_err(|e|e.to_string())?;
+        if u64::from(w)*u64::from(h)>8*1024*1024{
+            return Err("Auto detection supports images up to 8 megapixels; choose a smaller sheet or use Grid/Manual.".into());
+        }
+    }
+    Ok(crate::media::decode_image(&data)?.into_rgba8())
 }
 
 /// Validate source coordinates and memory before copying/encoding any pixels.
@@ -115,6 +134,30 @@ pub(crate) fn encode(source: &RgbaImage, recipe: &Recipe) -> Result<Encoded, Str
     Ok(Encoded { bytes, dimensions: size, period_ms: tick(recipe.frames.len(), recipe.fps) * 10 })
 }
 
+/// Compile one selected pose into actual lossless WebP. Unlike GIF,
+/// preserve partial alpha and intentional pixel colors exactly.
+pub(crate) fn encode_pose(source:&RgbaImage, crop:[u32;4], scale:u32,
+    color_key:Option<[u8;3]>, tolerance:u8)->Result<Encoded,String>{
+    let recipe=Recipe{frames:vec![crop],fps:12,scale,color_key,tolerance};
+    let dimensions=dimensions(&recipe,[source.width(),source.height()])?;
+    let [x,y,w,h]=crop;
+    let mut pixels=imageops::crop_imm(source,x,y,w,h).to_image();
+    if let Some(key)=color_key{
+        for p in pixels.pixels_mut(){
+            if (0..3).all(|i|p[i].abs_diff(key[i])<=tolerance){p.0=[0,0,0,0];}
+        }
+    }
+    if scale>1{
+        pixels=imageops::resize(&pixels,dimensions[0],dimensions[1],imageops::FilterType::Nearest);
+    }
+    let mut bytes=std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(pixels).write_to(&mut bytes,image::ImageFormat::WebP)
+        .map_err(|e|format!("Encode sprite pose: {e}"))?;
+    let bytes=bytes.into_inner();
+    if bytes.len()>crate::media::LIMIT{return Err("Generated pose exceeds native media limit".into());}
+    Ok(Encoded{bytes,dimensions,period_ms:0})
+}
+
 /// Use the existing actual media insertion path (timeline, source archive,
 /// playback, preview and undo). Keep the sheet, optionally hidden.
 pub(crate) fn insert(
@@ -128,6 +171,7 @@ pub(crate) fn insert(
     if !state.active_layers().iter().any(|l| l.id == source_id && usable(l)) {
         return Err("Sprite sheet changed or was removed".into());
     }
+    let is_pose=encoded.period_ms==0;
     let asset = crate::media::Asset::read(name, encoded.bytes)?;
     let id = asset.insert(ctx, state)?;
     if hide_sheet {
@@ -135,7 +179,7 @@ pub(crate) fn insert(
             layer.visible = false;
         }
     }
-    state.status = Some("Sprite animation added · loops for the whole layer. Use Speed to retime.".into());
+    state.status = Some(if is_pose {"Sprite pose added as an editable still image."}else{"Sprite animation added · loops for the whole layer. Use Speed to retime."}.into());
     Ok(id)
 }
 
@@ -186,5 +230,21 @@ mod tests {
         recipe.frames = vec![[0,0,1,1]];
         recipe.fps = 0;
         assert!(dimensions(&recipe,[64,64]).is_err());
+    }
+
+    #[test]
+    fn static_pose_is_lossless_nearest_scaled_and_keeps_partial_alpha(){
+        let mut im=RgbaImage::from_pixel(6,4,Rgba([7,15,29,255]));
+        im.put_pixel(2,1,Rgba([201,31,72,117]));
+        im.put_pixel(3,1,Rgba([20,240,60,255]));
+        let output=encode_pose(&im,[2,1,2,2],3,Some([20,240,60]),0).unwrap();
+        assert_eq!(output.dimensions,[6,6]);
+        assert_eq!(output.period_ms,0);
+        let decoded=image::load_from_memory_with_format(&output.bytes,image::ImageFormat::WebP).unwrap().into_rgba8();
+        assert_eq!(decoded.get_pixel(0,0).0,[201,31,72,117]);
+        assert_eq!(decoded.get_pixel(2,2).0,[201,31,72,117]);
+        assert_eq!(decoded.get_pixel(4,1)[3],0);
+        assert_eq!(decoded.get_pixel(0,4).0,[7,15,29,255]);
+        assert_eq!(im.get_pixel(3,1).0,[20,240,60,255],"source image must not be modified");
     }
 }

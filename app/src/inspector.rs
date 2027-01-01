@@ -1859,6 +1859,7 @@ fn image_to_texture(
     image: DynamicImage,
     limit: u32,
 ) -> (egui::TextureHandle, [u32; 2]) {
+    let limit = limit.min(ctx.input(|i| i.max_texture_side as u32)).max(1);
     let dimensions = [image.width(), image.height()];
     let rgba = if dimensions[0].max(dimensions[1]) > limit {
         image.thumbnail(limit, limit).into_rgba8()

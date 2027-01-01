@@ -500,6 +500,8 @@ Resolve an existing exact project and layer first; placeholders below stand for 
 {"name":"image_mask_refine","arguments":{"project_id":"$PROJECT","layer_id":"$CUTOUT","strokes":[{"mode":"erase","diameter":18,"hardness":0.8,"points":[[0.15,0.42],[0.18,0.43]]}],"validate_only":true}}
 {"name":"image_enhance","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE","scale":1,"strength":0.65,"validate_only":true}}
 {"name":"sprite_sheet_inspect","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE"}}
+{"name":"sprite_sheet_detect","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE","grid":[4,2],"min_pixels":4}}
+{"name":"sprite_pose_add","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE","rect":[0,0,32,32],"scale":2,"validate_only":true}}
 {"name":"sprite_animation_create","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE","frames":[[0,0,32,32],[32,0,32,32]],"fps":12,"scale":2,"validate_only":true}}
 {"name":"template_download_status","arguments":{"id":"$TEMPLATE"}}
 ```

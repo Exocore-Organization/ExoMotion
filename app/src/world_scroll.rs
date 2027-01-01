@@ -218,16 +218,28 @@ mod tests {
         p.duration_frames = 150;
         let mut s = EditorState::new(p, None);
         let mut l = Layer::new("Strip".into(), LayerKind::Media, "Rectangle", Color32::WHITE, 0., 5.);
-        let picture = RgbaImage::from_fn(64, 64, |x, _| {
-            if x < 32 { Rgba([240, 10, 20, 255]) } else { Rgba([10, 20, 240, 255]) }
+        // The real pack has 2160×1080 background strips. A headless egui
+        // context used to assert at >2048 before any frame was painted.
+        let picture = RgbaImage::from_fn(2160, 1080, |x, _| {
+            if x < 1080 { Rgba([240, 10, 20, 255]) } else { Rgba([10, 20, 240, 255]) }
         });
         let mut bytes = std::io::Cursor::new(Vec::new());
         picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
         l.scale = [1., 1.];
+        l.media_display.fit = state::FillMediaFit::Stretch;
         l.source = Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes.into_inner())).into());
         let id = l.id.clone();
         s.layers.push(l);
         configure(&mut s, &id, Some(Settings { rate: 0.5, phase: 0., tiles: 1, pixel_snap: true }), false).unwrap();
+        let original = s.layers[0].source.clone();
+        // Simulate a device whose actual maximum texture side is 2048.
+        let gpu = egui::Context::default();
+        gpu.input_mut(|i| i.max_texture_side = 2048);
+        crate::app::load_project_images(&gpu, &mut s, 8192);
+        let (texture, dimensions) = &s.image_previews[&id];
+        assert_eq!(*dimensions, [2160, 1080]);
+        assert_eq!(texture.resolution(), [2048, 1024]);
+        assert_eq!(s.layers[0].source, original);
         s.sync_project().unwrap();
         let preview = |p: &Project, frame: u64| {
             let mut p = p.clone();

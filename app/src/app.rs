@@ -4125,6 +4125,9 @@ fn load_image_previews(ctx: &egui::Context, editor: &mut EditorState, low_qualit
 }
 
 pub(crate) fn load_project_images(ctx: &egui::Context, editor: &mut EditorState, limit: u32) {
+    // On actual devices respect the reported GPU capability; the headless
+    // raster exporter declares its independent CPU texture limit.
+    let limit = limit.min(ctx.input(|i| i.max_texture_side as u32)).max(1);
     if let Err(e) = crate::fonts::install(ctx, &editor.project) {
         editor.status = Some(e);
     }

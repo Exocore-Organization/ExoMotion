@@ -235,6 +235,18 @@ pub(crate) struct Renderer {
     previous: Option<([u8; 4], Vec<egui::ClippedPrimitive>)>,
 }
 
+// The headless compositor keeps textures in CPU memory, not a GPU atlas.
+// Advertise the existing validated 8192-pixel media/render limit before the
+// first texture upload, and again on every input frame. Egui otherwise
+// assumes a conservative 2048 side before the first RawInput.
+const CPU_TEXTURE_SIDE: usize = 8192;
+
+fn raster_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.input_mut(|input| input.max_texture_side = CPU_TEXTURE_SIDE);
+    ctx
+}
+
 impl Renderer {
     #[cfg(test)]
     fn new(project: Project) -> Result<Self, String> {
@@ -254,7 +266,7 @@ impl Renderer {
     }
 
     fn with_state(mut state: EditorState, size: (u32, u32), limit: u32) -> Result<Self, String> {
-        let ctx = egui::Context::default();
+        let ctx = raster_context();
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("effect-export"), true));
         theme::install_fonts(&ctx);
         app::load_project_images(&ctx, &mut state, limit);
@@ -295,7 +307,7 @@ impl Renderer {
         budget: crate::playback::Budget,
         preview_3d: crate::spatial::Preview3d,
     ) -> Result<Self, String> {
-        let ctx = egui::Context::default();
+        let ctx = raster_context();
         preview_3d.install(&ctx);
         theme::install_fonts(&ctx);
         crate::fonts::install(&ctx, &state.project)?;
@@ -336,6 +348,7 @@ impl Renderer {
         let mut out = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(stage),
+                max_texture_side: Some(CPU_TEXTURE_SIDE),
                 ..Default::default()
             },
             |ui| {
@@ -1123,12 +1136,12 @@ pub(crate) fn raster_effects(
         })
     };
     let limit = if full {
-        8192.
+        8192.0_f32
     } else if live_density.is_some() {
         4096.
     } else {
         2048.
-    };
+    }.min(ctx.input(|i| i.max_texture_side.max(1) as f32));
     let budget = if full {
         12_582_912.
     } else {
@@ -1140,7 +1153,7 @@ pub(crate) fn raster_effects(
     if !bounds.is_finite() || !scale.is_finite() || scale <= 0. {
         return mesh;
     }
-    let size = (bounds.size() * scale).ceil();
+    let size = (bounds.size() * scale).ceil().min(Vec2::splat(limit));
     let (w, h) = (size.x as u32, size.y as u32);
     let mut pixels = image::RgbaImage::new(w, h);
     for v in &mut mesh.vertices {

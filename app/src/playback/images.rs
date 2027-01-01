@@ -158,6 +158,7 @@ impl Active {
         s: &mut crate::state::EditorState,
         limit: u32,
     ) -> Result<(), String> {
+        let limit = limit.min(ctx.input(|i| i.max_texture_side as u32)).max(1);
         fn visit(
             ctx: &egui::Context,
             images: &mut Images,

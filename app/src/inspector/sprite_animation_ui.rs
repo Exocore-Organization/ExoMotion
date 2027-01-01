@@ -1,12 +1,27 @@
 //! Responsive native atlas selector. No browser or external conversion tool.
 use super::*;
 use crate::sprite_animation::{self, Recipe, MAX_FRAMES};
+use crate::sprite_animation::detect::{self, Crop, Options};
+
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Mode { Detected, Grid, Manual }
 
 #[derive(Clone)]
 struct Draft {
     rows: u32,
     cols: u32,
-    manual: bool,
+    mode: Mode,
+    detect_grid: bool,
+    auto_grid: bool,
+    scanned: bool,
+    candidates: Vec<Crop>,
+    join_gap: u32,
+    min_pixels: u32,
+    min_side: u32,
+    page: usize,
+    refine: bool,
+    marked: Vec<usize>,
+    split_percent: u32,
     zoom: f32,
     pan: [f32; 2],
     drag_start: Option<[u32; 2]>,
@@ -21,10 +36,12 @@ struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
-            rows: 1, cols: 4, manual: false, zoom: 1., pan: [0.5,0.5],
+            rows: 1, cols: 4, mode: Mode::Detected, detect_grid:false, auto_grid:true, scanned:false,
+            candidates:vec![], join_gap:2, min_pixels:8, min_side:2, page:0, refine:false, marked:vec![],
+            split_percent:50, zoom: 1., pan: [0.5,0.5],
             drag_start: None, crop: [0,0,32,32], pick_key: false,
             recipe: Recipe { frames: vec![], fps: 12, scale: 1,
-                color_key: None, tolerance: 0 },
+                color_key: None, tolerance: 12 },
             selected: 0, name: "Sprite animation".into(), hide: true,
             feedback: String::new(),
         }
@@ -41,9 +58,7 @@ fn append(d: &mut Draft, crop: [u32; 4]) {
 }
 
 fn grid_rect(x: u32, y: u32, cols: u32, rows: u32, dim: [u32; 2]) -> [u32; 4] {
-    let left = x * dim[0] / cols;
-    let top = y * dim[1] / rows;
-    [(left), (top), (x + 1) * dim[0] / cols - left, (y + 1) * dim[1] / rows - top]
+    detect::grid_crop(x,y,cols,rows,dim)
 }
 fn uv_rect(crop: [u32; 4], dim: [u32; 2]) -> Rect {
     Rect::from_min_max(
@@ -104,7 +119,7 @@ fn atlas(ui: &mut egui::Ui, state: &EditorState, id: &str, tex: &egui::TextureHa
     let painter = ui.painter_at(view);
     painter.rect_filled(view, 0., Color32::from_gray(32));
     painter.image(tex.id(), view, uv, Color32::WHITE);
-    if !d.manual {
+    if d.mode == Mode::Grid {
         for x in 1..d.cols {
             let a = screen_rect(Rect::from_min_max(
                 Pos2::new(x as f32/d.cols as f32,0.), Pos2::new(x as f32/d.cols as f32,1.)), uv, view);
@@ -114,6 +129,14 @@ fn atlas(ui: &mut egui::Ui, state: &EditorState, id: &str, tex: &egui::TextureHa
             let a = screen_rect(Rect::from_min_max(
                 Pos2::new(0.,y as f32/d.rows as f32), Pos2::new(1.,y as f32/d.rows as f32)), uv, view);
             painter.line_segment([a.min, a.max], Stroke::new(1., Color32::from_white_alpha(100)));
+        }
+    }
+    if d.mode==Mode::Detected {
+        for (i,c) in d.candidates.iter().enumerate(){
+            let rect=screen_rect(uv_rect(*c,dim),uv,view);
+            if !rect.intersects(view){continue;}
+            let selected=d.marked.contains(&i);
+            painter.rect_stroke(rect,0.,Stroke::new(if selected{2.5}else{1.},if selected{p.accent}else{Color32::from_rgb(140,180,255)}),egui::StrokeKind::Inside);
         }
     }
     for (i,c) in d.recipe.frames.iter().enumerate() {
@@ -133,12 +156,13 @@ fn atlas(ui: &mut egui::Ui, state: &EditorState, id: &str, tex: &egui::TextureHa
                         let px=image.get_pixel(pixel[0],pixel[1]);
                         d.recipe.color_key=Some([px[0],px[1],px[2]]);
                         d.pick_key=false;
-                        d.feedback="Key color selected. Applied to generated GIF.".into();
+                        d.scanned=false;
+                        d.feedback="Key color selected. Applied to detected sprites and output.".into();
                     }
                     Err(e)=>d.feedback=e,
                 }
             }
-        } else if d.manual {
+        } else if d.mode==Mode::Manual {
             if response.drag_started() {
                 let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
                 d.drag_start=Some(source_pos(origin,view,uv,dim));
@@ -153,6 +177,10 @@ fn atlas(ui: &mut egui::Ui, state: &EditorState, id: &str, tex: &egui::TextureHa
                     d.drag_start=None;
                 }
             }
+        } else if d.mode==Mode::Detected && response.clicked(){
+            let picked=d.candidates.iter().enumerate().filter(|(_,r)|detect::contains(**r,pixel))
+                .min_by_key(|(_,r)|u64::from(r[2])*u64::from(r[3])).map(|(i,_)|i);
+            if let Some(i)=picked{choose_candidate(d,i);}else{d.feedback="Tap a detected outline, or use the pose browser below.".into();}
         } else if response.clicked() {
             // Calculate grid indices using the same integer boundary
             // convention as the source rects, including uneven last cells.
@@ -165,19 +193,176 @@ fn atlas(ui: &mut egui::Ui, state: &EditorState, id: &str, tex: &egui::TextureHa
     if response.drag_stopped() { d.drag_start=None; }
 }
 
+fn scan(state:&EditorState,id:&str,d:&mut Draft){
+    d.scanned=true;
+    let result=sprite_animation::detection_source(state,id).and_then(|im|{
+        if d.auto_grid&&!d.detect_grid{
+            if let Some([cols,rows])=detect::suggest_grid(&im){
+                d.detect_grid=true;d.cols=cols;d.rows=rows;
+            }
+        }
+        // Text and page decoration in large opaque sheets often create
+        // dozens of tiny letter candidates. Give those sheets a stricter
+        // initial filter; controls remain adjustable at any time.
+        if !d.detect_grid && d.recipe.color_key.is_none()
+            && im.width()>512 && im.height()>512
+            && d.min_pixels==8 && d.min_side==2
+            && im.pixels().all(|p|p[3]>=128)
+        {d.min_pixels=32;d.min_side=8;}
+        let cfg=Options{grid:d.detect_grid.then_some([d.cols,d.rows]),color_key:d.recipe.color_key,
+            tolerance:d.recipe.tolerance,join_gap:d.join_gap,min_pixels:d.min_pixels,min_side:d.min_side};
+        detect::detect(&im,cfg)
+    });
+    match result{
+        Ok(result)=>{
+            d.recipe.color_key=result.color_key;
+            d.recipe.tolerance=result.tolerance;
+            d.candidates=result.candidates;
+            d.page=0;d.marked.clear();
+            d.feedback=if result.inferred_key{
+                format!("{} candidates · inferred key, tolerance {}. Review before using.",d.candidates.len(),result.tolerance)
+            }else{format!("{} candidates · tap a pose to select.",d.candidates.len())};
+        }
+        Err(e)=>{d.feedback=e;d.candidates.clear();d.marked.clear();d.page=0;}
+    }
+}
+
+fn choose_candidate(d:&mut Draft,i:usize){
+    let Some(&crop)=d.candidates.get(i)else{return};
+    if d.refine{
+        if let Some(at)=d.marked.iter().position(|m|*m==i){d.marked.remove(at);}
+        else{d.marked.push(i);d.crop=crop;}
+        d.feedback=format!("{} boxes marked for refinement.",d.marked.len());
+    }else{append(d,crop);}
+}
+
+fn candidate_browser(ui:&mut egui::Ui,tex:&egui::TextureHandle,dim:[u32;2],d:&mut Draft){
+    const PAGE:usize=12;
+    let total=d.candidates.len();
+    if total==0{return;}
+    let pages=total.div_ceil(PAGE);
+    d.page=d.page.min(pages-1);
+    ui.horizontal_wrapped(|ui|{
+        ui.label(egui::RichText::new(format!("{} detected poses",total)).strong());
+        if ui.add_enabled(d.page>0,egui::Button::new("‹")).clicked(){d.page-=1;}
+        ui.label(format!("{}/{}",d.page+1,pages));
+        if ui.add_enabled(d.page+1<pages,egui::Button::new("›")).clicked(){d.page+=1;}
+    });
+    // A fixed-size page avoids hundreds of GPU widgets or generated layers.
+    let start=d.page*PAGE;
+    let end=(start+PAGE).min(total);
+    let columns=((ui.available_width()/70.).floor() as usize).clamp(2,6);
+    let width=((ui.available_width()-(columns-1) as f32*4.)/columns as f32).max(24.);
+    let p=theme::palette();
+    let mut picked=None;
+    for batch in (start..end).collect::<Vec<_>>().chunks(columns){
+        ui.horizontal(|ui|{
+            ui.spacing_mut().item_spacing.x=4.;
+            for &i in batch{
+                let crop=d.candidates[i];
+                let (r,response)=ui.allocate_exact_size(Vec2::new(width,64.),Sense::click());
+                if response.clicked(){picked=Some(i);}
+                let selected=d.marked.contains(&i)||d.recipe.frames.contains(&crop);
+                ui.painter().rect_filled(r,4.,if selected{p.nav_active_bg}else{p.surface});
+                if selected{ui.painter().rect_stroke(r,4.,Stroke::new(1.,p.accent),egui::StrokeKind::Inside);}
+                let image_box=Rect::from_min_size(r.min+Vec2::splat(3.),Vec2::new((width-6.).max(1.),46.));
+                let factor=(image_box.width()/crop[2] as f32).min(image_box.height()/crop[3] as f32);
+                let fit=Rect::from_center_size(image_box.center(),Vec2::new(crop[2] as f32,crop[3] as f32)*factor);
+                ui.painter().image(tex.id(),fit,uv_rect(crop,dim),Color32::WHITE);
+                ui.painter().text(r.center_bottom()-Vec2::Y*7.,Align2::CENTER_CENTER,format!("#{}",i+1),theme::font_medium(10.),p.text);
+            }
+        });
+    }
+    if let Some(i)=picked{choose_candidate(d,i);}
+}
+
+fn valid_crop(c:Crop,dim:[u32;2])->bool{
+    c[2]>0&&c[3]>0&&c[0].checked_add(c[2]).is_some_and(|e|e<=dim[0])
+        &&c[1].checked_add(c[3]).is_some_and(|e|e<=dim[1])
+}
+fn crop_fields(ui:&mut egui::Ui,d:&mut Draft,dim:[u32;2]){
+    ui.horizontal_wrapped(|ui|{
+        for (i,label) in ["X","Y","W","H"].into_iter().enumerate(){
+            ui.label(label);
+            ui.add(egui::DragValue::new(&mut d.crop[i]).range(0..=dim[i%2]));
+        }
+    });
+}
+fn refinement(ui:&mut egui::Ui,d:&mut Draft,dim:[u32;2]){
+    if !d.refine{return;}
+    ui.label(format!("{} marked boxes · changes affect only detection candidates",d.marked.len()));
+    if ui.add_enabled(d.marked.len()>=2,egui::Button::new("Merge marked boxes")).clicked(){
+        let merged=d.marked.iter().filter_map(|i|d.candidates.get(*i).copied()).reduce(detect::union);
+        if let Some(crop)=merged{
+            d.marked.sort_unstable();d.marked.dedup();
+            for i in d.marked.drain(..).rev(){d.candidates.remove(i);}
+            d.candidates.push(crop);d.marked.push(d.candidates.len()-1);d.crop=crop;
+        }
+    }
+    if d.marked.len()==1{
+        let i=d.marked[0];
+        crop_fields(ui,d,dim);
+        if ui.button("Replace with exact crop").clicked(){
+            if valid_crop(d.crop,dim){d.candidates[i]=d.crop;}else{d.feedback="Crop lies outside source image.".into();}
+        }
+        ui.add(egui::Slider::new(&mut d.split_percent,1..=99).text("Split at").suffix("%"));
+        let mut axis=None;
+        ui.horizontal_wrapped(|ui|{
+            if ui.button("Split left/right").clicked(){axis=Some(0);}
+            if ui.button("Split top/bottom").clicked(){axis=Some(1);}
+            if ui.button("Remove candidate").clicked(){d.candidates.remove(i);d.marked.clear();}
+        });
+        if let Some(axis)=axis{
+            if d.marked.len()==1 && d.candidates.len()<detect::MAX_CANDIDATES{
+                let c=d.candidates[i];
+                let at=(c[axis+2]*d.split_percent/100).max(1);
+                if let Some((a,b))=detect::split(c,axis,at){d.candidates[i]=a;d.candidates.insert(i+1,b);d.marked.clear();}
+                else{d.feedback="Split must leave two nonempty crops.".into();}
+            }
+        }
+    }
+    if ui.button("Done refining").clicked(){d.refine=false;d.marked.clear();}
+}
+
+fn add_pose(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft)->bool{
+    let Some(&crop)=d.recipe.frames.get(d.selected)else{return false;};
+    let name=format!("{} · Pose {}",d.name,d.selected+1);
+    let result=sprite_animation::source(s,id)
+        .and_then(|image|sprite_animation::encode_pose(&image,crop,d.recipe.scale,d.recipe.color_key,d.recipe.tolerance))
+        .and_then(|out|sprite_animation::insert(ui.ctx(),s,id,&name,out,d.hide));
+    match result{
+        Ok(_)=>{s.tab=InspectorTab::LayerActions;d.feedback="Pose layer created".into();true}
+        Err(e)=>{d.feedback=e;s.status=Some(d.feedback.clone());false}
+    }
+}
+
 fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
     let Some((tex,dim))=s.image_previews.get(id).cloned() else {
         ui.label("Preparing original sprite sheet preview…"); return;
     };
     let p=theme::palette();
     ui.label(egui::RichText::new("SPRITE SHEET / FRAME SEQUENCE").font(theme::font_mono_semibold(10.)).color(p.text_muted));
-    ui.label("Tap grid cells in playback order or draw exact rectangles. Repeat a cell to hold it longer.");
+    ui.label("Tap detected sprites in playback order. Add one pose or a complete GIF; no layers are generated during detection.");
     ui.horizontal_wrapped(|ui|{
-        ui.selectable_value(&mut d.manual,false,"Grid cells");
-        ui.selectable_value(&mut d.manual,true,"Crop rectangles");
+        ui.selectable_value(&mut d.mode,Mode::Detected,"Auto detect");
+        ui.selectable_value(&mut d.mode,Mode::Grid,"Grid cells");
+        ui.selectable_value(&mut d.mode,Mode::Manual,"Manual crop");
     });
     d.cols=d.cols.clamp(1,dim[0].min(128).max(1));d.rows=d.rows.clamp(1,dim[1].min(128).max(1));
-    if !d.manual {
+    if d.mode==Mode::Detected{
+        if ui.checkbox(&mut d.detect_grid,"Keep grid cell anchors").changed(){d.auto_grid=false;d.scanned=false;}
+        if !d.detect_grid{
+            ui.horizontal_wrapped(|ui|{
+                ui.label("Join gap");
+                ui.add(egui::DragValue::new(&mut d.join_gap).range(0..=16));
+                ui.label("Min pixels");
+                ui.add(egui::DragValue::new(&mut d.min_pixels).range(1..=10000));
+                ui.label("Min side");
+                ui.add(egui::DragValue::new(&mut d.min_side).range(1..=128));
+            });
+        }
+    }
+    if d.mode==Mode::Grid || d.mode==Mode::Detected&&d.detect_grid {
         ui.horizontal_wrapped(|ui|{
             ui.label("Columns");
             ui.add(egui::DragValue::new(&mut d.cols).range(1..=dim[0].min(128)));
@@ -185,26 +370,36 @@ fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
             ui.add(egui::DragValue::new(&mut d.rows).range(1..=dim[1].min(128)));
         });
     }
+    if d.mode==Mode::Detected {
+        ui.horizontal_wrapped(|ui|{
+            if ui.button("Detect / Refresh").clicked(){d.scanned=false;}
+            if ui.selectable_label(d.refine,"Refine boxes").clicked(){d.refine=!d.refine;d.marked.clear();}
+        });
+        if !d.scanned{scan(s,id,d);}
+        ui.label(egui::RichText::new(&d.feedback).small().color(p.text_muted));
+    }
     ui.add(egui::Slider::new(&mut d.zoom,1.0..=12.0).text("Zoom"));
     ui.add(egui::Slider::new(&mut d.pan[0],0.0..=1.0).text("Pan X"));
     ui.add(egui::Slider::new(&mut d.pan[1],0.0..=1.0).text("Pan Y"));
     ui.label(format!("{} × {} px",dim[0],dim[1]));
     atlas(ui,s,id,&tex,dim,d);
-    if d.manual {
+    let mut quick_pose=false;
+    ui.horizontal_wrapped(|ui|{
+        ui.label(format!("{} chosen",d.recipe.frames.len()));
+        quick_pose=ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Add pose")).clicked();
+    });
+    if quick_pose && add_pose(ui,s,id,d){return;}
+    if d.mode==Mode::Manual{
         ui.label("Exact source pixel crop:");
-        ui.horizontal_wrapped(|ui|{
-            for (i,label) in ["X","Y","W","H"].into_iter().enumerate(){
-                ui.label(label);
-                ui.add(egui::DragValue::new(&mut d.crop[i]).range(0..=dim[i%2]));
-            }
-        });
+        crop_fields(ui,d,dim);
         if ui.button("Add this rectangle").clicked(){
-            let [x,y,w,h]=d.crop;
-            if x.checked_add(w).is_some_and(|e|e<=dim[0])&&y.checked_add(h).is_some_and(|e|e<=dim[1]){
-                let crop=d.crop;
-                append(d,crop);
-            }else{d.feedback="Crop lies outside source image.".into();}
+            let crop=d.crop;
+            if valid_crop(crop,dim){append(d,crop);}
+            else{d.feedback="Crop lies outside source image.".into();}
         }
+    } else if d.mode==Mode::Detected{
+        candidate_browser(ui,&tex,dim,d);
+        refinement(ui,d,dim);
     }
     ui.separator();
     ui.label(egui::RichText::new(format!("{} ordered frames",d.recipe.frames.len())).strong());
@@ -245,11 +440,11 @@ fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
         if let Some(rgb)=d.recipe.color_key{
             let (r,_)=ui.allocate_exact_size(Vec2::splat(20.),Sense::hover());
             ui.painter().rect_filled(r,3.,Color32::from_rgb(rgb[0],rgb[1],rgb[2]));
-            if ui.button("Keep source alpha").clicked(){d.recipe.color_key=None;d.pick_key=false;}
+            if ui.button("Clear key").clicked(){d.recipe.color_key=None;d.pick_key=false;d.scanned=false;}
         }
     });
     if d.recipe.color_key.is_some(){
-        ui.add(egui::Slider::new(&mut d.recipe.tolerance,0..=64).text("Key tolerance"));
+        ui.add(egui::Slider::new(&mut d.recipe.tolerance,0..=128).text("Key tolerance"));
     }
     ui.add(egui::Slider::new(&mut d.recipe.fps,1..=60).text("Frames / second"));
     ui.add(egui::Slider::new(&mut d.recipe.scale,1..=8).text("Pixel scale").suffix("×"));
@@ -257,6 +452,9 @@ fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
     preview(ui,&tex,dim,d);
     ui.text_edit_singleline(&mut d.name);
     ui.checkbox(&mut d.hide,"Hide original sheet (keep source)");
+    if ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Add selected pose · still WebP").min_size(Vec2::new(ui.available_width(),32.))).clicked(){
+        if add_pose(ui,s,id,d){return;}
+    }
     if ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Create looping GIF layer").min_size(Vec2::new(ui.available_width(),36.))).clicked(){
         // Synchronously bounded to 16M total output pixels and 20MiB media;
         // input and output are verified before timeline insertion.
@@ -294,6 +492,19 @@ pub(super) fn draw_if_open(ui:&mut egui::Ui,s:&mut EditorState)->bool{
 #[cfg(test)]
 pub(crate) fn capture_fixture(ctx: &egui::Context, s: &mut EditorState) {
     use image::{Rgba, RgbaImage};
+    if let Some(path)=std::env::var_os("EXOMOTION_SPRITE_SHEET_FIXTURE"){
+        let bytes=std::fs::read(path).expect("locally supplied irregular sprite sheet");
+        let asset=crate::media::Asset::read("User-provided sprite sheet",bytes).unwrap();
+        let mut d=Draft::default();
+        d.name="Select an individual pose".into();
+        d.recipe.tolerance=32;
+        d.min_pixels=32;
+        d.min_side=8;
+        d.join_gap=2;
+        d.pan=[0.5,0.1];
+        seed_capture(ctx,s,asset,d);
+        return;
+    }
     // Local, owner-provided source pack for actual Sonic screenshots; the
     // hosted CI workflow never uploads or downloads proprietary artwork.
     if let Some(path) = std::env::var_os("EXOMOTION_SONIC_PACK_FIXTURE") {
@@ -317,6 +528,7 @@ pub(crate) fn capture_fixture(ctx: &egui::Context, s: &mut EditorState) {
         let mut d = Draft::default();
         d.cols = cols;
         d.rows = rows;
+        d.detect_grid=true;
         d.pan = [0.5,0.10];
         d.name = "Sonic · Fast run cycle".into();
         d.recipe.frames = [33,34,35,36].into_iter().map(|id| {
@@ -379,6 +591,7 @@ pub(crate) fn capture_fixture(ctx: &egui::Context, s: &mut EditorState) {
     let mut d = Draft::default();
     d.rows=2;
     d.cols=4;
+    d.detect_grid=true;
     d.name="Courier · Run cycle".into();
     d.recipe.frames=(0..4).map(|x|[x*48,0,48,48]).collect();
     d.recipe.fps=12;
@@ -388,8 +601,28 @@ pub(crate) fn capture_fixture(ctx: &egui::Context, s: &mut EditorState) {
 }
 
 #[cfg(test)]
-fn seed_capture(ctx:&egui::Context,s:&mut EditorState,asset:crate::media::Asset,d:Draft) {
+fn seed_capture(ctx:&egui::Context,s:&mut EditorState,asset:crate::media::Asset,mut d:Draft) {
     let id = asset.insert(ctx,s).unwrap();
+    scan(s,&id,&mut d);
+    assert!(!d.candidates.is_empty(),"Fixture detector should find nonempty sprites");
+    if d.detect_grid && d.cols==12 && d.rows==19 {
+        assert_eq!(d.candidates.len(),175,"Known Sonic atlas nonempty cells");
+        assert!(d.recipe.frames.iter().all(|r|d.candidates.contains(r)));
+    }
+    if std::env::var_os("EXOMOTION_SPRITE_SHEET_FIXTURE").is_some()
+        && [asset.width,asset.height]==[847,2048] {
+        // Test-only selection from the first visible character row of the
+        // supplied reference. It must correspond to actual detected boxes.
+        for point in [[35,210],[75,210],[113,210],[153,210]] {
+            if let Some((i,&crop))=d.candidates.iter().enumerate()
+                .filter(|(_,c)|detect::contains(**c,point))
+                .min_by_key(|(_,c)|c[2]*c[3]) {
+                if d.recipe.frames.is_empty(){d.page=i/12;}
+                d.recipe.frames.push(crop);
+            }
+        }
+        d.selected=d.recipe.frames.len().saturating_sub(1);
+    }
     let key = egui::Id::new(("sprite-animator",&s.project.id,&id));
     ctx.data_mut(|data| {
         data.insert_temp(key,true);

@@ -5,12 +5,12 @@ The sprite compiler creates a real embedded GIF media layer from **source pixels
 ## Editor
 
 1. Insert a sheet from Media or an installed Template Pack. Select the still layer.
-2. Open **Image Studio → Sprite Animator · select frames**.
-3. For uniform atlases, set rows and columns, zoom/pan and tap cells. For irregular images, select Crop rectangles, drag each sprite's exact bounds (or enter X/Y/W/H in source pixels). The selection order is playback order.
+2. Open **Image Studio → Sprite Animator · select frames**. Auto Detect suggests pixel rectangles; tap an outline or a paginated pose thumbnail. Detection never creates timeline layers. For a known uniform atlas, enable Keep grid cell anchors, set rows and columns, and Detect / Refresh to select only nonempty cells while preserving their original shared origin.
+3. Irregular alpha sheets use connected-component grouping with a configurable join gap, minimum pixel count and minimum crop side. Opaque sheets use an explicit or inferred background key, with the actual tolerance reported. Labels, decorative borders, disconnected features and complex backgrounds can confuse suggestions. Review them; adjust key tolerance or use Refine boxes to merge, split, remove or replace a selected candidate with exact X/Y/W/H. Grid cells and Manual crop remain available. The selection order is playback order.
 4. Tap a selected thumbnail and use Earlier/Later or Remove frame to refine. Repeat any frame to create a hold. Preview the selection.
 5. Preserve source alpha, or pick the sheet's exact background color and set a small tolerance. GIF supports binary alpha, so do not use this compiler for semitransparent painterly animations. Use appropriate source art.
 6. Choose 1–60 FPS and nearest-neighbor scale 1–8×. The compiler bottom-center aligns different rectangle sizes on a common transparent canvas. For more precise anchor control, use uniformly sized cells prepared with an intentional shared sprite origin.
-7. Create looping GIF layer. The original sheet remains editable and hidden by default; unhide it to change the selection and generate another animation.
+7. Add selected pose creates a real still WebP media layer. Create looping GIF layer compiles the ordered frames. The original sheet remains editable and hidden by default; unhide it to change the selection and generate another animation.
 8. Adjust its ordinary layer Speed, position, scale, duration and transforms. The native GIF renderer repeats for the layer's duration. Keep a running sprite's anchor stationary while independently moving background and ground. Use character rig tools for manual joint-driven battle choreography; sheet frames themselves are not automatically rigged.
 
 ## MCP
@@ -19,6 +19,8 @@ Resolve the existing project ID before edits. Stage a verified installed pack at
 
 ```json
 {"name":"sprite_sheet_inspect","arguments":{"project_id":"$PROJECT","layer_id":"$A"}}
+{"name":"sprite_sheet_detect","arguments":{"project_id":"$PROJECT","layer_id":"$A","grid":[3,3],"color_key":[92,172,227],"tolerance":12}}
+{"name":"sprite_pose_add","arguments":{"project_id":"$PROJECT","layer_id":"$A","rect":[0,0,32,32],"hide_sheet":false,"validate_only":true}}
 {"name":"sprite_animation_create","arguments":{"project_id":"$PROJECT","layer_id":"$A","frames":[[0,0,32,32],[32,0,32,32]],"fps":12,"scale":2,"validate_only":true}}
 {"name":"sprite_animation_create","arguments":{"project_id":"$PROJECT","layer_id":"$A","frames":[[0,0,32,32],[32,0,32,32]],"fps":12,"scale":2,"hide_sheet":true,"name":"Run cycle"}}
 ```

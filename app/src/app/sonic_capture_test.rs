@@ -26,7 +26,7 @@ impl Capture {
         let labels=out.shapes.iter().filter_map(|s|match &s.shape {
             egui::Shape::Text(text)=>{
                 let rect=egui::Rect::from_min_size(text.pos,text.galley.size());
-                rect.intersects(s.clip_rect).then(||(text.galley.text().to_owned(),rect.center()))
+                rect.intersects(s.clip_rect).then(||(text.galley.text().to_owned(),rect.intersect(s.clip_rect).center()))
             }, _=>None
         }).collect::<Vec<_>>();
         for (&id,deltas) in &out.textures_delta.set {
@@ -60,10 +60,46 @@ impl Capture {
     }
     fn tap(&mut self,app:&mut MotionApp,label:&str){
         let pos=self.await_label(app,label);
+        self.tap_pos(app,pos);
+    }
+    fn tap_pos(&mut self,app:&mut MotionApp,pos:egui::Pos2){
         for pressed in [true,false] {
             self.render(app,false,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE}],None);
         }
         self.render(app,false,vec![],None);
+    }
+    /// Operate the real ComboBox popup, not a test-only selection setter.
+    /// Character/SFX choices fit immediately; a long location catalog may
+    /// need a few honest wheel steps over the native popup.
+    fn select_folder(&mut self,app:&mut MotionApp,display:&str,count:usize)->bool{
+        let labels=self.render(app,false,vec![],None);
+        let Some((_,pos))=labels.iter().find(|(s,_)|s.starts_with("All folders (")) else {return false;};
+        self.tap_pos(app,*pos);
+        let target=format!("{display}  ·  {count}");
+        for _ in 0..14{
+            let labels=self.render(app,false,vec![],None);
+            if let Some((_,pos))=labels.iter().find(|(s,_)|s==&target){
+                self.tap_pos(app,*pos);
+                return self.render(app,false,vec![],None).iter().any(|(s,_)|s==display);
+            }
+            // Scroll only inside the open ComboBox's menu, never the shelf.
+            let choices=labels.iter().filter(|(s,_)|s.rsplit_once("  ·  ").is_some_and(|(_,n)|n.parse::<usize>().is_ok())).map(|(_,p)|*p).collect::<Vec<_>>();
+            let Some(anchor)=choices.get(choices.len()/2).copied() else {break;};
+            self.render(app,false,vec![
+                egui::Event::PointerMoved(anchor),
+                egui::Event::MouseWheel{
+                    unit:egui::MouseWheelUnit::Point,
+                    delta:Vec2::new(0.,-155.),
+                    phase:egui::TouchPhase::Move,
+                    source:egui::MouseWheelSource::Unknown,
+                    modifiers:Default::default(),
+                }
+            ],None);
+        }
+        // Dismiss an optional location menu before the next capture.
+        let outside=egui::pos2(self.size.x-8.,8.);
+        self.tap_pos(app,outside);
+        false
     }
     fn await_preview(&mut self,app:&mut MotionApp,count:usize){
         for _ in 0..240 {
@@ -150,6 +186,41 @@ fn workspace_sonic_pack_screenshots() {
                 assert!(labels.iter().any(|(s,_)|s=="Folder"),"Missing native folder filter");
                 if filter=="Audio" {
                     assert!(!labels.iter().any(|(s,_)|s.contains("0.00 MB")),"Tiny audio should display KB or bytes");
+                }
+                if supplied.is_some() {
+                    let (folder,display,shot,required)=match filter {
+                        "Characters"=>("characters/sonic/","Sonic","sonic-only",true),
+                        "Locations"=>("worlds/green-hill-sonic-1/","Green Hill Sonic 1","green-hill-only",false),
+                        "Audio"=>("audio/original-sfx/","Original SFX","sfx-only",true),
+                        _=>continue,
+                    };
+                    let total=assets.iter().filter(|asset|
+                        asset["path"].as_str().is_some_and(|path|path.starts_with(folder))
+                        && (asset["canStageMedia"]==true || asset["canStageRig"]==true)
+                    ).count();
+                    if total==0 {continue;}
+                    if !capture.select_folder(&mut app,display,total) {
+                        assert!(!required,"Native ComboBox could not select the actual {display} group");
+                        println!("Optional {display} folder capture skipped: native menu entry not reached.");
+                        continue;
+                    }
+                    // Verify the filtered result's exact canonical asset count,
+                    // with no cross-folder duplicates and no placeholder art.
+                    capture.await_label(&mut app,&format!("{total} assets"));
+                    if filter!="Audio" {
+                        app.editor.as_mut().unwrap().media_browser.clear_pack_previews_for_capture();
+                        capture.await_preview(&mut app,3); // verified cover + two actual resource thumbnails
+                    }
+                    let labels=capture.render(&mut app,false,vec![],Some(&out.join(format!("{prefix}-{shot}-{}.jpg",size.x as u32))));
+                    let contains=|name:&str| labels.iter().any(|(s,_)|s==name);
+                    assert!(contains(display),"Missing real selected folder identity");
+                    if filter=="Characters" {
+                        assert!(contains("00 Walk") && contains("01 Run") && contains("GIF"),"Actual Sonic running GIF cards missing");
+                        assert!(!contains("Knuckles") && !contains("Tails"),"Unexpected other character after selecting Sonic");
+                    } else if filter=="Audio" {
+                        assert!(contains("Boost") && contains("Dash Charge"));
+                        assert!(!labels.iter().any(|(s,_)|s=="Reference Mixes" || s.contains("0.00 MB")));
+                    }
                 }
             }
         }

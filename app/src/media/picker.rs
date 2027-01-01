@@ -86,7 +86,32 @@ impl Picker {
                 let _work = super::template_resources::RESOURCE_WORK
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let super::template_resources::Choice { id, path, kind } = choice;
+                let super::template_resources::Choice { id, path, kind, animation } = choice;
+                if let Some(sequence)=animation {
+                    if scene.is_some() || kind != ResourceKind::Visual || sequence.paths.len()<2
+                        || sequence.paths.len()>crate::sprite_animation::MAX_FRAMES
+                        || !sequence.paths.iter().all(|p| super::template_resources::still_frame_path(p)) {
+                        return Err("Choose 2 or more still sprite frames in the 2D editor".into());
+                    }
+                    let mut frames=Vec::with_capacity(sequence.paths.len());
+                    let mut pixels=0u64;
+                    for path in &sequence.paths {
+                        let (_,data)=super::template_resources::retry_pack(|| {
+                            crate::server::template_cached_media_open(&id,path)
+                        })?;
+                        let frame=crate::sprite_animation::decode_sequence_frame(&data)?;
+                        pixels=pixels.saturating_add(u64::from(frame.width())*u64::from(frame.height()));
+                        if pixels>16*1024*1024 {return Err("Sprite sequence exceeds native frame memory budget".into());}
+                        frames.push(frame);
+                    }
+                    let encoded=crate::sprite_animation::encode_individual(&frames,sequence.fps)?;
+                    let name=sequence.name.trim();
+                    let name=if name.is_empty() {"Custom sprite"} else {name};
+                    // Name only labels the embedded media asset; it is not a path.
+                    let name=name.chars().filter(|c| !c.is_control() && !matches!(*c,'/'|'\\')).take(64).collect::<String>();
+                    let asset=Asset::read(&format!("{}.gif",if name.is_empty() {"Custom sprite"} else {&name}),encoded.bytes)?;
+                    return Ok(Some(Pick::Visual(asset)));
+                }
                 if ResourceKind::from_path(&path) != Some(kind) {
                     return Err("Unsupported resource".into());
                 }

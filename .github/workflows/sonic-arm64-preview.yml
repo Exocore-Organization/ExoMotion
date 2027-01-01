@@ -1,0 +1,32 @@
+name: ExoMotion ARM64 release preview
+on:
+  push:
+    branches: ["next/sonic-arm64-preview"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sonic-arm64-preview-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  arm64-optimized:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build optimized ARM64 release APK without the unavailable official signing key
+        run: |
+          rustup update stable
+          rustup default stable
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash scripts/package-apk.sh --setup --preview --release --unsigned-release --arch=64bit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-Sonic-ARM64-optimized-unsigned
+          path: target/dist/preview/ExoMotion-64bit-release-unsigned.apk
+          if-no-files-found: error

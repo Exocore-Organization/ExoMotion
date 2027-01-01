@@ -2,7 +2,7 @@
 //! original geometric test art only; owners can pass their own local pack.
 use super::*;
 use image::RgbaImage;
-use serde_json::json;
+use serde_json::{json,Value};
 use std::{collections::HashMap, path::{Path,PathBuf}, sync::Arc};
 
 struct Capture {

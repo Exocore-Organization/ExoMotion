@@ -402,6 +402,7 @@ fn active_camera(layers: &[Layer], time: f32) -> Option<&Layer> {
 pub(crate) struct Frame {
     pub width: f32,
     pub fps: f32,
+    camera_active: bool,
     transforms: HashMap<String, Matrix>,
     lens: Lens,
     depths: HashMap<String, f32>,
@@ -409,6 +410,8 @@ pub(crate) struct Frame {
     solo: Option<HashSet<String>>,
 }
 impl Frame {
+    pub(crate) fn camera_active(&self) -> bool { self.camera_active }
+
     pub(crate) fn includes(&self, layer: &Layer) -> bool {
         self.solo.as_ref().is_none_or(|ids| ids.contains(&layer.id))
     }
@@ -454,6 +457,7 @@ impl Frame {
         let mut result = Self {
             width: size[0],
             fps: state.fps(),
+            camera_active: false,
             transforms: HashMap::new(),
             depths: HashMap::new(),
             solo: None,
@@ -485,6 +489,7 @@ impl Frame {
                 || l.children.iter().any(needs)
         }
         let camera = active_camera(&state.layers, state.playhead_sec).filter(|_| through_camera);
+        result.camera_active = camera.is_some();
         if camera.is_none() && !state.layers.iter().any(needs) {
             return result;
         }

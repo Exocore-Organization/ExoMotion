@@ -125,9 +125,13 @@ fn workspace_sonic_pack_screenshots() {
             capture.render(&mut app,false,vec![],Some(&out.join(format!("{prefix}-packs-{}.jpg",size.x as u32))));
             capture.tap(&mut app,"Open pack");
             capture.await_label(&mut app,"Characters");
+            let category_labels = capture.render(&mut app,false,vec![],None);
+            for label in ["All","Characters","Locations","Audio","Props","Images"] {
+                assert!(category_labels.iter().any(|(text,_)|text == label),"2D category chip {label} must remain visible at width {}",size.x);
+            }
             for (filter,filename,prefix_path) in [("Characters","characters","characters/"),("Locations","locations","worlds/"),("Audio","audio","audio/")] {
-                if !assets.iter().any(|a|a["path"].as_str().is_some_and(|path|path.starts_with(prefix_path)) && (a["canStageMedia"]==true||a["canStageRig"]==true)){continue;}
-                app.editor.as_mut().unwrap().media_browser.capture_pack_filter(filter);
+                if !assets.iter().any(|a|a["path"].as_str().is_some_and(|path|path.starts_with(prefix_path)||filter=="Locations"&&path.starts_with("special-stages/")) && (a["canStageMedia"]==true||a["canStageRig"]==true)){continue;}
+                capture.tap(&mut app,filter);
                 let button=if filter=="Audio"{"Add audio"}else{"Add media"};
                 // Characters may contain rigs as well as ordinary GIFs.
                 let mut found=false;
@@ -142,7 +146,11 @@ fn workspace_sonic_pack_screenshots() {
                     capture.render(&mut app,false,vec![],None);
                     std::thread::sleep(std::time::Duration::from_millis(15));
                 }
-                capture.render(&mut app,false,vec![],Some(&out.join(format!("{prefix}-{filename}-{}.jpg",size.x as u32))));
+                let labels=capture.render(&mut app,false,vec![],Some(&out.join(format!("{prefix}-{filename}-{}.jpg",size.x as u32))));
+                assert!(labels.iter().any(|(s,_)|s=="Folder"),"Missing native folder filter");
+                if filter=="Audio" {
+                    assert!(!labels.iter().any(|(s,_)|s.contains("0.00 MB")),"Tiny audio should display KB or bytes");
+                }
             }
         }
     });

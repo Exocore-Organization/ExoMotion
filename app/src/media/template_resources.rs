@@ -7,7 +7,7 @@ use crate::{
 use eframe::egui::{self, RichText, Vec2};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::mpsc::{self, Receiver, TryRecvError},
 };
 
@@ -48,6 +48,7 @@ pub(super) struct Packs {
     files: Vec<Value>,
     query: String,
     filter: Filter,
+    group_filter: Option<String>,
     list_view: bool,
     task: Option<Receiver<Result<Value, String>>>,
     error: String,
@@ -90,10 +91,13 @@ impl Filter {
             Self::Sources => kind == ResourceKind::Model && path.ends_with(".blend"),
         }
     }
+    fn has_groups(self) -> bool {
+        matches!(self, Self::Characters | Self::Worlds | Self::Audio | Self::Props)
+    }
     fn includes_2d(self, path: &str, kind: ResourceKind) -> bool {
         match self {
             Self::Characters => matches!(kind, ResourceKind::Visual | ResourceKind::Rig) && path.starts_with("characters/"),
-            Self::Worlds => kind == ResourceKind::Visual && path.starts_with("worlds/"),
+            Self::Worlds => kind == ResourceKind::Visual && (path.starts_with("worlds/") || path.starts_with("special-stages/")),
             Self::Props => kind == ResourceKind::Visual && path.starts_with("props/"),
             _ => self.includes(path, kind),
         }
@@ -131,6 +135,71 @@ fn name_for(path: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+/// Stable, exact relative folder keys, not display labels. Group by the first
+/// resource-specific directory rather than generic leaves such as animations/.
+fn resource_group(path: &str) -> Option<&str> {
+    let (category, rest) = path.split_once('/')?;
+    if !matches!(category, "characters" | "worlds" | "special-stages" | "props" | "audio") {
+        return None;
+    }
+    Some(if let Some((folder, _)) = rest.split_once('/') {
+        &path[..category.len() + 1 + folder.len()]
+    } else {
+        category
+    })
+}
+fn group_label(key: &str) -> String {
+    let Some((category, folder)) = key.split_once('/') else {
+        return format!("Ungrouped {}", name_for(key));
+    };
+    let label = |name: &str| {
+        name.replace(['_', '-'], " ")
+            .split_whitespace()
+            .map(|word| match word.to_ascii_lowercase().as_str() {
+                "sfx" | "ui" | "qa" | "2d" | "3d" | "rgb" => word.to_ascii_uppercase(),
+                _ => {
+                    let mut chars = word.chars();
+                    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    if category == "worlds" {
+        // Some tile-map packs encode their exact zone/act slot as a suffix.
+        // Preserve that code visibly instead of collapsing duplicate scenes.
+        if let Some((name, slot)) = folder.rsplit_once('-') {
+            let b = slot.as_bytes();
+            if b.len() == 5 && b[0] == b'z' && b[1].is_ascii_hexdigit()
+                && b[2].is_ascii_hexdigit() && b[3] == b'a' && b[4].is_ascii_digit()
+            {
+                return format!("{} · {}", label(name), slot.to_ascii_uppercase());
+            }
+        }
+    }
+    if category == "special-stages" && folder.starts_with("special-") {
+        return format!("Special Stage {}", label(&folder["special-".len()..]));
+    }
+    label(folder)
+}
+fn resource_size(bytes: u64) -> String {
+    if bytes < 1_000 {
+        format!("{bytes} B")
+    } else if bytes < 1_000_000 {
+        format!("{:.1} KB", bytes as f64 / 1_000.)
+    } else {
+        format!("{:.2} MB", bytes as f64 / 1_000_000.)
+    }
+}
+fn matches_resource_query(path: &str, query: &str, is_2d: bool) -> bool {
+    if !is_2d {
+        return path.to_lowercase().contains(query) || name_for(path).to_lowercase().contains(query);
+    }
+    let normalized = path.to_lowercase().replace(['-', '_'], " ");
+    let group = resource_group(path).map(group_label).unwrap_or_default().to_lowercase();
+    let asset = name_for(path).to_lowercase();
+    query.replace(['-','_'], " ").split_whitespace().all(|word| normalized.contains(word) || group.contains(word) || asset.contains(word))
 }
 fn reference(path: &str, kind: ResourceKind) -> bool {
     kind == ResourceKind::Visual
@@ -178,6 +247,7 @@ impl Packs {
         self.files.clear();
         self.query.clear();
         self.filter = Filter::All;
+        self.group_filter = None;
         self.start(ctx, "template_list", json!({}));
     }
     pub(super) fn reset(&mut self) {
@@ -192,6 +262,7 @@ impl Packs {
             self.query.clear();
             self.error.clear();
             self.filter = Filter::All;
+            self.group_filter = None;
         }
     }
     #[cfg(test)]
@@ -498,6 +569,7 @@ impl Packs {
                     self.selected = Some((id.into(), name.into(), version.into()));
                     self.files.clear();
                     self.filter = Filter::All;
+                    self.group_filter = None;
                     self.query.clear();
                     self.start(&ctx, "template_asset_list", json!({"id":id}));
                 }
@@ -596,6 +668,17 @@ impl Packs {
                     painter.galley(badge.left_top() + egui::vec2(6., 3.5), fmt, p.text_on_art);
                 };
                 let text_and_add = |ui: &mut egui::Ui, chosen: &mut bool| {
+                    if is_2d {
+                        if let Some(group) = resource_group(path) {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(group_label(group))
+                                        .font(theme::font_medium(11.))
+                                        .color(p.accent),
+                                ).wrap(),
+                            ).on_hover_text(group);
+                        }
+                    }
                     let title = name_for(path);
                     ui.add(
                         egui::Label::new(
@@ -608,8 +691,8 @@ impl Packs {
                     .on_hover_text(path);
                     ui.label(
                         RichText::new(format!(
-                            "{kind_label}  ·  {:.2} MB",
-                            meta["sizeBytes"].as_u64().unwrap_or_default() as f64 / 1_000_000.
+                            "{kind_label}  ·  {}",
+                            resource_size(meta["sizeBytes"].as_u64().unwrap_or_default())
                         ))
                         .size(11.)
                         .color(p.text_muted),
@@ -666,6 +749,7 @@ impl Packs {
             _ => Filter::All,
         };
         self.query.clear();
+        self.group_filter = None;
     }
 
     pub(super) fn render(&mut self, ui: &mut egui::Ui, in_3d: bool, busy: bool) -> Option<Choice> {
@@ -776,6 +860,7 @@ impl Packs {
             self.selected = None;
             self.files.clear();
             self.query.clear();
+            self.group_filter = None;
             self.error.clear();
             return None;
         }
@@ -849,48 +934,47 @@ impl Packs {
                 });
             });
         ui.add_space(7.);
-        egui::ScrollArea::horizontal()
-            .id_salt("offline-pack-categories")
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 7.;
-                    for filter in [
-                        Filter::All,
-                        Filter::Characters,
-                        Filter::Worlds,
-                        Filter::Props,
-                        Filter::Images,
-                        Filter::Audio,
-                        Filter::Sources,
-                    ] {
-                        if in_3d && filter == Filter::Audio {
-                            continue;
-                        }
-                        let active = self.filter == filter;
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new(filter.label())
-                                        .font(theme::font_medium(12.))
-                                        .color(if active { p.accent } else { p.text_muted }),
-                                )
-                                .fill(if active { p.accent_soft } else { p.panel })
-                                .stroke(egui::Stroke::new(
-                                    1.,
-                                    if active { p.accent_dark } else { p.border },
-                                ))
-                                .corner_radius(16)
-                                .min_size(Vec2::new(44., 33.)),
-                            )
-                            .clicked()
-                        {
-                            self.filter = filter;
-                        }
-                    }
-                });
+        // Dedicated 2D packs have a compact wrapping filter row: Audio and
+        // all primary options remain visible to touch users without swiping.
+        let mut category = |ui: &mut egui::Ui, filter: Filter| {
+            let active = self.filter == filter;
+            if ui.add(
+                egui::Button::new(
+                    RichText::new(filter.label())
+                        .font(theme::font_medium(12.))
+                        .color(if active { p.accent } else { p.text_muted }),
+                )
+                .fill(if active { p.accent_soft } else { p.panel })
+                .stroke(egui::Stroke::new(1., if active {p.accent_dark} else {p.border}))
+                .corner_radius(16)
+                .min_size(Vec2::new(44., 33.)),
+            ).clicked() && self.filter != filter {
+                self.filter = filter;
+                self.group_filter = None;
+            }
+        };
+        if is_2d {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
+                for filter in [Filter::All, Filter::Characters, Filter::Worlds, Filter::Audio, Filter::Props, Filter::Images] {
+                    category(ui,filter);
+                }
             });
-        let query = self.query.trim().to_lowercase();
+        } else {
+            egui::ScrollArea::horizontal()
+                .id_salt("offline-pack-categories")
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.;
+                        for filter in [Filter::All, Filter::Characters, Filter::Worlds, Filter::Props, Filter::Images, Filter::Audio, Filter::Sources] {
+                            if !in_3d || filter != Filter::Audio {
+                                category(ui,filter);
+                            }
+                        }
+                    });
+                });
+        }
         let mut assets: Vec<(Value, String, ResourceKind)> = self
             .files
             .iter()
@@ -901,14 +985,47 @@ impl Packs {
                     || (in_3d && matches!(kind, ResourceKind::Audio | ResourceKind::Rig))
                     || (path.ends_with(".blend") && self.filter != Filter::Sources)
                     || !(if is_2d { self.filter.includes_2d(path, kind) } else { self.filter.includes(path, kind) })
-                    || !(path.to_lowercase().contains(&query)
-                        || name_for(path).to_lowercase().contains(&query))
                 {
                     return None;
                 }
                 Some((row.clone(), path.to_owned(), kind))
             })
             .collect();
+        if is_2d && self.filter.has_groups() {
+            let mut grouped = BTreeMap::<String, usize>::new();
+            for (_, path, _) in &assets {
+                if let Some(key) = resource_group(path) {
+                    *grouped.entry(key.to_owned()).or_default() += 1;
+                }
+            }
+            if self.group_filter.as_ref().is_some_and(|key| !grouped.contains_key(key)) {
+                self.group_filter = None;
+            }
+            if !grouped.is_empty() {
+                ui.add_space(6.);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Folder").font(theme::font_medium(12.)).color(p.text_muted));
+                    let choice = self.group_filter.as_deref().map(group_label).unwrap_or_else(|| format!("All folders ({})",grouped.len()));
+                    egui::ComboBox::from_id_salt("offline-2d-pack-folders")
+                        .selected_text(choice)
+                        .width(ui.available_width().min(420.).max(80.))
+                        .height(260.)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.group_filter,None,"All folders");
+                            for (key,count) in &grouped {
+                                ui.selectable_value(&mut self.group_filter,Some(key.clone()),format!("{}  ·  {count}",group_label(key)));
+                            }
+                        });
+                });
+            }
+        } else {
+            self.group_filter = None;
+        }
+        let query = self.query.trim().to_lowercase();
+        assets.retain(|(_,path,_)| {
+            self.group_filter.as_deref().is_none_or(|group| resource_group(path) == Some(group))
+                && matches_resource_query(path,&query,is_2d)
+        });
         assets.sort_by_key(|(_, path, kind)| {
             (
                 if in_3d {
@@ -995,7 +1112,7 @@ impl Packs {
         let cell = ((width - gap * (cols - 1) as f32) / cols as f32).max(1.);
         let mut result = None;
         egui::ScrollArea::vertical()
-            .id_salt("offline-pack-assets")
+            .id_salt(("offline-pack-assets", if is_2d {self.filter.label()} else {""},self.group_filter.as_deref().unwrap_or("")))
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for row in assets.chunks(cols) {
@@ -1025,6 +1142,38 @@ impl Packs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_2d_folder_labels_filters_and_sizes_preserve_exact_identity() {
+        let sonic = "characters/sonic/animations/00-walk.gif";
+        let knuckles = "characters/knuckles/animations/00-walk.gif";
+        let stage = "worlds/emerald-hill-z00a1/background-overview.webp";
+        let duplicate = "worlds/emerald-hill-internal-slot-01-z01a2/foreground-overview.webp";
+        let special = "special-stages/special-07/reference.webp";
+        let sound = "audio/original-sfx/impact.m4a";
+        assert_eq!(resource_group(sonic), Some("characters/sonic"));
+        assert_ne!(resource_group(sonic), resource_group(knuckles));
+        assert_eq!(group_label(resource_group(sonic).unwrap()), "Sonic");
+        assert_eq!(group_label(resource_group(knuckles).unwrap()), "Knuckles");
+        assert_eq!(group_label(resource_group(stage).unwrap()), "Emerald Hill · Z00A1");
+        assert_eq!(group_label(resource_group(duplicate).unwrap()), "Emerald Hill Internal Slot 01 · Z01A2");
+        assert_eq!(group_label(resource_group(special).unwrap()), "Special Stage 07");
+        assert_eq!(group_label(resource_group(sound).unwrap()), "Original SFX");
+        assert_eq!(resource_group("props/ring.webp"),Some("props"));
+        assert_eq!(resource_group("docs/guide.md"),None);
+        assert!(Filter::Worlds.includes_2d(special,ResourceKind::Visual));
+        assert!(!Filter::Worlds.includes(special,ResourceKind::Visual));
+        assert!(matches_resource_query(sonic,"sonic walk",true));
+        assert!(matches_resource_query("characters/sonic/animations/04-spin-dash.gif","spin-dash",true));
+        assert!(!matches_resource_query(knuckles,"sonic walk",true));
+        assert!(matches_resource_query(stage,"emerald hill background",true));
+        assert!(matches_resource_query(special,"special stage 07",true));
+        assert!(matches_resource_query(sound,"original sfx",true));
+        assert_eq!(resource_size(850),"850 B");
+        assert_eq!(resource_size(2_048),"2.0 KB");
+        assert_eq!(resource_size(48_215),"48.2 KB");
+        assert_eq!(resource_size(1_250_000),"1.25 MB");
+    }
+
     #[test]
     fn only_installed_indexed_packs_are_shown_and_filters_are_typed() {
         let rows = installed(&json!({"templates":[

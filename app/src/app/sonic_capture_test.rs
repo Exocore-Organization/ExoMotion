@@ -225,7 +225,10 @@ fn workspace_sonic_pack_screenshots() {
                 }
             }
             let owner_emerald = assets.iter().any(|a| a["path"]=="worlds/emerald-hill-z00a1/loop.exoworld" && a["canStageWorld"]==true);
-            let owner_grouped = assets.iter().any(|a| a["path"]=="worlds/emerald-hill-z00a1/loop.exoworld" && a["worldGrouped"]==true);
+            // The resource shelf orders these cards by exact path. New packs can include
+            // editable-arena before loop and legacy world presets.
+            let first_owner_world=assets.iter().filter(|a|a["path"].as_str().is_some_and(|path|path.starts_with("worlds/emerald-hill-z00a1/")) && a["canStageWorld"]==true).min_by_key(|a|a["path"].as_str().unwrap_or_default());
+            let owner_grouped=first_owner_world.is_some_and(|a|a["worldGrouped"]==true);
             if supplied.is_none() || owner_emerald {
                 capture.tap(&mut app,"Locations");
                 if owner_emerald {
@@ -250,6 +253,9 @@ fn workspace_sonic_pack_screenshots() {
                 assert_eq!(state.layers.len(),expected,"One tap must add the complete ready world");
                 let children=if grouped {&state.layers[count].children[..]}else{&state.layers[count..]};
                 assert!(children.iter().any(|l|l.media_display.world_scroll.is_some()));
+                if let Some(meta)=first_owner_world {
+                    assert_eq!(children.len(),meta["worldLayerCount"].as_u64().unwrap() as usize);
+                }
                 let new_ids=children.iter().map(|l|l.id.clone()).collect::<Vec<_>>();
                 for layer in children {
                     assert!(layer.source.as_ref().is_some_and(|s|s.starts_with("data:image/")));

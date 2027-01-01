@@ -274,6 +274,8 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
                         else { draft.preset_target = None; }
                     }
                 });
+                ui.checkbox(&mut draft.settings.camera_extend, "Extend past camera")
+                    .on_hover_text("Repeat this scenery horizontally when the active camera pans beyond the layer. Height and original scale stay fixed.");
                 if draft.aliases_at(fps) {
                     ui.label(egui::RichText::new(format!("At {fps} fps, this speed crosses half a repeated tile each frame. It may look slow, still or reversed (internal image patterns can also alias)."))
                         .small().color(Color32::from_rgb(224, 149, 73)));
@@ -299,7 +301,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
                 }
                 ui.checkbox(&mut cfg.pixel_snap, "Pixel-step scrolling")
                     .on_hover_text("Quantize horizontal movement to the source pixel grid. Use integer-scaled pixel art for crisp footage.");
-                ui.label(egui::RichText::new("For a seamless loop, match the left and right edges of your art. The picture repeats inside the layer's existing bounds.")
+                ui.label(egui::RichText::new("For a seamless loop, match the left and right edges of your art. Enable Extend past camera for continuous scenery in Active Camera View and exports; disable it to keep the original box.")
                     .small().color(p.text_muted));
             });
         ui.horizontal(|ui| {

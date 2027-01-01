@@ -7,7 +7,8 @@ use exomotion_shared::project::{Clip, MediaKind, MediaRef, Rational, Track, Trac
 use std::{io::Write, sync::Arc};
 
 const MANIFEST_LIMIT: u64 = 64 << 10;
-const MAX_LAYERS: usize = 8;
+const MAX_FLAT_LAYERS: usize = 8;
+const MAX_GROUP_LAYERS: usize = 32;
 const SOURCE_BYTES: u64 = 16 << 20;
 const MAX_PIXELS: u64 = 16 << 20;
 const PROJECT_BYTES: u64 = 64 << 20;
@@ -19,6 +20,9 @@ struct Manifest {
     name: String,
     #[serde(default)]
     thumbnail: Option<String>,
+    /// Preserve legacy flat insertion unless this pack explicitly declares a group.
+    #[serde(default)]
+    grouped: bool,
     layers: Vec<WorldLayer>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,9 +60,10 @@ fn read_manifest(
     let optional=r.payload(root).join(".optional");
     let manifest:Manifest=serde_json::from_slice(&read_verified(&optional,descriptor)?)
         .map_err(|_|"Invalid .exoworld manifest")?;
+    let limit=if manifest.grouped { MAX_GROUP_LAYERS } else { MAX_FLAT_LAYERS };
     if manifest.schema_version!=1 || !text_valid(&manifest.name,100)
-        || !(1..=MAX_LAYERS).contains(&manifest.layers.len()) {
-        return Err("A ready world requires schemaVersion 1, a name, and 1–8 still-image layers".into());
+        || !(1..=limit).contains(&manifest.layers.len()) {
+        return Err(format!("A ready world requires schemaVersion 1, a name, and 1–{limit} still-image layers"));
     }
     let mut bytes=0u64;
     for layer in &manifest.layers {
@@ -79,7 +84,7 @@ fn read_manifest(
 pub(super) fn describe(root:&Path,r:&Record,files:&[FileDescriptor],relative:&str)->Result<Value,String>{
     let world=read_manifest(root,r,files,relative)?;
     let thumb=world.thumbnail.clone().unwrap_or_else(||world.layers[0].path.clone());
-    Ok(json!({"canStageWorld":true,"worldName":world.name,"worldThumbnail":thumb,"worldLayerCount":world.layers.len()}))
+    Ok(json!({"canStageWorld":true,"worldName":world.name,"worldThumbnail":thumb,"worldLayerCount":world.layers.len(),"worldGrouped":world.grouped}))
 }
 
 struct PreparedLayer {
@@ -93,6 +98,7 @@ struct PreparedLayer {
 }
 pub(crate) struct PreparedWorld {
     name:String,
+    grouped:bool,
     layers:Vec<PreparedLayer>,
 }
 
@@ -114,11 +120,11 @@ pub(super) fn prepare(root:&Path,r:&Record,files:&[FileDescriptor],relative:&str
         if total_pixels>MAX_PIXELS {return Err("Ready-world layers exceed 16 megapixels total".into());}
         let asset=crate::media::Asset::read(&layer.name,bytes)?;
         layers.push(PreparedLayer {
-            name:format!("{} · {}",world.name,layer.name),width:asset.width,height:asset.height,
+            name:if world.grouped {layer.name.clone()} else {format!("{} · {}",world.name,layer.name)},width:asset.width,height:asset.height,
             uri:asset.uri,position:layer.position,scale:layer.scale,scroll:layer.scroll,
         });
     }
-    Ok(PreparedWorld{name:world.name,layers})
+    Ok(PreparedWorld{name:world.name,grouped:world.grouped,layers})
 }
 
 fn verify_project(s:&mut EditorState)->Result<(),String>{
@@ -136,7 +142,11 @@ fn verify_project(s:&mut EditorState)->Result<(),String>{
     serde_json::to_writer_pretty(Count(0),&s.project).map_err(io_error)
 }
 
-fn assemble(s:&mut EditorState,world:PreparedWorld,start:Option<u64>,end:Option<u64>)->Result<Value,String>{
+fn assemble(s:&mut EditorState,world:PreparedWorld,start:Option<u64>,end:Option<u64>,group_override:Option<bool>)->Result<Value,String>{
+    let grouped=group_override.unwrap_or(world.grouped);
+    if !grouped && world.layers.len()>MAX_FLAT_LAYERS {
+        return Err("This world contains more than 8 layers; insert it as an editable group".into());
+    }
     let fps=f64::from(s.project.frame_rate.numerator)/f64::from(s.project.frame_rate.denominator.max(1));
     if !fps.is_finite()||fps<=0. {return Err("Invalid composition frame rate".into());}
     let duration=s.project.duration_frames.max((s.duration_sec as f64*fps).round().max(1.) as u64);
@@ -147,7 +157,11 @@ fn assemble(s:&mut EditorState,world:PreparedWorld,start:Option<u64>,end:Option<
     let start_sec=(start as f64/fps) as f32;
     let end_sec=(end as f64/fps) as f32;
     if !start_sec.is_finite()||!end_sec.is_finite()||end_sec<=start_sec {return Err("Invalid world layer timing".into());}
-    if s.layers.len()+world.layers.len()>1000 {return Err("Too many composition layers to add this world".into());}
+    let mut existing=Vec::new();
+    state::collect_layers(&s.layers,&mut existing);
+    if existing.len()+world.layers.len()+(if grouped {1} else {0})>1000 {
+        return Err("Too many composition layers to add this world".into());
+    }
 
     let mut added=Vec::with_capacity(world.layers.len());
     let mut receipt=Vec::with_capacity(world.layers.len());
@@ -175,14 +189,41 @@ fn assemble(s:&mut EditorState,world:PreparedWorld,start:Option<u64>,end:Option<
         receipt.push(json!({"layer_id":id,"name":part.name,"world_scroll":part.scroll}));
         added.push(layer);
     }
-    // Layer list is top-to-bottom; the preset's explicit array is bottom
-    // to top. Append the whole world behind existing artwork unchanged.
-    s.layers.extend(added.into_iter().rev());
+    // Layer list is top-to-bottom; the preset array is bottom to top.
+    // Keep all child geometry in composition coordinates, exactly as native
+    // normal groups expect. In particular, no raster flattening or duplicate
+    // copies of props are introduced. The group viewport bounds cover the
+    // union of the authored child rectangles (world children are unrotated).
+    let group_id=if grouped {
+        let mut lo=[f32::INFINITY;2];
+        let mut hi=[f32::NEG_INFINITY;2];
+        for child in &added {
+            for axis in 0..2 {
+                lo[axis]=lo[axis].min(child.position[axis]-child.scale[axis]*0.5);
+                hi[axis]=hi[axis].max(child.position[axis]+child.scale[axis]*0.5);
+            }
+        }
+        let mut group=Layer::new(world.name.clone(),LayerKind::Group,"Rectangle",
+            eframe::egui::Color32::TRANSPARENT,start_sec,end_sec);
+        group.id=state::unique_id("group");
+        group.start_sec=start_sec;
+        group.end_sec=end_sec;
+        group.position=[(lo[0]+hi[0])*0.5,(lo[1]+hi[1])*0.5];
+        group.scale=[(hi[0]-lo[0]).max(0.001),(hi[1]-lo[1]).max(0.001)];
+        group.aspect_lock=false;
+        group.children=added.into_iter().rev().collect();
+        let id=group.id.clone();
+        s.layers.push(group);
+        Some(id)
+    } else {
+        s.layers.extend(added.into_iter().rev());
+        None
+    };
     s.duration_sec=s.duration_sec.max(end_sec);
     s.project.duration_frames=s.project.duration_frames.max(end);
     verify_project(s)?;
     Ok(json!({"world_name":world.name,"layers":receipt,"layer_count":receipt.len(),"start_frame":start,
-        "end_frame":end,"placement":"background","project_id":s.project.id}))
+        "end_frame":end,"placement":"background","project_id":s.project.id,"grouped":grouped,"group_id":group_id}))
 }
 
 pub(crate) fn insert_ui(s:&mut EditorState,world:PreparedWorld)->Result<String,String>{
@@ -191,8 +232,8 @@ pub(crate) fn insert_ui(s:&mut EditorState,world:PreparedWorld)->Result<String,S
     workspace::embedded_only(&s.project)?;
     let mut temp=workspace::editor(s.project.clone())?;
     let start=Some((s.frame(s.playhead_sec).max(0)) as u64);
-    let result=assemble(&mut temp,world,start,None)?;
-    let selected=result["layers"].as_array().and_then(|a|a.last()).and_then(|a|a["layer_id"].as_str())
+    let result=assemble(&mut temp,world,start,None,None)?;
+    let selected=result["group_id"].as_str().or_else(||result["layers"].as_array().and_then(|a|a.last()).and_then(|a|a["layer_id"].as_str()))
         .ok_or("Missing ready-world layer")?.to_owned();
     s.record_history();
     s.project=temp.project;
@@ -202,7 +243,8 @@ pub(crate) fn insert_ui(s:&mut EditorState,world:PreparedWorld)->Result<String,S
     s.select_layer(Some(selected.clone()));
     s.playing=false;
     s.dirty=true;
-    s.status=Some(format!("Added {} behind existing artwork",result["world_name"].as_str().unwrap_or("world")));
+    s.status=Some(format!("Added {}{} behind existing artwork",result["world_name"].as_str().unwrap_or("world"),
+        if result["grouped"]==true { " as an editable group" } else { "" }));
     Ok(selected)
 }
 
@@ -213,7 +255,7 @@ pub(super) fn insert_mcp(args:&Value,world:PreparedWorld)->Result<Value,String>{
     }
     workspace::embedded_only(&project)?;
     let mut s=workspace::editor(project)?;
-    let mut result=assemble(&mut s,world,args["start_frame"].as_u64(),args["end_frame"].as_u64())?;
+    let mut result=assemble(&mut s,world,args["start_frame"].as_u64(),args["end_frame"].as_u64(),args["grouped"].as_bool())?;
     let committed=args["validate_only"]!=true;
     result["committed"]=json!(committed);
     result["revision"]=json!(revision);

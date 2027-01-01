@@ -621,6 +621,7 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let image_available = image_studio_ui::usable(l);
     let sky_available = crate::sky::usable(l);
     let world_scroll_available = crate::world_scroll::usable(l);
+    let gif_playback = crate::media_actions::is_gif_layer(l).then_some(l.media_display.gif_playback);
     let layer_id = l.id.clone();
     let a = area.shrink2(Vec2::new(13., 10.));
     let mut top = a;
@@ -636,6 +637,28 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         }
     }
     let mut tools = Rect::from_min_max(top.left_bottom() + Vec2::Y * 5., a.max);
+    // Classic phone layout bypasses the desktop/Exocore layer action list.
+    // Give animated media its own compact, visible playback row; when a
+    // very short inspector cannot fit it, Speed still exposes the same choice.
+    if let Some(current) = gif_playback.filter(|_| tools.height() >= 100.) {
+        use crate::media_actions::GifPlayback;
+        let strip = Rect::from_min_size(tools.min, Vec2::new(tools.width(), 32.));
+        let mut mode = current;
+        for (i, (label, choice, tip)) in [
+            ("Loop", GifPlayback::Loop, "Repeat GIF frames through the layer duration"),
+            ("Play once", GifPlayback::Once, "Hold the final pose through the layer duration"),
+        ].into_iter().enumerate() {
+            let result = ui.put(cell(strip, 2, i).shrink(2.), egui::Button::new(label).selected(current == choice));
+            if result.on_hover_text(tip).clicked() { mode = choice; }
+        }
+        if mode != current {
+            if let Err(e) = crate::media_actions::set_gif_playback(s, &layer_id, mode, false) {
+                s.status = Some(e);
+            }
+            ui.ctx().request_repaint();
+        }
+        tools.min.y += 35.;
+    }
     if model {
         let r = row(tools, 2, 0).shrink(2.);
         if ui.put(r, egui::Button::new("Edit 3D scene")).clicked() {

@@ -369,11 +369,15 @@ fn workspace_grouped_ready_world_native_add_edit_and_media() {
 
 #[test]
 fn workspace_make_gif_from_real_pack_pngs() {
-    let Some(path)=std::env::var_os("EXOMOTION_SONIC3_FIXTURE").map(PathBuf::from) else{return;};
+    let path=std::env::var_os("EXOMOTION_SONIC3_FIXTURE").map(PathBuf::from);
     let out=std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(PathBuf::from);
     if let Some(out)=&out {std::fs::create_dir_all(out).unwrap();}
     crate::server::with_temporary_library(|| {
-        let row=crate::server::template_import_local_path(&path).unwrap();
+        let row=if let Some(path)=path.as_ref() {
+            crate::server::template_import_local_path(path).unwrap()
+        } else {
+            crate::server::seed_grouped_world_capture_pack().unwrap()
+        };
         let id=row["id"].as_str().unwrap();
         crate::server::template_action("template_open",&json!({"id":id})).unwrap();
         let project:Project=serde_json::from_value(crate::server::test_mcp("project_get",json!({}))["structuredContent"].clone()).unwrap();
@@ -381,7 +385,7 @@ fn workspace_make_gif_from_real_pack_pngs() {
             let mut capture=Capture::new(size);
             let mut app=MotionApp::default();
             app.workspace_theme=theme::WorkspaceTheme::Exocore;
-            app.theme_mode=theme::ThemeMode::Dark;
+            app.theme_mode=if size.x<500. {theme::ThemeMode::Light} else {theme::ThemeMode::Dark};
             app.feed.reduced=true;
             app.apply_theme(&capture.ctx);
             let mut state=EditorState::new(project.clone(),None);
@@ -396,13 +400,23 @@ fn workspace_make_gif_from_real_pack_pngs() {
             // The composer is deliberately disabled while the async verified
             // pack index is loading. Wait for real available cards before tap.
             capture.await_label(&mut app,"Add media");
-            capture.tap(&mut app,"Make your own GIF");
+            if size.x<500. {capture.tap(&mut app,"List");}
+            capture.await_label(&mut app,"Select");
+            let initial=out.as_ref().map(|p|p.join(format!("sprite-select-available-{}.jpg",size.x as u32)));
+            capture.render(&mut app,false,vec![],initial.as_deref());
+            // Top-level entry works, cancel returns to the normal card actions.
+            capture.tap(&mut app,"Select frames · Make GIF");
             capture.await_label(&mut app,"0 frames selected");
-            capture.tap(&mut app,"Characters");
+            capture.tap(&mut app,"Cancel");
+            capture.await_label(&mut app,"Select");
+            // The new card action itself starts the sequence with exactly one
+            // frame, without inserting the original still as a layer.
+            capture.tap(&mut app,"Select");
+            capture.await_label(&mut app,"1 frame selected");
+            assert_eq!(app.editor.as_ref().unwrap().layers.len(),count);
             let entered=out.as_ref().map(|p|p.join(format!("sprite-frame-picker-{}.jpg",size.x as u32)));
             let labels=capture.render(&mut app,false,vec![],entered.as_deref());
             println!("Visible selection controls at {}: {:?}",size.x,labels.iter().map(|(s,_)|s).collect::<Vec<_>>());
-            capture.tap(&mut app,"Select frame");
             capture.tap(&mut app,"Select frame");
             capture.await_label(&mut app,"2 frames selected");
             let shot=out.as_ref().map(|p|p.join(format!("sprite-frame-selection-{}.jpg",size.x as u32)));

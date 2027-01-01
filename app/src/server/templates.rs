@@ -2722,6 +2722,16 @@ Original geometric test art, not game assets.
             ("audio/sfx/test-tone.mp3".to_owned(),include_bytes!("tests/voice-test-tone.mp3").to_vec()),
         ]);
         let mut resources = resources;
+        // Keep the original visibility fixture unchanged; the grouped fixture
+        // also contains two distinct stills for native GIF selection QA.
+        if grouped {
+            resources.insert("characters/qa/00-frame-a.png".into(),make_png(48,48,|x,y| {
+                if (8..28).contains(&x)&&(8..38).contains(&y) {[240,164,84,255]} else {[0,0,0,0]}
+            }));
+            resources.insert("characters/qa/01-frame-b.png".into(),make_png(48,48,|x,y| {
+                if (18..38).contains(&x)&&(8..38).contains(&y) {[87,211,141,255]} else {[0,0,0,0]}
+            }));
+        }
         resources.insert(SPRITE_ACTION_INDEX.to_owned(), serde_json::to_vec(&json!({
             "schemaVersion":1,
             "assets":[

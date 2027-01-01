@@ -822,10 +822,15 @@ impl Packs {
                 if kind == ResourceKind::Rig { 32 << 20 } else { crate::media::LIMIT as u64 };
         let enabled = !busy && self.task.is_none() && fits && !(source_only && preview_failed)
             && (!frame_mode || (still_frame_path(path) && (selected_index.is_some() || self.selected_frames.len() < crate::sprite_animation::MAX_FRAMES)));
+        // In normal 2D browsing, the explicit Select button starts a GIF
+        // sequence with this image. It never adds the original image as a layer.
+        let can_select = !in_3d && !frame_mode && kind == ResourceKind::Visual
+            && still_frame_path(path);
         let mut chosen = false;
+        let mut select_requested = false;
         egui::Frame::new()
             .fill(p.panel)
-            .stroke(egui::Stroke::new(1., p.border))
+            .stroke(egui::Stroke::new(1., if frame_mode && selected_index.is_some() {p.accent} else {p.border}))
             .inner_margin(9)
             .corner_radius(14)
             .show(ui, |ui| {
@@ -847,7 +852,7 @@ impl Packs {
                     painter.rect_filled(badge, 5, p.thumbnail_overlay);
                     painter.galley(badge.left_top() + egui::vec2(6., 3.5), fmt, p.text_on_art);
                 };
-                let text_and_add = |ui: &mut egui::Ui, chosen: &mut bool| {
+                let text_and_add = |ui: &mut egui::Ui, chosen: &mut bool, select_requested: &mut bool| {
                     if is_2d && kind!=ResourceKind::World && !frame_mode {
                         if let Some(group) = resource_group(path) {
                             ui.add(
@@ -884,8 +889,8 @@ impl Packs {
                         .color(p.text_muted),
                     ); }
                     ui.add_space(if frame_mode {1.} else {4.});
-                    *chosen |= ui
-                        .add_enabled(
+                    let add = |ui: &mut egui::Ui, width: f32| {
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(
                                 RichText::new(action)
@@ -895,14 +900,44 @@ impl Packs {
                             .fill(p.accent_soft)
                             .stroke(egui::Stroke::new(1., p.accent_dark.gamma_multiply(0.5)))
                             .corner_radius(8)
-                            .min_size(Vec2::new(ui.available_width(), 36.)),
+                            .min_size(Vec2::new(width, 36.)),
                         )
-                        .on_hover_text(if fits {
+                        .on_hover_text(if frame_mode {
+                            "Toggle this frame in the GIF sequence"
+                        } else if fits {
                             "Insert from the verified offline pack"
                         } else {
                             "Media exceeds the existing 20 MiB import limit"
                         })
-                        .clicked();
+                        .clicked()
+                    };
+                    let select = |ui: &mut egui::Ui, width: f32| {
+                        ui.add_enabled(
+                            enabled,
+                            egui::Button::new(RichText::new("Select")
+                                .font(theme::font_semibold(13.)).color(p.text))
+                                .fill(p.card)
+                                .stroke(egui::Stroke::new(1., p.border))
+                                .corner_radius(8)
+                                .min_size(Vec2::new(width, 36.)),
+                        )
+                        .on_hover_text("Select this image as frame 1 of a custom GIF")
+                        .clicked()
+                    };
+                    let w = ui.available_width().max(1.);
+                    if can_select && w >= 136. {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.;
+                            let select_w = (w * 0.40).max(55.);
+                            *chosen |= add(ui, w - select_w - 6.);
+                            *select_requested |= select(ui, select_w);
+                        });
+                    } else {
+                        *chosen |= add(ui, w);
+                        if can_select {
+                            *select_requested |= select(ui, w);
+                        }
+                    }
                 };
                 if self.list_view {
                     ui.horizontal_top(|ui| {
@@ -910,16 +945,21 @@ impl Packs {
                         draw_art(self, ui, thumb_w, if frame_mode {56.} else {84.}, &mut chosen);
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
-                            text_and_add(ui, &mut chosen);
+                            text_and_add(ui, &mut chosen, &mut select_requested);
                         });
                     });
                 } else {
                     let w = ui.available_width();
                     draw_art(self, ui, w, if frame_mode { (w*0.60).clamp(48.,85.) } else { (w * 0.87).clamp(104., 178.) }, &mut chosen);
                     ui.add_space(5.);
-                    text_and_add(ui, &mut chosen);
+                    text_and_add(ui, &mut chosen, &mut select_requested);
                 }
             });
+        if select_requested && can_select && enabled {
+            self.begin_frame_selection();
+            self.selected_frames.push(path.into());
+            return None;
+        }
         if chosen && frame_mode {
             if let Some(index) = selected_index { self.selected_frames.remove(index); }
             else { self.selected_frames.push(path.into()); }
@@ -952,15 +992,17 @@ impl Packs {
         self.frame_fps = 12;
         self.frame_name = "Custom sprite".into();
     }
+    fn begin_frame_selection(&mut self) {
+        self.clear_frame_selection();
+        self.selecting_frames = true;
+    }
     fn frame_builder(&mut self, ui: &mut egui::Ui, id: &str, version: &str, busy: bool) -> Option<Choice> {
         let p = theme::palette();
         if !self.selecting_frames {
             if ui.add_enabled(!busy && self.task.is_none(),
-                egui::Button::new(RichText::new("Make your own GIF").font(theme::font_semibold(13.)).color(p.accent))
+                egui::Button::new(RichText::new("Select frames · Make GIF").font(theme::font_semibold(13.)).color(p.accent))
                     .fill(p.accent_soft).corner_radius(8).min_size(Vec2::new(ui.available_width(), 34.))).clicked() {
-                self.selecting_frames = true;
-                self.frame_fps = 12;
-                self.frame_name = "Custom sprite".into();
+                self.begin_frame_selection();
             }
             return None;
         }
@@ -972,7 +1014,7 @@ impl Packs {
             .corner_radius(12).inner_margin(9).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} frames selected", self.selected_frames.len()))
+                ui.label(RichText::new(format!("{} {} selected", self.selected_frames.len(), if self.selected_frames.len()==1 {"frame"} else {"frames"}))
                     .font(theme::font_bold(14.)).color(p.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     cancel = ui.button("Cancel").clicked();

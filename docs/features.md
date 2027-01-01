@@ -129,6 +129,10 @@ Quarter uses one sixteenth of the original canvas pixels at 1080p. Play a sectio
 
 The green ruler segments indicate frames held in the preview cache. Blue shows the uncached span. Editing or changing the view can clear cached frames. In Home settings leave **Preview RAM budget** on Auto or select a size and adjust **Custom** in MiB. This controls preview storage. The app also needs memory for media, rendering and the interface.
 
+## Custom sprite GIFs from template resources
+
+Open an installed 2D pack in **Add → Template resources**. PNG, JPEG, WebP and BMP cards show **Add media** and **Select** in both Grid and List. Select an image to start a GIF sequence with that frame, or use **Select frames · Make GIF** to start empty. Tap additional still frames in playback order, adjust Speed, review the name and frame order, and choose **Create GIF** to insert the resulting animation as a media layer. Cancel returns to normal browsing without inserting the selected stills. Existing GIFs, video and audio retain their normal Add action.
+
 ## Export
 
 Open **Export & Share** or press **Ctrl + E**. Choose MP4 for video with sound, GIF for silent animation or Project ZIP for editing later. Choose the available output settings and export. Use **Cancel** to stop a render. Scrub or play the result, then press **Save** for MP4 or GIF. An unchanged completed preview can be reused. Layer and output changes require a new render.

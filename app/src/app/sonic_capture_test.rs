@@ -381,7 +381,7 @@ fn workspace_make_gif_from_real_pack_pngs() {
         let id=row["id"].as_str().unwrap();
         crate::server::template_action("template_open",&json!({"id":id})).unwrap();
         let project:Project=serde_json::from_value(crate::server::test_mcp("project_get",json!({}))["structuredContent"].clone()).unwrap();
-        for size in [Vec2::new(360.,780.),Vec2::new(1280.,800.)] {
+        for size in [Vec2::new(320.,640.),Vec2::new(360.,780.),Vec2::new(1280.,800.)] {
             let mut capture=Capture::new(size);
             let mut app=MotionApp::default();
             app.workspace_theme=theme::WorkspaceTheme::Exocore;
@@ -420,6 +420,10 @@ fn workspace_make_gif_from_real_pack_pngs() {
             // frame, without inserting the original still as a layer.
             capture.tap(&mut app,"Select");
             capture.await_label(&mut app,"1 frame selected");
+            capture.tap(&mut app,"Filters");
+            capture.await_label(&mut app,"Characters");
+            capture.tap(&mut app,"Hide filters");
+            capture.await_label(&mut app,"Select frame");
             assert_eq!(app.editor.as_ref().unwrap().layers.len(),count);
             let entered=out.as_ref().map(|p|p.join(format!("sprite-frame-picker-{}.jpg",size.x as u32)));
             let labels=capture.render(&mut app,false,vec![],entered.as_deref());

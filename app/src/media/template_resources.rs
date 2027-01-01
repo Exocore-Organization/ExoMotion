@@ -71,6 +71,7 @@ pub(super) struct Packs {
     frame_fps: u32,
     frame_name: String,
     review_frames: bool,
+    frame_filters_open: bool,
     task: Option<Receiver<Result<Value, String>>>,
     error: String,
     thumbs: HashMap<String, egui::TextureHandle>,
@@ -832,7 +833,7 @@ impl Packs {
             .fill(p.panel)
             .stroke(egui::Stroke::new(1., if frame_mode && selected_index.is_some() {p.accent} else {p.border}))
             .inner_margin(9)
-            .corner_radius(14)
+            .corner_radius(10)
             .show(ui, |ui| {
                 ui.set_width((width - 20.).max(1.));
                 let draw_art = |this: &mut Self, ui: &mut egui::Ui, w: f32, h: f32, chosen: &mut bool| {
@@ -840,7 +841,7 @@ impl Packs {
                     *chosen |= frame_mode && enabled && response.clicked();
                     this.art(ui, rect, id, version, preview_path, source, icon);
                     let fmt = ui.painter().layout_no_wrap(
-                        selected_index.map_or_else(||ext.clone(),|i|format!("#{}",i+1)),
+                        selected_index.map_or_else(||ext.clone(),|i|format!("FRAME {}",i+1)),
                         theme::font_mono_semibold(10.),
                         p.text_on_art,
                     );
@@ -849,8 +850,8 @@ impl Packs {
                         fmt.size() + egui::vec2(12., 7.),
                     );
                     let painter = ui.painter_at(rect);
-                    painter.rect_filled(badge, 5, p.thumbnail_overlay);
-                    painter.galley(badge.left_top() + egui::vec2(6., 3.5), fmt, p.text_on_art);
+                    painter.rect_filled(badge, 5, if selected_index.is_some() {p.accent} else {p.thumbnail_overlay});
+                    painter.galley(badge.left_top() + egui::vec2(6., 3.5), fmt, if selected_index.is_some() {p.accent_text} else {p.text_on_art});
                 };
                 let text_and_add = |ui: &mut egui::Ui, chosen: &mut bool, select_requested: &mut bool| {
                     if is_2d && kind!=ResourceKind::World && !frame_mode {
@@ -897,8 +898,8 @@ impl Packs {
                                     .font(theme::font_semibold(13.))
                                     .color(p.accent),
                             )
-                            .fill(p.accent_soft)
-                            .stroke(egui::Stroke::new(1., p.accent_dark.gamma_multiply(0.5)))
+                            .fill(if frame_mode && selected_index.is_some() { p.accent_soft } else { p.panel_alt })
+                            .stroke(egui::Stroke::new(1., if frame_mode && selected_index.is_some() { p.accent } else { p.border }))
                             .corner_radius(8)
                             .min_size(Vec2::new(width, 36.)),
                         )
@@ -942,7 +943,7 @@ impl Packs {
                 if self.list_view {
                     ui.horizontal_top(|ui| {
                         let thumb_w = 86_f32.min(ui.available_width() * 0.32);
-                        draw_art(self, ui, thumb_w, if frame_mode {56.} else {84.}, &mut chosen);
+                        draw_art(self, ui, thumb_w, if frame_mode {60.} else {84.}, &mut chosen);
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
                             text_and_add(ui, &mut chosen, &mut select_requested);
@@ -989,6 +990,7 @@ impl Packs {
         self.selecting_frames = false;
         self.selected_frames.clear();
         self.review_frames = false;
+        self.frame_filters_open = false;
         self.frame_fps = 12;
         self.frame_name = "Custom sprite".into();
     }
@@ -996,57 +998,67 @@ impl Packs {
         self.clear_frame_selection();
         self.selecting_frames = true;
     }
-    fn frame_builder(&mut self, ui: &mut egui::Ui, id: &str, version: &str, busy: bool) -> Option<Choice> {
+    fn frame_builder(&mut self, ui: &mut egui::Ui, id: &str, version: &str, busy: bool) {
         let p = theme::palette();
         if !self.selecting_frames {
             if ui.add_enabled(!busy && self.task.is_none(),
-                egui::Button::new(RichText::new("Select frames · Make GIF").font(theme::font_semibold(13.)).color(p.accent))
-                    .fill(p.accent_soft).corner_radius(8).min_size(Vec2::new(ui.available_width(), 34.))).clicked() {
+                egui::Button::new(RichText::new("Select frames · Make GIF").font(theme::font_semibold(14.)).color(p.accent_text))
+                    .fill(p.accent).stroke(egui::Stroke::NONE).corner_radius(9)
+                    .min_size(Vec2::new(ui.available_width(), 42.)))
+                .on_hover_text("Create a custom animation from still images").clicked() {
                 self.begin_frame_selection();
             }
-            return None;
+            return;
         }
-        let mut create = false;
+        let count = self.selected_frames.len();
         let mut cancel = false;
         let mut move_frame = None;
         let mut remove_frame = None;
-        egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.,p.border))
-            .corner_radius(12).inner_margin(9).show(ui, |ui| {
+        egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1., p.border))
+            .corner_radius(12).inner_margin(10).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} {} selected", self.selected_frames.len(), if self.selected_frames.len()==1 {"frame"} else {"frames"}))
-                    .font(theme::font_bold(14.)).color(p.text));
+                ui.label(RichText::new(format!("{count} {} selected", if count==1 {"frame"} else {"frames"}))
+                    .font(theme::font_bold(15.)).color(p.text));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    cancel = ui.button("Cancel").clicked();
-                    if ui.button("Clear").clicked() { self.selected_frames.clear(); }
+                    cancel = ui.add(egui::Button::new("Cancel").min_size(Vec2::new(58.,32.)).corner_radius(7)).clicked();
+                    if ui.add_enabled(count>0,egui::Button::new("Clear").frame(false).min_size(Vec2::new(42.,32.))).clicked() {
+                        self.selected_frames.clear();
+                    }
                 });
             });
-            ui.label(RichText::new("Tap frames in playback order.").size(11.).color(p.text_muted));
+            ui.label(RichText::new("Tap images in playback order.").size(11.).color(p.text_muted));
+            ui.add_space(4.);
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Speed").font(theme::font_medium(12.)).color(p.text));
+                ui.label(RichText::new("Speed").font(theme::font_semibold(12.)).color(p.text));
                 let mut speed = self.frame_fps.max(1) as f32 / 12.;
+                ui.spacing_mut().slider_width = (ui.available_width()-65.).clamp(60.,180.);
                 if ui.add(egui::Slider::new(&mut speed, 0.25..=5.0).step_by(0.25).suffix("×")).changed() {
                     self.frame_fps = (speed * 12.).round().clamp(1.,60.) as u32;
                 }
             });
-            if ui.button(if self.review_frames {"Hide frame order / name"} else {"Review frame order / name"}).clicked() {
+            ui.add_space(3.);
+            if ui.add(egui::Button::new(RichText::new(if self.review_frames {"Hide frame order / name"} else {"Review frame order / name"}).color(p.accent).size(12.))
+                .fill(p.accent_soft).corner_radius(7).min_size(Vec2::new(ui.available_width(),32.))).clicked() {
                 self.review_frames = !self.review_frames;
             }
             if self.review_frames {
-                ui.add(egui::TextEdit::singleline(&mut self.frame_name).hint_text("Animation name").char_limit(64).desired_width(ui.available_width()));
+                ui.add_space(4.);
+                ui.label(RichText::new("Animation name").size(11.).color(p.text_muted));
+                ui.add_sized([ui.available_width(),30.],egui::TextEdit::singleline(&mut self.frame_name).hint_text("Animation name").char_limit(64));
                 if !self.selected_frames.is_empty() {
                     let paths = self.selected_frames.clone();
-                    egui::ScrollArea::horizontal().id_salt("pack-frame-order").max_height(96.).show(ui, |ui| {
+                    egui::ScrollArea::horizontal().id_salt("pack-frame-order").max_height(108.).show(ui, |ui| {
                         ui.horizontal_top(|ui| {
                             for (i,path) in paths.iter().enumerate() {
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new(format!("{}", i+1)).size(11.).color(p.text_muted));
-                                    let (rect,_) = ui.allocate_exact_size(Vec2::new(64.,44.),egui::Sense::hover());
+                                    ui.label(RichText::new(format!("FRAME {:02}", i+1)).font(theme::font_mono_semibold(10.)).color(p.text_muted));
+                                    let (rect,_) = ui.allocate_exact_size(Vec2::new(80.,48.),egui::Sense::hover());
                                     self.art(ui,rect,id,version,path,Some(Preview::Image),Icon::Media);
                                     ui.horizontal(|ui| {
-                                        if ui.add_enabled(i>0,egui::Button::new("‹")).clicked(){move_frame=Some((i,i-1));}
-                                        if ui.add_enabled(i+1<paths.len(),egui::Button::new("›")).clicked(){move_frame=Some((i,i+1));}
-                                        if ui.button("×").on_hover_text("Remove frame").clicked(){remove_frame=Some(i);}
+                                        if ui.add_enabled(i>0,egui::Button::new("‹").min_size(Vec2::splat(26.))).clicked(){move_frame=Some((i,i-1));}
+                                        if ui.add_enabled(i+1<paths.len(),egui::Button::new("›").min_size(Vec2::splat(26.))).clicked(){move_frame=Some((i,i+1));}
+                                        if ui.add(egui::Button::new("×").min_size(Vec2::splat(26.))).on_hover_text("Remove frame").clicked(){remove_frame=Some(i);}
                                     });
                                 });
                             }
@@ -1054,16 +1066,39 @@ impl Packs {
                     });
                 }
             }
-            create = ui.add_enabled(!busy && self.task.is_none() && self.selected_frames.len()>=2,
-                egui::Button::new(RichText::new("Create GIF").font(theme::font_bold(13.)).color(p.accent_text))
-                    .fill(p.accent).corner_radius(8).min_size(Vec2::new(ui.available_width(),36.))).clicked();
         });
-        if let Some(index)=remove_frame {self.selected_frames.remove(index);}
-        else if let Some((a,b))=move_frame {self.selected_frames.swap(a,b);}
-        if cancel {self.clear_frame_selection();return None;}
+        if let Some(index)=remove_frame { self.selected_frames.remove(index); }
+        else if let Some((a,b))=move_frame { self.selected_frames.swap(a,b); }
+        if cancel { self.clear_frame_selection(); }
+    }
+
+    fn create_footer(&mut self, ui: &mut egui::Ui, id: &str, busy: bool) -> Option<Choice> {
+        let p = theme::palette();
+        let count = self.selected_frames.len();
+        let mut create = false;
+        egui::Frame::new().fill(p.panel).stroke(egui::Stroke::new(1.,p.border))
+            .corner_radius(10).inner_margin(8).show(ui,|ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(format!("{count} / {} frames", crate::sprite_animation::MAX_FRAMES))
+                            .font(theme::font_semibold(12.)).color(p.text));
+                        let detail = if count < 2 { "Choose 2 or more" .into() } else {
+                            format!("{:.2}s · {:.2}×", count as f32 / self.frame_fps.max(1) as f32, self.frame_fps as f32 / 12.)
+                        };
+                        ui.label(RichText::new(detail).size(11.).color(p.text_muted));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
+                        create = ui.add_enabled(!busy && self.task.is_none() && count>=2,
+                            egui::Button::new(RichText::new("Create GIF").font(theme::font_bold(14.)).color(p.accent_text))
+                                .fill(p.accent).stroke(egui::Stroke::NONE).corner_radius(8)
+                                .min_size(Vec2::new(116.,42.))).clicked();
+                    });
+                });
+            });
         if create {
             let paths=self.selected_frames.clone();
-            return Some(Choice {id:id.into(),path:paths[0].clone(),kind:ResourceKind::Visual,
+            return Some(Choice{id:id.into(),path:paths[0].clone(),kind:ResourceKind::Visual,
                 animation:Some(FrameSequence{paths,fps:self.frame_fps,name:self.frame_name.clone()})});
         }
         None
@@ -1185,9 +1220,9 @@ impl Packs {
         if self.selecting_frames && !in_3d {
             ui.label(RichText::new(format!("{} · PNG to GIF",name)).font(theme::font_semibold(13.)).color(p.text));
         } else {
-        ui.add_space(8.);
+        ui.add_space(4.);
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(Vec2::new(66., 46.), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(Vec2::new(58., 40.), egui::Sense::hover());
             self.art(
                 ui,
                 r,
@@ -1198,11 +1233,11 @@ impl Packs {
                 Icon::Template,
             );
             ui.vertical(|ui| {
-                ui.label(
+                ui.add(egui::Label::new(
                     RichText::new(&name)
-                        .font(theme::font_bold(19.))
+                        .font(theme::font_bold(18.))
                         .color(p.text),
-                );
+                ).truncate()).on_hover_text(&name);
                 ui.label(
                     RichText::new(format!("Resource pack  ·  v{version}"))
                         .size(11.)
@@ -1211,14 +1246,14 @@ impl Packs {
             });
         });
         }
-        ui.add_space(8.);
-        if !in_3d { if let Some(choice)=self.frame_builder(ui,&id,&version,busy) {return Some(choice);} }
-        ui.add_space(7.);
+        ui.add_space(5.);
+        if !in_3d { self.frame_builder(ui,&id,&version,busy); }
+        ui.add_space(5.);
         egui::Frame::new()
             .fill(p.input_bg)
             .stroke(egui::Stroke::new(1., p.border))
             .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(11, 8))
+            .inner_margin(egui::Margin::symmetric(11, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -1260,7 +1295,16 @@ impl Packs {
         ui.add_space(7.);
         // Dedicated 2D packs have a compact wrapping filter row: Audio and
         // all primary options remain visible to touch users without swiping.
-        let selecting_frames = self.selecting_frames;
+        let selecting_frames = self.selecting_frames && !in_3d;
+        if selecting_frames {
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(if self.frame_filters_open {"Hide filters"} else {"Filters"}).min_size(Vec2::new(72.,32.)).corner_radius(7)).clicked() {
+                    self.frame_filters_open = !self.frame_filters_open;
+                }
+                ui.label(RichText::new(self.filter.label()).size(12.).color(p.text_muted));
+            });
+        }
+        let show_filters = !selecting_frames || self.frame_filters_open;
         let mut category = |ui: &mut egui::Ui, filter: Filter| {
             let active = self.filter == filter;
             if ui.add(
@@ -1271,22 +1315,22 @@ impl Packs {
                 )
                 .fill(if active { p.accent_soft } else { p.panel })
                 .stroke(egui::Stroke::new(1., if active {p.accent_dark} else {p.border}))
-                .corner_radius(16)
-                .min_size(Vec2::new(44., 33.)),
+                .corner_radius(8)
+                .min_size(Vec2::new(44., 32.)),
             ).clicked() && self.filter != filter {
                 self.filter = filter;
                 self.group_filter = None;
                 self.action_filter = SpriteAction::All;
             }
         };
-        if is_2d {
+        if show_filters && is_2d {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
                 for filter in [Filter::All, Filter::Characters, Filter::Worlds, Filter::Audio, Filter::Props, Filter::Images] {
                     if !selecting_frames || filter != Filter::Audio { category(ui,filter); }
                 }
             });
-        } else {
+        } else if show_filters {
             egui::ScrollArea::horizontal()
                 .id_salt("offline-pack-categories")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -1335,7 +1379,7 @@ impl Packs {
             if self.group_filter.as_ref().is_some_and(|key| !grouped.contains_key(key)) {
                 self.group_filter = None;
             }
-            if !grouped.is_empty() {
+            if show_filters && !grouped.is_empty() {
                 ui.add_space(6.);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Folder").font(theme::font_medium(12.)).color(p.text_muted));
@@ -1359,7 +1403,7 @@ impl Packs {
         // Keep the character folder picker intact and add a separate compact
         // semantic action picker only on the 2D Characters shelf.
         let show_actions = is_2d && self.filter == Filter::Characters;
-        if show_actions {
+        if show_actions && show_filters {
             let in_folder = |path: &str| self.group_filter.as_deref()
                 .is_none_or(|group| resource_group(path) == Some(group));
             let counts = SpriteAction::OPTIONS.into_iter().map(|action| {
@@ -1463,7 +1507,7 @@ impl Packs {
                     .size(12.)
                     .color(p.text_muted),
             );
-            return None;
+            return if selecting_frames { self.create_footer(ui,&id,busy) } else { None };
         }
         let width = ui.available_width();
         let cols = if self.list_view {
@@ -1484,7 +1528,9 @@ impl Packs {
         let gap = 10.;
         let cell = ((width - gap * (cols - 1) as f32) / cols as f32).max(1.);
         let mut result = None;
+        let asset_height = if selecting_frames { (ui.available_height()-68.).max(40.) } else { ui.available_height().max(40.) };
         egui::ScrollArea::vertical()
+            .max_height(asset_height)
             .id_salt(("offline-pack-assets", if is_2d {self.filter.label()} else {""},self.group_filter.as_deref().unwrap_or("")))
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -1508,6 +1554,10 @@ impl Packs {
                     ui.add_space(gap);
                 }
             });
+        if selecting_frames {
+            ui.add_space(4.);
+            if let Some(choice)=self.create_footer(ui,&id,busy) { return Some(choice); }
+        }
         result
     }
 }

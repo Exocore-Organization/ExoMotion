@@ -361,6 +361,19 @@ mod tests {
         let saved = crate::archive::read(&crate::archive::zip(&s.project).unwrap()).unwrap();
         assert_eq!(preview(&saved), exact);
 
+        // Ready-world group insertion uses a normal canvas-coordinate group.
+        // Camera coverage must recurse through its editable image children.
+        let mut grouped = EditorState::new(s.project.clone(), None);
+        let index = grouped.layers.iter().position(|l| l.id == id).unwrap();
+        let child = grouped.layers.remove(index);
+        let mut group = Layer::new("World".into(), LayerKind::Group, "Rectangle", Color32::TRANSPARENT, 0., 5.);
+        group.position = [0.5, 0.5];
+        group.scale = [1., 1.];
+        group.children.push(child);
+        grouped.layers.insert(index, group);
+        grouped.sync_project().unwrap();
+        assert_eq!(preview(&grouped.project), exact, "normal grouped world coverage must match its editable child");
+
         // Opt-out keeps the original layer box; camera and non-world media
         // must not be silently resized or extended.
         configure(&mut s, &id, Some(Settings { camera_extend: false, ..cfg }), false).unwrap();

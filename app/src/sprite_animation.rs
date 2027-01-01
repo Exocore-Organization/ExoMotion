@@ -134,6 +134,48 @@ pub(crate) fn encode(source: &RgbaImage, recipe: &Recipe) -> Result<Encoded, Str
     Ok(Encoded { bytes, dimensions: size, period_ms: tick(recipe.frames.len(), recipe.fps) * 10 })
 }
 
+/// Decode a selected still resource only, using the same sprite side budget
+/// before allocating pixel buffers. The pack is read-only.
+pub(crate) fn decode_sequence_frame(bytes: &[u8]) -> Result<RgbaImage, String> {
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format().map_err(|e| e.to_string())?;
+    if !matches!(reader.format(), Some(image::ImageFormat::Png | image::ImageFormat::Jpeg |
+        image::ImageFormat::WebP | image::ImageFormat::Bmp)) {
+        return Err("Select still PNG, JPEG, WebP or BMP frames".into());
+    }
+    let (w,h)=reader.into_dimensions().map_err(|e| e.to_string())?;
+    if w==0 || h==0 || w>MAX_SIDE || h>MAX_SIDE {
+        return Err("Each sprite frame must fit within 1024 × 1024 pixels".into());
+    }
+    Ok(crate::media::decode_image(bytes)?.into_rgba8())
+}
+
+pub(crate) fn encode_individual(frames: &[RgbaImage], fps: u32) -> Result<Encoded, String> {
+    if frames.len()<2 || frames.len()>MAX_FRAMES || !(1..=60).contains(&fps) {
+        return Err(format!("Select 2–{MAX_FRAMES} frames and a valid speed"));
+    }
+    let size=[frames.iter().map(RgbaImage::width).max().unwrap_or(0),
+        frames.iter().map(RgbaImage::height).max().unwrap_or(0)];
+    if frames.iter().any(|f| f.width()==0 || f.height()==0) || size.iter().any(|&v| v>MAX_SIDE)
+        || u64::from(size[0])*u64::from(size[1])*frames.len() as u64 > MAX_WORK_PIXELS {
+        return Err("Selected sequence exceeds the native 1024-pixel side or 16-megapixel budget".into());
+    }
+    let mut bytes=Vec::new();
+    {
+        let mut encoder=GifEncoder::new(&mut bytes);
+        encoder.set_repeat(Repeat::Infinite).map_err(|e|e.to_string())?;
+        for (i,source) in frames.iter().enumerate() {
+            let recipe=Recipe{frames:vec![[0,0,source.width(),source.height()]],fps,scale:1,color_key:None,tolerance:0};
+            let pixels=frame_pixels(source,&recipe,0,size);
+            let delay=(tick(i+1,fps)-tick(i,fps)).max(1) as u32*10;
+            encoder.encode_frame(Frame::from_parts(pixels,0,0,Delay::from_numer_denom_ms(delay,1)))
+                .map_err(|e|format!("Encode selected frame {}: {e}",i+1))?;
+        }
+    }
+    if bytes.len()>crate::media::LIMIT{return Err("Generated GIF exceeds native media limit".into());}
+    Ok(Encoded{bytes,dimensions:size,period_ms:tick(frames.len(),fps)*10})
+}
+
 /// Compile one selected pose into actual lossless PNG. Unlike GIF,
 /// preserve partial alpha and intentional pixel colors exactly.
 pub(crate) fn encode_pose(source:&RgbaImage, crop:[u32;4], scale:u32,
@@ -188,6 +230,23 @@ mod tests {
     use super::*;
     use image::{AnimationDecoder, codecs::gif::GifDecoder, Rgba};
     use std::io::Cursor;
+
+    #[test]
+    fn individual_sprite_frames_encode_order_anchor_and_duration() {
+        let a=RgbaImage::from_pixel(4,4,Rgba([255,0,0,255]));
+        let b=RgbaImage::from_pixel(2,2,Rgba([0,255,0,255]));
+        let c=RgbaImage::from_pixel(4,4,Rgba([0,0,255,255]));
+        let encoded=encode_individual(&[a,b,c],12).unwrap();
+        assert_eq!(encoded.dimensions,[4,4]);
+        assert_eq!(encoded.period_ms,250);
+        let decoded=GifDecoder::new(std::io::Cursor::new(encoded.bytes)).unwrap().into_frames().collect_frames().unwrap();
+        assert_eq!(decoded.len(),3);
+        assert_eq!(decoded[0].buffer().get_pixel(1,3).0,[255,0,0,255]);
+        assert_eq!(decoded[1].buffer().get_pixel(1,3).0,[0,255,0,255]);
+        assert_eq!(decoded[1].buffer().get_pixel(0,0).0[3],0);
+        assert_eq!(decoded[2].buffer().get_pixel(1,3).0,[0,0,255,255]);
+        assert!(encode_individual(&[RgbaImage::new(4,4)],12).is_err());
+    }
 
     #[test]
     fn sprite_sequence_compiles_real_order_delays_key_and_anchor() {

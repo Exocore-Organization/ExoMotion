@@ -324,6 +324,25 @@ fn timing_playback_accumulates_subframes() {
 }
 
 #[test]
+fn timing_silent_clock_advances_without_mixer_updates() {
+    let mut s = state(SILENT);
+    s.project.tracks.clear();
+    s.duration_sec = 3.;
+    s.playing = true;
+    let mut player = Playback::default();
+    // Headless rendering and isolated editor UI ticks never call the
+    // hardware mixer. They still share the exact composition frame clock.
+    for n in 1..=120 {
+        let next = player.advance(&s, 1. / 120.);
+        s.seek(next);
+        assert_eq!(s.frame(s.playhead_sec), n / 2);
+    }
+    s.seek_frame(90);
+    let next = player.advance(&s, 1. / 60.);
+    assert_eq!(s.frame(next), 91);
+}
+
+#[test]
 fn timing_audio_start_holds_nonzero_playhead_through_delayed_open_and_prefetch() {
     let mut s = state(SILENT);
     let id = audio::extract(&mut s).unwrap();

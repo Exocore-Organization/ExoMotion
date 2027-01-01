@@ -1,0 +1,78 @@
+name: ExoMotion 1.1.11 final battle preview
+on:
+  push:
+    branches: ["next/sonic-battle-v1111-final"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sonic-battle-v1111-final
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Full native editor regression and actual viewport checks
+        run: |
+          mkdir -p target/battle-qa/captures
+          export EXO_WORKSPACE_SCREENSHOTS="$PWD/target/battle-qa/captures"
+          cargo test --locked -p exomotion-app --lib -- --test-threads=2
+      - name: Prepare native test harness for local authorized pack QA
+        run: |
+          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/battle-qa/build.jsonl
+          python3 - <<'PY'
+          import json, shutil
+          rows=[json.loads(l) for l in open('target/battle-qa/build.jsonl') if l.startswith('{')]
+          tests=[r['executable'] for r in rows if r.get('reason')=='compiler-artifact' and r.get('executable')]
+          assert len(tests)==1,tests
+          shutil.copyfile(tests[0],'target/battle-qa/exomotion-native-tests')
+          PY
+          chmod +x target/battle-qa/exomotion-native-tests
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonic-battle-v1111-native-harness
+          path: |
+            target/battle-qa/exomotion-native-tests
+            target/battle-qa/captures/*.jpg
+          if-no-files-found: warn
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile optimized ARM64 without moving owner signing key
+        run: |
+          rustup update stable
+          rustup default stable
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash scripts/package-apk.sh --setup --preview --release --unsigned-release --arch=64bit
+          mkdir -p target/battle-delivery
+          cp target/dist/preview/ExoMotion-64bit-release-unsigned.apk target/battle-delivery/
+          cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" target/battle-delivery/
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging target/battle-delivery/ExoMotion-64bit-release-unsigned.apk > target/battle-delivery/manifest.txt
+          (cd target/battle-delivery && sha256sum *.apk *.jar manifest.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-v1.1.11-ARM64-battle-release-unsigned
+          path: target/battle-delivery/
+          if-no-files-found: error

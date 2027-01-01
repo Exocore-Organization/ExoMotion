@@ -1,0 +1,28 @@
+# Native 2D Sprite Animator
+
+The sprite compiler creates a real embedded GIF media layer from **source pixels**. Do not generate an unrelated imitation of a supplied character. Open the desired atlas or still image, then choose the exact frames in visual playback order.
+
+## Editor
+
+1. Insert a sheet from Media or an installed Template Pack. Select the still layer.
+2. Open **Image Studio → Sprite Animator · select frames**.
+3. For uniform atlases, set rows and columns, zoom/pan and tap cells. For irregular images, select Crop rectangles, drag each sprite's exact bounds (or enter X/Y/W/H in source pixels). The selection order is playback order.
+4. Tap a selected thumbnail and use Earlier/Later or Remove frame to refine. Repeat any frame to create a hold. Preview the selection.
+5. Preserve source alpha, or pick the sheet's exact background color and set a small tolerance. GIF supports binary alpha, so do not use this compiler for semitransparent painterly animations. Use appropriate source art.
+6. Choose 1–60 FPS and nearest-neighbor scale 1–8×. The compiler bottom-center aligns different rectangle sizes on a common transparent canvas. For more precise anchor control, use uniformly sized cells prepared with an intentional shared sprite origin.
+7. Create looping GIF layer. The original sheet remains editable and hidden by default; unhide it to change the selection and generate another animation.
+8. Adjust its ordinary layer Speed, position, scale, duration and transforms. The native GIF renderer repeats for the layer's duration. Keep a running sprite's anchor stationary while independently moving background and ground. Use character rig tools for manual joint-driven battle choreography; sheet frames themselves are not automatically rigged.
+
+## MCP
+
+Resolve the existing project ID before edits. Stage a verified installed pack atlas using `template_asset_download` with `stage_media:true`, then use `media_layer_add`, or use `media_layer_add` for user-provided images. Inspect the actual image and map each chosen frame to source-pixel [x,y,width,height]. The following fixture assumes two 32×32 frames at x=0 and x=32. Use real atlas dimensions and source positions in actual work.
+
+```json
+{"name":"sprite_sheet_inspect","arguments":{"project_id":"$PROJECT","layer_id":"$A"}}
+{"name":"sprite_animation_create","arguments":{"project_id":"$PROJECT","layer_id":"$A","frames":[[0,0,32,32],[32,0,32,32]],"fps":12,"scale":2,"validate_only":true}}
+{"name":"sprite_animation_create","arguments":{"project_id":"$PROJECT","layer_id":"$A","frames":[[0,0,32,32],[32,0,32,32]],"fps":12,"scale":2,"hide_sheet":true,"name":"Run cycle"}}
+```
+
+The tool returns actual GIF byte count, dimensions, frame count, cycle period and layer ID after commit. `validate_only` compiles in memory but leaves the timeline unchanged. Up to 256 frames, max output side 1024 px, cumulative 16 megapixels, and the existing 20 MiB embedded media limit protect low-memory devices. GIF delays are quantized to centiseconds with cumulative rounding to avoid unnecessary timing drift. Keep alpha-compatible pixel art and check the actual frame previews, save/reopen and temporary export, including the wrap point.
+
+For faster or slower movement, use the generated layer's ordinary speed and timing controls. For new actions, reselect from the preserved source sheet and create another clip. For user-selected template art and sounds, use the exact verified local pack; no external assets are needed. Review the rights of imported assets before publishing the result.

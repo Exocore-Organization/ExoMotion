@@ -887,6 +887,7 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
                 draw_refinement(ui,s,refine);return;
             }
         }
+        if job(ui.ctx()).is_none() && super::sprite_animation_ui::draw_if_open(ui,s) { return; }
         let mut v=state(ui.ctx(),s);
         let active=job(ui.ctx());
         let busy=active.is_some();

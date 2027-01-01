@@ -993,20 +993,12 @@ fn check_project(s: &mut EditorState, duration: u64) -> Result<(), String> {
     }
     serde_json::to_writer_pretty(Count(0), &s.project).map_err(reason)
 }
-fn compile(a: &Value, mut p: Package) -> Result<Value, String> {
+fn assemble(s: &mut EditorState, a: &Value, mut p: Package) -> Result<Value, String> {
     if p.manifest.kind == Kind::ReferenceOnly {
         return Err("Reference-only .exojoint cannot compile into an articulated rig. Segment true body parts and provide a connected rig2d manifest; use the original portrait as a normal media layer until then.".into());
     }
-    // Package validation is off the document lock; only compare-and-commit
-    // touches the shared project. A guarded request cannot create a project.
-    let (project, revision) = snapshot(|| checked_active_project(a))?;
-    if a["revision"].as_str().is_some_and(|r| r != revision) {
-        return Err("Active project changed. Refresh project ID and revision".into());
-    }
-    workspace::embedded_only(&project)?;
-    let duration = project.duration_frames;
-    let canvas = [project.width, project.height];
-    let mut s = workspace::editor(project)?;
+    let duration = s.project.duration_frames;
+    let canvas = [s.project.width, s.project.height];
     let start = a["start_frame"]
         .as_u64()
         .unwrap_or_else(|| s.frame(s.playhead_sec).max(0) as u64);
@@ -1060,7 +1052,7 @@ fn compile(a: &Value, mut p: Package) -> Result<Value, String> {
     let mut ids = BTreeMap::new();
     for part in &parts {
         let data = read_member(&mut p.archive, &p.entries, &part.file)?;
-        let id = add_layer(&mut s, part, data, placements[&part.id], start, end)?;
+        let id = add_layer(s, part, data, placements[&part.id], start, end)?;
         ids.insert(part.id.clone(), id);
     }
     let root = ids.get(&p.root).ok_or("Missing root layer")?.clone();
@@ -1068,24 +1060,67 @@ fn compile(a: &Value, mut p: Package) -> Result<Value, String> {
         json!({"joint":part.id,"layer_id":ids[&part.id],"parent":parent,"pivot_px":placements[&part.id].pivot_px})
     })).collect::<Vec<_>>();
     rig2d::create(
-        &mut s,
+        s,
         &json!({"name":p.manifest.name,"root_layer_id":root,"root_joint":p.root,"root_pivot_px":placements[&p.root].pivot_px,"joints":joints}),
     )?;
     for (frame, easing, joints) in pose_frames {
         rig2d::pose(
-            &mut s,
+            s,
             &json!({"rig_id":root,"frame":frame,"easing":easing,"joints":joints}),
         )?;
     }
-    check_project(&mut s, duration)?;
-    let mut out = rig2d::describe(&s, &root, Some(start))?;
-    let committed = a["validate_only"] != true;
+    check_project(s, duration)?;
+    let mut out = rig2d::describe(s, &root, Some(start))?;
     out["package_id"] = json!(p.manifest.id);
     out["package_sha256"] = json!(p.sha256);
     out["part_count"] = json!(parts.len());
     out["pose_count"] = json!(p.manifest.poses.len());
     out["start_frame"] = json!(start);
     out["end_frame"] = json!(end);
+    Ok(out)
+}
+
+/// Validated package selected through the private template shelf. Temporary
+/// anonymous archive; the worker verifies the manifest, image hashes, and
+/// decoded dimensions without touching the open editor.
+pub(crate) struct PreparedRig(Package);
+pub(crate) fn prepare_rig(file: fs::File) -> Result<PreparedRig, String> {
+    let package = Package::read(file, true)?;
+    if package.manifest.kind == Kind::ReferenceOnly {
+        return Err("This package contains only a reference image, not an editable rig".into());
+    }
+    Ok(PreparedRig(package))
+}
+pub(crate) fn add_prepared_rig(s: &mut EditorState, prepared: PreparedRig) -> Result<String, String> {
+    if s.studio.is_some() {
+        return Err("Add a 2D rig on the main timeline, not inside a 3D scene".into());
+    }
+    // Match the MCP compiler's byte/timing limits, preserving the current
+    // editor and undo stack if any part or pose fails validation.
+    s.sync_project()?;
+    workspace::embedded_only(&s.project)?;
+    let mut temp = workspace::editor(s.project.clone())?;
+    let frame = (s.frame(s.playhead_sec).max(0) as u64).min(temp.project.duration_frames.saturating_sub(1));
+    let out = assemble(&mut temp, &json!({"start_frame":frame,"scale":0.6}), prepared.0)?;
+    let rig = out["rig_id"].as_str().ok_or("Missing compiled rig")?.to_owned();
+    s.record_history();
+    s.project = temp.project;
+    s.layers = temp.layers;
+    s.set_group_path(vec![]);
+    s.select_layer(Some(rig.clone()));
+    Ok(rig)
+}
+fn compile(a: &Value, p: Package) -> Result<Value, String> {
+    // Package validation is off the document lock; only compare-and-commit
+    // touches the shared project. A guarded request cannot create a project.
+    let (project, revision) = snapshot(|| checked_active_project(a))?;
+    if a["revision"].as_str().is_some_and(|r| r != revision) {
+        return Err("Active project changed. Refresh project ID and revision".into());
+    }
+    workspace::embedded_only(&project)?;
+    let mut s = workspace::editor(project)?;
+    let mut out = assemble(&mut s, a, p)?;
+    let committed = a["validate_only"] != true;
     out["committed"] = json!(committed);
     out["revision"] = json!(revision);
     if committed {
@@ -1369,6 +1404,28 @@ mod tests {
         bad.parts[0].source_rect[2] -= 1;
         assert!(parse(&zip(&bad, &f)).is_err());
     }
+    #[test]
+    fn native_shelf_rig_inserts_as_one_undoable_operation() {
+        let (m, files) = fixture();
+        let mut project = Project::new("shelf-rig","Rig shelf",240,320,FrameRate { numerator:24, denominator:1 });
+        project.duration_frames = 72;
+        let mut state = workspace::editor(project).unwrap();
+        let before = state.layers.len();
+        let rig = add_prepared_rig(&mut state, PreparedRig(parse(&zip(&m,&files)).unwrap())).unwrap();
+        assert_eq!(state.layers.len(), before + 3);
+        assert_eq!(rig2d::describe(&state,&rig,Some(0)).unwrap()["joint_count"],3);
+        assert_eq!(state.selected_layer.as_deref(), Some(rig.as_str()));
+        state.undo();
+        assert_eq!(state.layers.len(),before);
+        state.redo();
+        assert_eq!(state.layers.len(),before+3);
+        let mut short=workspace::editor(Project::new("short-rig","Too short",240,320,FrameRate{numerator:24,denominator:1})).unwrap();
+        short.duration_sec=0.25;
+        let before=short.layers.len();
+        assert!(add_prepared_rig(&mut short,PreparedRig(parse(&zip(&m,&files)).unwrap())).is_err());
+        assert_eq!(short.layers.len(),before);
+    }
+
     #[test]
     fn native_compiler_validates_saves_reuses_and_rejects_reference_only() {
         crate::server::with_temporary_library(|| {

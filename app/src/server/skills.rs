@@ -69,6 +69,8 @@ pub(super) const ALL: &[Skill] = &[
         "image_studio",
         "Offline cutout, background fill and image enhancement"
     ),
+    topic!("sprites", "Sprite-sheet frame selection and looping GIF layers"),
+    topic!("world_scroll", "Editable 2D scrolling worlds and parallax"),
     topic!(
         "advanced_shaders",
         "Advanced native surface shaders and GPU cinematic finish"

@@ -82,7 +82,7 @@ impl Filter {
     fn includes(self, path: &str, kind: ResourceKind) -> bool {
         match self {
             Self::All => true,
-            Self::Characters => kind == ResourceKind::Model && path.starts_with("characters/"),
+            Self::Characters => matches!(kind, ResourceKind::Model | ResourceKind::Rig) && path.starts_with("characters/"),
             Self::Worlds => kind == ResourceKind::Model && path.starts_with("worlds/"),
             Self::Props => kind == ResourceKind::Model && path.starts_with("props/"),
             Self::Images => kind == ResourceKind::Visual,
@@ -90,6 +90,17 @@ impl Filter {
             Self::Sources => kind == ResourceKind::Model && path.ends_with(".blend"),
         }
     }
+    fn includes_2d(self, path: &str, kind: ResourceKind) -> bool {
+        match self {
+            Self::Characters => matches!(kind, ResourceKind::Visual | ResourceKind::Rig) && path.starts_with("characters/"),
+            Self::Worlds => kind == ResourceKind::Visual && path.starts_with("worlds/"),
+            Self::Props => kind == ResourceKind::Visual && path.starts_with("props/"),
+            _ => self.includes(path, kind),
+        }
+    }
+}
+fn only_2d(row: &Value) -> bool {
+    row["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == "2d") && !tags.iter().any(|t| t == "3d"))
 }
 fn installed(rows: &Value) -> Vec<Value> {
     rows["templates"]
@@ -525,6 +536,7 @@ impl Packs {
             ResourceKind::Model => Icon::Polygon,
             ResourceKind::Visual => Icon::Media,
             ResourceKind::Audio => Icon::Music,
+            ResourceKind::Rig => Icon::Parent,
         };
         let action = match kind {
             ResourceKind::Model if native_path.is_some() => "Use GLB",
@@ -534,25 +546,30 @@ impl Packs {
             ResourceKind::Visual if in_3d => "Add plane",
             ResourceKind::Visual => "Add media",
             ResourceKind::Audio => "Add audio",
+            ResourceKind::Rig => "Add editable rig",
         };
+        let is_2d = self.rows.as_ref().is_some_and(|rows| rows.iter().any(|row| row["id"] == id && only_2d(row)));
         let kind_label = if native_path.is_some() {
             "Source · GLB preview"
         } else if source_only && preview_failed {
             "Source · GLB needed"
         } else if has_source {
             "3D + source"
-        } else if reference(path, kind) {
+        } else if !is_2d && reference(path, kind) {
             "Reference"
         } else {
             match kind {
                 ResourceKind::Model => "3D model",
                 ResourceKind::Visual if ext == "MP4" => "Video",
+                ResourceKind::Visual if ext == "GIF" => "Sprite animation",
                 ResourceKind::Visual => "Image",
                 ResourceKind::Audio => "Audio",
+                ResourceKind::Rig => "2D joint rig",
             }
         };
         let fits = kind == ResourceKind::Model
-            || meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) <= crate::media::LIMIT as u64;
+            || meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) <=
+                if kind == ResourceKind::Rig { 32 << 20 } else { crate::media::LIMIT as u64 };
         let enabled = !busy && self.task.is_none() && fits && !(source_only && preview_failed);
         let mut chosen = false;
         egui::Frame::new()
@@ -648,7 +665,10 @@ impl Packs {
             self.refresh(&ctx);
         }
         if self.selected.is_none() {
-            let rows = self.rows.clone().unwrap_or_default();
+            let mut rows = self.rows.clone().unwrap_or_default();
+            if in_3d {
+                rows.retain(|row| !only_2d(row));
+            }
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Installed packs")
@@ -719,6 +739,11 @@ impl Packs {
             return None;
         }
         let (id, name, version) = self.selected.clone().unwrap();
+        let is_2d = self.rows.as_ref().is_some_and(|rows| rows.iter().any(|row| row["id"] == id && only_2d(row)));
+        if in_3d && is_2d {
+            self.selected = None;
+            return None;
+        }
         let mut back = false;
         ui.horizontal(|ui| {
             if ui
@@ -862,9 +887,9 @@ impl Packs {
                 let path = row["path"].as_str()?;
                 let kind = ResourceKind::from_path(path)?;
                 if row["downloaded"] != true
-                    || (in_3d && kind == ResourceKind::Audio)
+                    || (in_3d && matches!(kind, ResourceKind::Audio | ResourceKind::Rig))
                     || (path.ends_with(".blend") && self.filter != Filter::Sources)
-                    || !self.filter.includes(path, kind)
+                    || !(if is_2d { self.filter.includes_2d(path, kind) } else { self.filter.includes(path, kind) })
                     || !(path.to_lowercase().contains(&query)
                         || name_for(path).to_lowercase().contains(&query))
                 {
@@ -886,6 +911,7 @@ impl Packs {
                         ResourceKind::Visual => 0,
                         ResourceKind::Audio => 1,
                         ResourceKind::Model => 2,
+                        ResourceKind::Rig => 0,
                     }
                 },
                 path.ends_with(".blend"),
@@ -1003,6 +1029,13 @@ mod tests {
         assert!(Filter::Images.includes("worlds/textures/a.webp", ResourceKind::Visual));
         assert!(!Filter::Worlds.includes("worlds/a.jpg", ResourceKind::Visual));
         assert!(ResourceKind::from_path("scripts/no.py").is_none());
+        assert_eq!(ResourceKind::from_path("characters/sonic.exojoint"),Some(ResourceKind::Rig));
+        assert!(Filter::Characters.includes_2d("characters/run.gif",ResourceKind::Visual));
+        assert!(Filter::Characters.includes_2d("characters/sonic.exojoint",ResourceKind::Rig));
+        assert!(Filter::Worlds.includes_2d("worlds/greenhill/background.png",ResourceKind::Visual));
+        assert!(Filter::Audio.includes_2d("audio/sfx/ring.m4a",ResourceKind::Audio));
+        assert!(only_2d(&json!({"tags":["2d","skills","animation"]})));
+        assert!(!only_2d(&json!({"tags":["2d","3d"]})));
         assert_eq!(
             glb_counterpart("props/desk/desk.blend").as_deref(),
             Some("props/desk/desk.glb")

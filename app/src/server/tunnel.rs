@@ -204,8 +204,10 @@ fn allowed(tool: &str) -> bool {
         || super::portrait::handles(tool)
         || super::sky::handles(tool)
         || super::image_studio::handles(tool)
+        || super::sprites::handles(tool)
+        || super::world_scroll::handles(tool)
         || super::exojoint::handles(tool)
-        || (super::templates::handles(tool) && tool != "template_delete")
+        || (super::templates::handles(tool) && !matches!(tool, "template_delete" | "template_import_local"))
         || matches!(
             tool,
             "editor_get"

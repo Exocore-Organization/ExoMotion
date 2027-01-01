@@ -28,6 +28,7 @@ mod preview;
 mod rig;
 mod shapes;
 mod sky;
+mod sprite_animation;
 mod spatial;
 mod state;
 mod storage;
@@ -37,6 +38,7 @@ mod timeline;
 mod vector;
 mod viewport;
 mod widgets;
+mod world_scroll;
 
 pub mod server;
 

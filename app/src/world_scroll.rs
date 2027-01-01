@@ -1,0 +1,248 @@
+//! A clip-local, non-destructive horizontal tile clock for 2D scenery.
+//! At most 17 quads sample the existing image texture; no frame images,
+//! duplicated layers or growing keyframe arrays are needed.
+use crate::state::{self, EditorState, Layer, LayerKind};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use serde::{Deserialize, Serialize};
+
+pub(crate) const MAX_RATE: f32 = 8.;
+pub(crate) const MAX_TILES: u8 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Settings {
+    /// Positive rates move the landscape left, negative rates move it right.
+    pub rate: f32,
+    pub phase: f32,
+    pub tiles: u8,
+    pub pixel_snap: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self { rate: 0.6, phase: 0., tiles: 1, pixel_snap: true }
+    }
+}
+impl Settings {
+    pub fn validate(self) -> Result<(), String> {
+        if !self.rate.is_finite() || self.rate.abs() > MAX_RATE {
+            return Err("World Scroll rate must be between -8 and 8 tiles/sec".into());
+        }
+        if !self.phase.is_finite() || !(0. ..=1.).contains(&self.phase) {
+            return Err("World Scroll phase must be a fraction from 0 to 1".into());
+        }
+        if !(1..=MAX_TILES).contains(&self.tiles) {
+            return Err("World Scroll supports 1–16 visible tiles".into());
+        }
+        Ok(())
+    }
+
+    /// Calculate with double precision, wrapping before conversion to f32.
+    /// Random access and backward scrubbing never accumulate phase drift.
+    pub fn phase_at(self, seconds: f32) -> f32 {
+        if self.validate().is_err() || !seconds.is_finite() {
+            return 0.;
+        }
+        let p = (f64::from(self.phase) + f64::from(seconds.max(0.)) * f64::from(self.rate))
+            .rem_euclid(1.) as f32;
+        if p >= 1. { 0. } else { p }
+    }
+
+    fn sampled_phase(self, seconds: f32, columns: u32) -> f32 {
+        let p = self.phase_at(seconds);
+        if self.pixel_snap {
+            let n = columns.max(1) as f32;
+            ((p * n).round() / n).rem_euclid(1.)
+        } else {
+            p
+        }
+    }
+
+    /// Destination fractions and their source UV fractions. Every boundary
+    /// is computed from the same phase, so there is no gap or overlap.
+    fn segments(self, seconds: f32, columns: u32) -> Vec<([f32; 2], [f32; 2])> {
+        if self.validate().is_err() {
+            return vec![([0., 1.], [0., 1.])];
+        }
+        let p = self.sampled_phase(seconds, columns);
+        let n = f32::from(self.tiles);
+        (0..=self.tiles).filter_map(|j| {
+            let k = f32::from(j);
+            let x = [(k - p) / n, (k + 1. - p) / n].map(|v| v.clamp(0., 1.));
+            if x[1] <= x[0] {
+                return None;
+            }
+            let uv = x.map(|v| (v * n + p - k).clamp(0., 1.));
+            Some((x, uv))
+        }).collect()
+    }
+}
+
+/// Still images and looping GIFs use the same native media picture path.
+/// 3D models, sound, portrait deformation and group containers are excluded.
+pub(crate) fn usable(l: &Layer) -> bool {
+    l.kind == LayerKind::Media && l.model.is_none() && l.portrait.is_none()
+        && l.source.as_deref().is_some_and(|s| s.starts_with("data:image/"))
+}
+
+pub(crate) fn configure(s: &mut EditorState, id: &str, settings: Option<Settings>,
+                        validate_only: bool) -> Result<bool, String> {
+    if let Some(v) = settings { v.validate()?; }
+    let l = state::find_layer(&s.layers, id).ok_or("Unknown media layer ID")?;
+    if settings.is_some() && !usable(l) {
+        return Err("World Scroll requires an embedded 2D image or GIF, not a portrait rig, audio, video or 3D model".into());
+    }
+    let changed = l.media_display.world_scroll != settings;
+    if changed && !validate_only {
+        s.record_history();
+        state::find_layer_mut(&mut s.layers, id).ok_or("Layer disappeared")?
+            .media_display.world_scroll = settings;
+        s.dirty = true;
+        s.preview_frames.invalidate();
+    }
+    Ok(changed)
+}
+
+/// Map a fraction of the actual image box to its repeated source fraction.
+/// The original crop and flip are applied afterward by the caller.
+pub(crate) fn source_u(cfg: Settings, u: f32, seconds: f32, columns: u32) -> f32 {
+    if cfg.validate().is_err() || !(0. ..=1.).contains(&u) { return u; }
+    (u * f32::from(cfg.tiles) + cfg.sampled_phase(seconds, columns)).rem_euclid(1.)
+}
+
+pub(crate) fn source_columns(uv: Rect, source_width: u32) -> u32 {
+    (uv.width().abs() * source_width as f32).round().max(1.) as u32
+}
+
+/// Build the real editable media geometry for viewport and native export.
+/// It takes the existing fit/crop rectangle, supports flipped UVs and
+/// rotates every strip about the original layer center.
+pub(crate) fn mesh(cfg: Settings, texture: egui::TextureId, center: Pos2,
+                   size: Vec2, rotation: f32, uv: Rect, opacity: f32,
+                   seconds: f32, source_width: u32) -> egui::Mesh {
+    let cols = source_columns(uv, source_width);
+    let mut out = egui::Mesh::with_texture(texture);
+    let tint = Color32::from_white_alpha((opacity.clamp(0., 1.) * 255.).round() as u8);
+    let (sin, cos) = rotation.to_radians().sin_cos();
+    for ([x0, x1], [u0, u1]) in cfg.segments(seconds, cols) {
+        let base = out.vertices.len() as u32;
+        for (x, y, u, v) in [(x0, 0., u0, 0.), (x1, 0., u1, 0.),
+                              (x1, 1., u1, 1.), (x0, 1., u0, 1.)] {
+            let p = Vec2::new((x - 0.5) * size.x, (y - 0.5) * size.y);
+            out.vertices.push(egui::epaint::Vertex {
+                pos: center + Vec2::new(p.x * cos - p.y * sin, p.x * sin + p.y * cos),
+                uv: Pos2::new(uv.min.x + u * uv.width(), uv.min.y + v * uv.height()),
+                color: tint,
+            });
+        }
+        out.add_triangle(base, base + 1, base + 2);
+        out.add_triangle(base, base + 2, base + 3);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exomotion_shared::project::{Project, FrameRate};
+
+    #[test]
+    fn world_scroll_tiles_cover_box_exactly_and_wrap() {
+        for tiles in [1, 2, 16] {
+            for rate in [-2., 0., 0.5, 8.] {
+                let cfg = Settings { rate, tiles, phase: 0.37, pixel_snap: false };
+                for t in [0., 0.02, 1., 315., 12000.] {
+                    let s = cfg.segments(t, 128);
+                    assert!(!s.is_empty() && s.len() <= (tiles as usize + 1));
+                    assert_eq!(s[0].0[0], 0.);
+                    assert_eq!(s.last().unwrap().0[1], 1.);
+                    for pair in s.windows(2) { assert_eq!(pair[0].0[1], pair[1].0[0]); }
+                    assert!(s.iter().all(|(dst, uv)| dst[0] < dst[1] && uv[0] >= 0. && uv[1] <= 1.));
+                }
+            }
+        }
+        let cfg = Settings { rate: 0.5, phase: 0., tiles: 1, pixel_snap: false };
+        assert_eq!(cfg.phase_at(2.), cfg.phase_at(0.));
+        assert!((source_u(cfg, 0.8, 1., 100) - 0.3).abs() < 1e-6);
+        let reverse = Settings { rate: -0.5, ..cfg };
+        assert!((reverse.phase_at(0.5) - 0.75).abs() < 1e-6);
+        let snap = Settings { rate: 0.5, pixel_snap: true, ..cfg };
+        assert_eq!(snap.sampled_phase(0.21, 10), 0.1);
+    }
+
+    #[test]
+    fn world_scroll_preserves_source_and_native_roundtrip() {
+        let mut s = EditorState::new(Project::new("world", "World", 320, 180,
+            FrameRate { numerator: 30, denominator: 1 }), None);
+        let mut l = Layer::new("Background".into(), LayerKind::Media, "Rectangle", Color32::WHITE, 0., 5.);
+        let source = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGNkaPj/n4GBgYGJAQoAJRkCgp9o0gYAAAAASUVORK5CYII=";
+        l.source = Some(source.into());
+        let id = l.id.clone();
+        s.layers.push(l);
+        let cfg = Settings { rate: -0.5, phase: 0.2, tiles: 4, pixel_snap: false };
+        assert!(configure(&mut s, &id, Some(cfg), true).unwrap());
+        assert_eq!(s.layers[0].media_display.world_scroll, None);
+        assert!(configure(&mut s, &id, Some(cfg), false).unwrap());
+        assert_eq!(s.layers[0].source.as_deref(), Some(source));
+        assert!(!configure(&mut s, &id, Some(cfg), false).unwrap());
+        assert!(configure(&mut s, &id, Some(Settings { rate: f32::NAN, ..cfg }), false).is_err());
+        s.sync_project().unwrap();
+        let saved = crate::archive::read(&crate::archive::zip(&s.project).unwrap()).unwrap();
+        let layer: Layer = serde_json::from_value(saved.metadata[state::LAYERS_METADATA_KEY][0].clone()).unwrap();
+        assert_eq!(layer.media_display.world_scroll, Some(cfg));
+        assert_eq!(layer.source.as_deref(), Some(source));
+        assert!(configure(&mut s, &id, None, false).unwrap());
+        assert_eq!(s.layers[0].media_display.world_scroll, None);
+    }
+
+    #[test]
+    fn world_scroll_mesh_keeps_edges_rotation_and_alpha() {
+        let cfg = Settings { rate: 1., tiles: 4, phase: 0., pixel_snap: false };
+        let m = mesh(cfg, egui::TextureId::default(), Pos2::new(10., 20.), Vec2::new(100., 40.),
+            0., Rect::from_min_max(Pos2::new(1., 0.), Pos2::new(0., 1.)), 0.5, 0.25, 64);
+        assert_eq!(m.vertices.len(), 20);
+        assert_eq!(m.indices.len(), 30);
+        assert_eq!(m.vertices.first().unwrap().pos, Pos2::new(-40., 0.));
+        assert!(m.vertices.iter().all(|v| v.color.a() == 128 && (0. ..=1.).contains(&v.uv.x)));
+        for a in m.vertices.chunks_exact(4).collect::<Vec<_>>().windows(2) {
+            assert_eq!(a[0][1].pos, a[1][0].pos);
+            assert_eq!(a[0][2].pos, a[1][3].pos);
+        }
+    }
+
+    #[test]
+    fn world_scroll_native_preview_is_periodic_and_reopens() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use image::{Rgba, RgbaImage};
+        let mut p = Project::new("loop-render", "Loop Render", 64, 64,
+            FrameRate { numerator: 30, denominator: 1 });
+        p.duration_frames = 150;
+        let mut s = EditorState::new(p, None);
+        let mut l = Layer::new("Strip".into(), LayerKind::Media, "Rectangle", Color32::WHITE, 0., 5.);
+        let picture = RgbaImage::from_fn(64, 64, |x, _| {
+            if x < 32 { Rgba([240, 10, 20, 255]) } else { Rgba([10, 20, 240, 255]) }
+        });
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        l.scale = [1., 1.];
+        l.source = Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes.into_inner())).into());
+        let id = l.id.clone();
+        s.layers.push(l);
+        configure(&mut s, &id, Some(Settings { rate: 0.5, phase: 0., tiles: 1, pixel_snap: true }), false).unwrap();
+        s.sync_project().unwrap();
+        let preview = |p: &Project, frame: u64| {
+            let mut p = p.clone();
+            p.metadata.insert(state::PLAYHEAD_METADATA_KEY.into(), frame.into());
+            let png = crate::export::preview_png(p, (64, 64)).unwrap();
+            image::load_from_memory(&png).unwrap().into_rgba8()
+        };
+        let a = preview(&s.project, 0);
+        let b = preview(&s.project, 30);
+        let c = preview(&s.project, 60);
+        assert_eq!(a, c, "Complete loop must return to the original phase");
+        assert!(a[(12, 32)][0] > 200 && a[(52, 32)][2] > 200);
+        assert!(b[(12, 32)][2] > 200 && b[(52, 32)][0] > 200);
+        // A native archive must preserve both settings and exact output.
+        let p = crate::archive::read(&crate::archive::zip(&s.project).unwrap()).unwrap();
+        assert_eq!(b, preview(&p, 30));
+    }
+}

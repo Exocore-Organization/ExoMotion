@@ -1282,6 +1282,7 @@ pub enum InspectorTab {
     Portrait,
     ImageStudio,
     SkyReplacement,
+    WorldScroll,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -2889,6 +2890,9 @@ impl EditorState {
         let elapsed = crate::audio::source_elapsed(&right, self.playhead_sec) as f32;
         if let Some(r) = &mut right.portrait {
             r.offset_sec += self.playhead_sec - start;
+        }
+        if let Some(cfg) = &mut right.media_display.world_scroll {
+            cfg.phase = cfg.phase_at(self.playhead_sec - start);
         }
         let cut_frame = self.frame(self.playhead_sec - start);
         if let Some(cfg) = &mut right.sky_replacement {

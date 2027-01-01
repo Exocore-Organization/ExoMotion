@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 pub(super) enum Pick {
     Visual(Asset),
     Model(String, crate::spatial::Model),
+    Rig(crate::server::PreparedRig),
     Audio(String, crate::audio::Prepared),
     Library(Vec<Item>),
 }
@@ -15,6 +16,7 @@ pub(super) enum ResourceKind {
     Model,
     Visual,
     Audio,
+    Rig,
 }
 impl ResourceKind {
     pub(super) fn from_path(path: &str) -> Option<Self> {
@@ -23,6 +25,7 @@ impl ResourceKind {
             "glb" | "blend" => Some(Self::Model),
             "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "mp4" => Some(Self::Visual),
             "mp3" | "m4a" => Some(Self::Audio),
+            "exojoint" => Some(Self::Rig),
             _ => None,
         }
     }
@@ -46,7 +49,7 @@ impl Picker {
         self.next().map(|result| {
             result.and_then(|item| match item {
                 Pick::Visual(asset) => Ok(asset),
-                Pick::Audio(..) | Pick::Library(_) | Pick::Model(..) => {
+                Pick::Audio(..) | Pick::Library(_) | Pick::Model(..) | Pick::Rig(_) => {
                     Err("Choose a photo or video".into())
                 }
             })
@@ -84,8 +87,8 @@ impl Picker {
                 if ResourceKind::from_path(&path) != Some(kind) {
                     return Err("Unsupported resource".into());
                 }
-                if kind == ResourceKind::Audio && scene.is_some() {
-                    return Err("Insert audio on the main timeline".into());
+                if matches!(kind, ResourceKind::Audio | ResourceKind::Rig) && scene.is_some() {
+                    return Err("Insert audio or a 2D rig on the main timeline".into());
                 }
                 let picked = match kind {
                     ResourceKind::Model => {
@@ -104,6 +107,12 @@ impl Picker {
                         } else {
                             Pick::Visual(asset)
                         }
+                    }
+                    ResourceKind::Rig => {
+                        let rig = super::template_resources::retry_pack(|| {
+                            crate::server::template_cached_rig_open(&id, &path)
+                        })?;
+                        Pick::Rig(rig)
                     }
                     ResourceKind::Audio => {
                         let (name, data) = super::template_resources::retry_pack(|| {

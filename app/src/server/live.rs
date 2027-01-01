@@ -157,6 +157,7 @@ pub(super) fn run(name: &str, args: &Value) -> Result<Value, String> {
         | "image_remove_character"
         | "image_enhance"
         | "image_mask_refine" => "Image Studio updated",
+        "sprite_animation_create" => "Sprite animation added",
         "rig2d_create" | "rig2d_pose" | "rig2d_pose_sequence" | "rig2d_motion" | "rig2d_add" => {
             "2D character rig updated"
         }

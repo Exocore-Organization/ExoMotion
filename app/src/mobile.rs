@@ -75,7 +75,7 @@ fn layout(area: Rect, state: &EditorState) -> (Rect, Rect, Rect) {
     let image_studio = dock
         && matches!(
             state.tab,
-            InspectorTab::ImageStudio | InspectorTab::SkyReplacement
+            InspectorTab::ImageStudio | InspectorTab::SkyReplacement | InspectorTab::WorldScroll
         );
     let compact =
         matches!(state.tab, InspectorTab::Transform) || crate::animation::graph_open(state);

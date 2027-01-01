@@ -14,6 +14,8 @@ pub(crate) struct Display {
     pub flip_x: bool,
     pub flip_y: bool,
     pub label: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub world_scroll: Option<crate::world_scroll::Settings>,
 }
 impl Default for Display {
     fn default() -> Self {
@@ -22,6 +24,7 @@ impl Default for Display {
             flip_x: false,
             flip_y: false,
             label: None,
+            world_scroll: None,
         }
     }
 }

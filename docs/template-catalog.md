@@ -113,3 +113,69 @@ The new companion is published in [ChoruOfficial/exocore-animation](https://gith
 After a complete guide or resource pack downloads, its card offers Copy ID (the exact source-qualified ID), AI prompt, and Select. On mobile, long-press the downloaded card title or body, then tap other downloaded cards to toggle selection. Desktop supports right-click, Ctrl/Command/Shift-click, long-press, and explicit Select. Selections remain across search/filter changes, and unavailable or removed downloads disappear from the selection. Select visible adds only verified-ready visible items. Copy IDs copies one ID per line; Copy AI prompt copies a ready-to-paste plain-text request with every selected exact ID and the instruction to read `template_skill_read` for each before editing. Copy selected prompt is also available on an individual selected card, so users need not scroll back to the selection toolbar. It does not invoke MCP, open a project, or automatically insert publisher instructions.
 
 Verified on the native Linux build with actual egui simulated Android pointer input: stationary long-press selects one downloaded guide, release does not undo it, a tap selects the second guide, and pressing Copy AI prompt emits one clipboard text output with both exact IDs. Selection survives a search and is removed on catalog refresh if not ready. Both phone and desktop native UI captures passed. A focused template, multi-selection, resource insertion and MCP regression run passed 25 tests without failures (one opt-in real resource fixture ignored). Physical Android clipboard/device behavior was not separately tested; the Android branch uses the existing native clipboard bridge.
+
+## Import private offline packs
+
+For user-owned or authorized material that must remain private, do not publish
+it to the community repository. A local pack is the same verified folder
+format, but its enclosing directory must contain one `exo-folder.json` and
+the single folder named by that entry. Example:
+
+```
+MyPrivatePack/
+  exo-folder.json
+  Sonic-Packs/
+    SKILL.md
+    thumbnail.webp
+    native/project.xml
+    native/images/0001.png
+    assets.json
+    characters/sonic/run.gif
+    characters/sonic/battle.exojoint
+    worlds/green-hill/ground.png
+    audio/sfx/ring.m4a
+```
+
+Use the existing manifest and resource-index schemas with actual byte counts
+and SHA-256 hashes. Include `tags: ["animation","skills","2d"]` for packs
+intended exclusively for the main 2D timeline. Desktop: Home → Templates &
+skills → **Import private folder**. Android or desktop: ZIP the *contents*
+of the enclosing directory, retaining `exo-folder.json` at ZIP root, and
+select **Import private ZIP**. An ordinary ZIP must be 64 MiB compressed or
+smaller; the existing per-file, core and aggregate resource limits still
+apply. Folder import on desktop avoids the ZIP compression limit. Android
+uses its Storage Access Framework for the explicitly chosen ZIP.
+
+Every declared starter, asset-index file and resource must match its hash;
+the native starter is parsed before the installed generation is atomically
+published. Directory traversal, links, duplicate/case-aliased paths, excessive
+expanded data, ZIP64/multi-disk archives and malformed manifests are rejected.
+Unlisted members are never extracted or executed; include every resource you
+want visible in the asset index. The app assigns the ID
+`Local/<template-id>` and keeps the installed pack in the existing private
+registry. There is no public URL, no network fetch and no project creation
+during import. The source path is never retained. Reimport the original
+folder/ZIP to repair or update; failed imports leave the prior installed
+generation and editable projects intact. A lower version cannot overwrite
+a newer private pack. The public repository index cannot claim the reserved
+Local source prefix.
+
+MCP on the local server: stage an explicitly supplied ZIP through
+`media_upload` with `mime:"application/zip"` and then call
+`template_import_local({"upload_id":"..."})`. No arbitrary local path
+parameter is accepted, and the private tunnel does not expose this install
+action. Discover local packs with `template_list`. Use the same existing
+`template_open`, `template_skill_read` and `template_asset_list` paths.
+A 2D-only pack appears in Add → Packs on the main timeline, not in 3D Studio;
+Characters, Locations and Props categories include its actual 2D art and
+animated GIFs, while Audio inserts MP3/M4A directly on the main timeline.
+
+A verified indexed `.exojoint` can be added to the main timeline via
+**Add editable rig**, which uses the existing native cutout compiler:
+individual layers and parented pivots, not a flattened GIF or mesh. It
+preserves the current project and is one undoable operation. The assembly
+starts at the playhead and must fit the remaining project duration. MCP:
+`template_asset_download({"id":"Local/your-id","path":"characters/sonic/battle.exojoint","stage_rig":true})`
+returns an upload ID; then use `exojoint_validate` and `exojoint_compile` with
+the target project ID. Reference-only packages cannot compile. GIFs/SFX and
+audio remain normal media clips with native timeline timing.

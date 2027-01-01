@@ -7,6 +7,8 @@ pub(crate) mod portrait_ui;
 mod rig_controls;
 pub(crate) mod sky_refine_ui;
 pub(crate) mod sky_ui;
+mod world_scroll_ui;
+mod sprite_animation_ui;
 use crate::state::{
     fill_preview_key, AddSubTab, BlendMode, BorderPosition, BorderShadowKeyframe, BorderShadowTab,
     DrawTool, EditorState, FillMediaFit, FillMode, GradientStop, GradientType, InspectorTab, Layer,
@@ -60,6 +62,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                 | InspectorTab::Portrait
                 | InspectorTab::ImageStudio
                 | InspectorTab::SkyReplacement
+                | InspectorTab::WorldScroll
                 | InspectorTab::Camera
                 | InspectorTab::Drawing
                 | InspectorTab::Presets
@@ -178,6 +181,10 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
         sky_ui::draw(ui, state);
         return;
     }
+    if state.tab == InspectorTab::WorldScroll {
+        world_scroll_ui::draw(ui, state);
+        return;
+    }
     if mobile && !(theme::is_exocore() && matches!(state.tab, InspectorTab::LayerActions | InspectorTab::Add)) && compact::draw(ui, state) {
         return;
     }
@@ -233,6 +240,7 @@ pub fn draw(ui: &mut egui::Ui, state: &mut EditorState) {
                         InspectorTab::Portrait => portrait_ui::draw(ui, state),
                         InspectorTab::ImageStudio => image_studio_ui::draw(ui, state),
                         InspectorTab::SkyReplacement => sky_ui::draw(ui, state),
+                        InspectorTab::WorldScroll => world_scroll_ui::draw(ui, state),
                         InspectorTab::Add => add_layer(ui, state),
                         InspectorTab::Drawing => drawing(ui, state),
                         InspectorTab::Transform => transform(ui, state),
@@ -291,6 +299,7 @@ fn title(tab: InspectorTab) -> &'static str {
         InspectorTab::Portrait => "Portrait Rig",
         InspectorTab::ImageStudio => "Image Studio",
         InspectorTab::SkyReplacement => "Sky Replacement",
+        InspectorTab::WorldScroll => "World Scroll",
         InspectorTab::LayerActions => "Layer Actions",
         InspectorTab::ColorFill => "Color & Fill",
         InspectorTab::BorderShadow => "Border & Shadow",
@@ -564,6 +573,10 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     }
     if crate::sky::usable(layer) && ui.button("Sky Replacement").clicked() {
         state.tab = InspectorTab::SkyReplacement;
+        return;
+    }
+    if crate::world_scroll::usable(layer) && ui.button("World Scroll").clicked() {
+        state.tab = InspectorTab::WorldScroll;
         return;
     }
     if rig_controls::available(state) && ui.button("2D Character Rig").clicked() {

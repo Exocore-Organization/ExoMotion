@@ -320,6 +320,57 @@ impl Browser {
         }
     }
 
+    fn import_private(&mut self, ctx: &egui::Context, folder: bool) {
+        if self.task.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        let repaint = ctx.clone();
+        let result = std::thread::Builder::new()
+            .name("exo-template-import".into())
+            .spawn(move || {
+                let result = (|| -> Reply {
+                    #[cfg(target_os = "android")]
+                    {
+                        let _ = folder;
+                        let files = crate::android::pick("zip", false)?;
+                        if let Some(file) = files.first() {
+                            crate::server::template_import_local_path(&file.path)
+                        } else {
+                            Ok(json!({"cancelled":true}))
+                        }
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        let path = if folder {
+                            rfd::FileDialog::new().pick_folder()
+                        } else {
+                            rfd::FileDialog::new()
+                                .add_filter("Private template pack", &["zip"])
+                                .pick_file()
+                        };
+                        if let Some(path) = path {
+                            crate::server::template_import_local_path(&path)
+                        } else {
+                            Ok(json!({"cancelled":true}))
+                        }
+                    }
+                })();
+                let _ = tx.send(result);
+                repaint.request_repaint();
+            });
+        match result {
+            Ok(_) => self.task = Some(Task {
+                op: "template_import_local",
+                id: None,
+                previous_serial: None,
+                rx,
+            }),
+            Err(error) => self.notice = format!("Could not open private pack picker: {error}"),
+        }
+        ctx.request_repaint();
+    }
+
     fn thumbnail_key(row: &Value) -> &str {
         row["thumbnailKey"]
             .as_str()
@@ -382,6 +433,8 @@ impl Browser {
                                 "template_download" => {
                                     "Complete template pack verified and ready offline."
                                 }
+                                "template_import_local" if result["cancelled"] == true => "",
+                                "template_import_local" => "Private template verified and installed offline.",
                                 "template_delete" => {
                                     "Downloaded template removed. Your projects are unchanged."
                                 }
@@ -410,7 +463,7 @@ impl Browser {
                         self.start(ctx, "template_list", json!({}));
                         return result["id"].as_str().map(str::to_owned);
                     }
-                    if matches!(task.op, "template_download" | "template_delete") {
+                    if matches!(task.op, "template_download" | "template_delete" | "template_import_local") {
                         if let Some(id) = task.id.as_ref() {
                             self.thumbnails.remove(id);
                             self.failed_images.remove(id);
@@ -672,6 +725,16 @@ impl Browser {
             .size(13.)
             .color(p.text_muted),
         );
+        ui.horizontal_wrapped(|ui| {
+            #[cfg(not(target_os = "android"))]
+            if ui.add_enabled(self.task.is_none(), egui::Button::new("Import private folder")).clicked() {
+                self.import_private(&ctx, true);
+            }
+            if ui.add_enabled(self.task.is_none(), egui::Button::new("Import private ZIP")).clicked() {
+                self.import_private(&ctx, false);
+            }
+        });
+        ui.label(RichText::new("Offline imports are private. Reimport the same pack to repair or update it.").size(12.).color(p.text_muted));
         #[cfg(target_os = "android")]
         ui.label(RichText::new("Private downloads survive updates. Clearing app data or uninstalling removes them; export projects you want to keep.").size(12.).color(p.text_muted));
         let active_download = self
@@ -696,6 +759,7 @@ impl Browser {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(match task.op {
+                    "template_import_local" => "Selecting and verifying private pack...",
                     "template_open" => "Preparing editable project...",
                     "template_skill_read" => "Reading verified guide...",
                     "template_delete" => "Removing download...",
@@ -904,6 +968,7 @@ impl Browser {
             let indexed = row["hasAssets"].as_bool().unwrap_or(false)
                 || row["installedHasAssets"].as_bool().unwrap_or(false);
             let pack_ready = row["packReady"].as_bool().unwrap_or(!indexed && installed);
+            let local = row["local"] == true;
             let ready_for_copy = copy_ready(&row);
             let selecting = !self.selected_guides.is_empty();
             let selected = self.selected_guides.contains(id);
@@ -912,6 +977,8 @@ impl Browser {
             let mut details = false;
             let mut delete = false;
             let label = match status {
+                "installed" if local && !pack_ready => "Reimport needed",
+                "installed" if local => "Private · Offline",
                 "installed" if !pack_ready => "Repair needed",
                 "installed" if indexed && pack_ready => "Ready offline",
                 "installed" => "Installed",
@@ -947,8 +1014,8 @@ impl Browser {
                         if ui.button("Copy AI prompt").clicked(){self.copy_feedback(&ctx,ai_prompt([id]),"AI prompt copied.".into());ui.close();}
                         if ui.button(if selected{"Deselect"}else{"Select guide"}).clicked(){self.toggle_guide(id);ui.close();}
                     }
-                    if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Verify / repair pack")).clicked() { action=Some("template_download");force_download=row["packageFormat"]=="zip";ui.close(); }
-                    if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Redownload full pack")).clicked() { action=Some("template_download");force_download=true;ui.close(); }
+                    if ui.add_enabled(installed && !local && self.task.is_none(),egui::Button::new("Verify / repair pack")).clicked() { action=Some("template_download");force_download=row["packageFormat"]=="zip";ui.close(); }
+                    if ui.add_enabled(installed && !local && self.task.is_none(),egui::Button::new("Redownload full pack")).clicked() { action=Some("template_download");force_download=true;ui.close(); }
                     if ui.add_enabled(installed && self.task.is_none(),egui::Button::new("Delete download")).clicked() { delete = true; ui.close(); }
                 });
                 ui.add_space(3.);
@@ -989,6 +1056,7 @@ impl Browser {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.;
                     let btn=match status {
+                        "installed" if local && !pack_ready=>("Reimport ZIP","template_import_local"),
                         "installed" if !pack_ready=>("Repair pack","template_download"),
                         "installed" if skill=>("Read guide","template_skill_read"),
                         "installed"=>("Use template","template_open"),
@@ -1007,7 +1075,7 @@ impl Browser {
                         }
                         if ui.button(if selected{"Deselect"}else{"Select"}).clicked(){self.toggle_guide(id);}
                     }
-                    if !skill && status=="installed" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Repair pack").min_size(vec2(100.,38.))).clicked() {
+                    if !local && !skill && status=="installed" && pack_ready && ui.add_enabled(self.task.is_none(),egui::Button::new("Repair pack").min_size(vec2(100.,38.))).clicked() {
                         action=Some("template_download");force_download=row["packageFormat"]=="zip";
                     }
                     if status == "update_available" && row["installedVersion"]==row["version"] {
@@ -1082,6 +1150,10 @@ impl Browser {
                 self.confirm_delete = Some((id.to_owned(), name.to_owned()));
             }
             if let Some(op) = action {
+                if op == "template_import_local" {
+                    self.import_private(&ctx, false);
+                    continue;
+                }
                 let args = if op == "template_download" && force_download {
                     json!({"id":id,"force":true})
                 } else {

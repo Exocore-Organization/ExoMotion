@@ -1,6 +1,7 @@
 mod custom_fx;
 mod exojoint;
 mod image_studio;
+mod sprites;
 mod portrait;
 mod sky;
 use exomotion_shared::effects::EffectDefinition;
@@ -29,6 +30,7 @@ mod view;
 mod voice;
 pub(crate) mod websocket;
 mod workspace;
+mod world_scroll;
 #[cfg(test)]
 use std::collections::BTreeMap;
 use std::env;
@@ -544,6 +546,8 @@ fn tool_catalog() -> Value {
     list.as_array_mut().unwrap().extend(rig2d::tools());
     list.as_array_mut().unwrap().extend(portrait::tools());
     list.as_array_mut().unwrap().extend(image_studio::tools());
+    list.as_array_mut().unwrap().extend(sprites::tools());
+    list.as_array_mut().unwrap().extend(world_scroll::tools());
     list.as_array_mut().unwrap().extend(sky::tools());
     list.as_array_mut().unwrap().extend(exojoint::tools());
     list.as_array_mut().unwrap().extend(custom_fx::tools());
@@ -602,6 +606,13 @@ fn guide(port: u16) -> String {
                 guide,
                 "{}\n",
                 json!({"name":name,"arguments":sky::example(name)})
+            )
+            .unwrap();
+        } else if world_scroll::handles(name) {
+            writeln!(
+                guide,
+                "{}\n",
+                json!({"name":name,"arguments":world_scroll::example(name)})
             )
             .unwrap();
         }
@@ -1189,6 +1200,13 @@ fn timeline_set_playhead(args: &Value) -> Result<Value, String> {
 }
 
 /// UI and MCP invoke precisely the same template implementation and validation.
+pub(crate) use exojoint::PreparedRig;
+pub(crate) fn template_cached_rig_open(id: &str, path: &str) -> Result<PreparedRig, String> {
+    exojoint::prepare_rig(templates::cached_rig_open(id, path)?)
+}
+pub(crate) fn template_add_rig(state: &mut crate::state::EditorState, rig: PreparedRig) -> Result<String, String> {
+    exojoint::add_prepared_rig(state, rig)
+}
 pub(crate) fn template_cached_pack_thumbnail(id: &str) -> Result<Vec<u8>, String> {
     templates::cached_pack_thumbnail(id)
 }
@@ -1210,6 +1228,9 @@ pub(crate) fn template_cached_media_open(
     path: &str,
 ) -> Result<(String, Vec<u8>), String> {
     templates::cached_media_open(id, path)
+}
+pub(crate) fn template_import_local_path(path: &Path) -> Result<Value, String> {
+    templates::import_local_path(path)
 }
 pub(crate) fn template_download_status(id: &str) -> Value {
     templates::download_status(id)
@@ -1258,6 +1279,14 @@ fn call_tool(name: &str, args: &Value) -> Result<Value, String> {
     if image_studio::handles(name) {
         let _guard = session_lock()?;
         return image_studio::call(name, args);
+    }
+    if sprites::handles(name) {
+        let _guard = session_lock()?;
+        return sprites::call(name, args);
+    }
+    if world_scroll::handles(name) {
+        let _guard = session_lock()?;
+        return world_scroll::call(name, args);
     }
     if rig2d::handles(name) {
         let _guard = session_lock()?;

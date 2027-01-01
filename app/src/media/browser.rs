@@ -264,6 +264,7 @@ impl Browser {
                 return;
             }
             Ok(Pick::Visual(asset)) => asset.insert(ctx, s),
+            Ok(Pick::Rig(rig)) => crate::server::template_add_rig(s, rig),
             Ok(Pick::Audio(name, bytes)) => {
                 audio::insert_prepared(s, &name, bytes, (s.playhead_sec * s.fps()).round() as u64)
             }
@@ -370,7 +371,7 @@ impl Item {
                     wave,
                 })
             }
-            Pick::Library(_) | Pick::Model(..) => Err("Choose a media file".into()),
+            Pick::Library(_) | Pick::Model(..) | Pick::Rig(_) => Err("Choose a media file".into()),
         }
     }
 }

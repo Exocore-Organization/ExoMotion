@@ -620,6 +620,7 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     let portrait_available = crate::portrait::usable(l);
     let image_available = image_studio_ui::usable(l);
     let sky_available = crate::sky::usable(l);
+    let world_scroll_available = crate::world_scroll::usable(l);
     let layer_id = l.id.clone();
     let a = area.shrink2(Vec2::new(13., 10.));
     let mut top = a;
@@ -644,7 +645,7 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
     }
     // Keep the familiar primary grid instead of squeezing every new tool into
     // smaller and smaller buttons. Secondary tools have a visible pager.
-    let paged = !model && !audio && (sky_available || portrait_available || rig_available);
+    let paged = !model && !audio && (sky_available || portrait_available || rig_available || world_scroll_available);
     let page_key = egui::Id::unique(("layer-action-page", &s.project.id, &layer_id));
     let mut page = ui
         .ctx()
@@ -794,6 +795,9 @@ fn actions(ui: &mut egui::Ui, s: &mut EditorState, area: Rect) {
         }
         if rig_available {
             extra.push((Icon::Transform, "2D Rig", Rig));
+        }
+        if world_scroll_available {
+            extra.push((Icon::Transform, "World Scroll", WorldScroll));
         }
         // Keep spare cells blank instead of stretching one tool to a billboard.
         let count = extra.len().max(3);

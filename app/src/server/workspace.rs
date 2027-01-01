@@ -328,6 +328,7 @@ fn inspect_layers(
                 "keyframes":{"transform":l.transform_keyframes.len(),"opacity":l.opacity_keyframes.len(),"color":l.color_keyframes.len(),"border_shadow":l.border_shadow_keyframes.len(),"speed":l.speed_keyframes.len(),"volume":l.volume_keyframes.len()},
                 "effects":effects,"native_3d":l.model.as_ref().map(|m|crate::spatial::bridge::stats(m)),
                 "sky_replacement":l.sky_replacement,
+                "world_scroll":l.media_display.world_scroll,
                 "portrait_rig":l.portrait.as_ref().map(|r|json!({"points":r.points,"keyframe_count":r.keys.len(),"idle":r.idle})),
                 "child_count":l.children.len()}));
         }

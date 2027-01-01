@@ -1324,7 +1324,7 @@ fn sample_pixel(
         } else {
             (u, v)
         };
-        let uv = match fit {
+        let mut uv = match fit {
             FillMediaFit::Stretch => Pos2::new(u, v),
             FillMediaFit::Cover => cover_uv(size, &dims).lerp_inside(Vec2::new(u, v)),
             FillMediaFit::Contain => {
@@ -1337,6 +1337,21 @@ fn sample_pixel(
         };
         if !(0.0..=1.0).contains(&uv.x) || !(0.0..=1.0).contains(&uv.y) {
             return None;
+        }
+        if layer.kind == LayerKind::Media {
+            if let Some(cfg) = layer.media_display.world_scroll.filter(|_| crate::world_scroll::usable(layer)) {
+                let crop = if fit == FillMediaFit::Cover {
+                    cover_uv(size, &dims)
+                } else {
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1., 1.))
+                };
+                let mut u = (uv.x - crop.min.x) / crop.width().max(1.0e-6);
+                if layer.media_display.flip_x { u = 1. - u; }
+                u = crate::world_scroll::source_u(cfg, u, time - layer.start_sec,
+                    crate::world_scroll::source_columns(crop, dims[0]));
+                if layer.media_display.flip_x { u = 1. - u; }
+                uv.x = crop.min.x + u * crop.width();
+            }
         }
         let [r, g, b, a] = image
             .get_pixel(
@@ -2846,6 +2861,16 @@ fn draw_layer(
                     for patch in refined {
                         painter.add(Shape::mesh(patch));
                     }
+                } else if let Some(cfg) = view.world_scroll.filter(|_| crate::world_scroll::usable(layer)) {
+                    let actual_size = if view.fit == FillMediaFit::Contain {
+                        fit_image_size(size, dimensions)
+                    } else {
+                        size
+                    };
+                    painter.add(Shape::mesh(crate::world_scroll::mesh(
+                        cfg, texture.id(), center, actual_size, media_rotation,
+                        uv, layer.opacity, frame / metrics.0.max(1.), dimensions[0],
+                    )));
                 } else {
                     draw_textured_shape(
                         painter,
@@ -3988,6 +4013,9 @@ fn export_svg_layers(
             }
             LayerKind::Null => {}
             LayerKind::Media => {
+                if layer.media_display.world_scroll.is_some() && crate::world_scroll::usable(layer) {
+                    return Err("World Scroll uses native picture tiling. Export MP4, GIF or an editable project instead of SVG.".into());
+                }
                 let source = layer
                     .source
                     .as_deref()

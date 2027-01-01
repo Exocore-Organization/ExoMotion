@@ -512,6 +512,29 @@ pub(super) fn exojoint_upload(id: &str, limit: u64) -> Result<fs::File, String> 
     Ok(output)
 }
 
+/// Copy only a completed opaque ZIP selected for private template import.
+pub(super) fn template_zip_upload(id: &str, limit: u64) -> Result<fs::File, String> {
+    let mut store = uploads()?;
+    let u = store.iter_mut().find(|u| u.id == id)
+        .ok_or("Unknown or expired private pack upload")?;
+    if u.received != u.total || u.total == 0 || u.total as u64 > limit
+        || !matches!(u.mime.as_str(), "application/zip" | "application/octet-stream")
+        || !u.name.to_ascii_lowercase().ends_with(".zip")
+    {
+        return Err("Expected a complete bounded private pack ZIP upload".into());
+    }
+    let mut out = tempfile::tempfile().map_err(|_| "Temporary package storage unavailable")?;
+    u.file.rewind().map_err(|_| "Cannot read private pack upload")?;
+    let count = std::io::copy(&mut (&mut u.file).take(u.total as u64 + 1), &mut out)
+        .map_err(|_| "Cannot stage private pack ZIP")?;
+    if count != u.total as u64 {
+        return Err("Incomplete private pack ZIP".into());
+    }
+    out.rewind().map_err(|_| "Cannot rewind private pack ZIP")?;
+    u.touched = Instant::now();
+    Ok(out)
+}
+
 // Never pass client paths or file URLs to a decoder. Use a private directory
 // so sidecar resolution cannot see unrelated files, even on desktop.
 pub(super) fn model_files(ids: &[Value]) -> Result<(String, crate::spatial::Model), String> {

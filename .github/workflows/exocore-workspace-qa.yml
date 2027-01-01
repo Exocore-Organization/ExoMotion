@@ -1,7 +1,7 @@
 name: Exocore workspace QA
 on:
   push:
-    branches: ["next/exocore-workspace"]
+    branches: ["next/exocore-workspace", "next/sonic-packs"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,3 +36,11 @@ jobs:
           if-no-files-found: warn
       - name: Full native editor regression suite
         run: cargo test --locked -p exomotion-app --lib -- --test-threads=1
+
+      - name: Build native MCP and editor for local integration tests
+        run: cargo build --locked -p exomotion-app --bin exomotion
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonic-Packs-native-Linux-test
+          path: target/debug/exomotion
+          if-no-files-found: error

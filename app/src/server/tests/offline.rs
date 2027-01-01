@@ -521,6 +521,8 @@ fn mcp_all_tools_over_http() {
     super::rig2d::exercise(&mut tool);
     super::portrait::exercise(&mut tool);
     super::image_studio::exercise(&mut tool);
+    super::sprites::exercise(&mut tool);
+    super::world_scroll::exercise(&mut tool);
     super::sky::exercise(&mut tool);
     let expected: BTreeSet<_> = catalog
         .as_array()
@@ -1871,7 +1873,7 @@ fn task_skills_execute_against_isolated_mcp_projects() {
             );
             ids.insert("$B", b["layer"]["id"].clone());
             let a = match skill.topic {
-                "portrait" | "sky" | "image_studio" => {
+                "portrait" | "sky" | "image_studio" | "sprites" => {
                     // Independent synthetic RGBA fixture; no private media or network access.
                     let image = image::RgbaImage::from_fn(96, 96, |x, y| {
                         if (28..68).contains(&x) && (18..86).contains(&y) {

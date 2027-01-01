@@ -534,6 +534,7 @@ fn draw_art(
             if rotate_after { 0. } else { layer.rotation },
             (fps, stage.width() / rig.width.max(1.)),
             guide,
+            rig,
         );
     };
     let paint_source = || {
@@ -1269,6 +1270,42 @@ fn subtract_convex_polygon(subject: &[Pos2], clip: &[Pos2]) -> Vec<Vec<Pos2>> {
     outside_parts
 }
 
+/// Horizontal world extension is a 2D camera-only behavior; ordinary media,
+/// authoring view, and project-height bounds are not modified. Perspective
+/// planes have a vanishing point rather than an affine inverse, so retain
+/// their original bounded mesh instead of generating unbounded geometry.
+fn camera_world_repeat(layer: &Layer, stage: Rect, rig: &crate::rig::Frame) -> bool {
+    rig.camera_active()
+        && crate::world_scroll::usable(layer)
+        && layer.media_display.world_scroll.is_some_and(|cfg| cfg.camera_extend)
+        && crate::spatial::Projection::plane(layer, stage).is_none()
+        && (1. - layer.skew_x.clamp(-75., 75.).to_radians().tan()
+                * layer.skew_y.clamp(-75., 75.).to_radians().tan()).abs() > 1e-5
+}
+
+fn world_camera_range(
+    layer: &Layer, stage: Rect, rig: &crate::rig::Frame, size: Vec2, actual_size: Vec2,
+) -> Option<[f32; 2]> {
+    if !camera_world_repeat(layer, stage, rig) || actual_size.x <= 0. {
+        return None;
+    }
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for corner in [stage.left_top(), stage.right_top(), stage.right_bottom(), stage.left_bottom()] {
+        let point = rig.unmap(&layer.id, stage, corner);
+        let u = unbounded_uv(stage, layer, point)[0];
+        let x = (u - 0.5) * size.x / actual_size.x + 0.5;
+        if !x.is_finite() { return None; }
+        lo = lo.min(x);
+        hi = hi.max(x);
+    }
+    if lo >= 0. && hi <= 1. { return None; }
+    // Pad a repeat beyond the visible edge for texture filtering and effects.
+    let pad = 1. / f32::from(layer.media_display.world_scroll?.tiles.max(1));
+    let range = [lo - pad, hi + pad];
+    (range[1] > range[0]).then_some(range)
+}
+
 // Decode a source only for an eyedropper click. Texture handles stay shared
 // between snapshots and no second copy of full-resolution pixels is retained.
 fn sample_pixel(
@@ -1292,7 +1329,13 @@ fn sample_pixel(
             .find_map(|child| sample_pixel(child, stage, pos, rig, time, camera));
     }
     let pos = rig.unmap(&layer.id, stage, pos);
-    let (u, v) = layer_uv(stage, layer, pos);
+    let extend = camera_world_repeat(layer, stage, rig);
+    let (u, v) = if extend {
+        let [u, v] = unbounded_uv(stage, layer, pos);
+        (u, v)
+    } else {
+        layer_uv(stage, layer, pos)
+    };
     if layer.kind == LayerKind::Media || layer.fill_mode == FillMode::Media {
         let (source, fit) = if layer.kind == LayerKind::Media {
             (layer.source.as_deref()?, layer.media_display.fit)
@@ -1335,7 +1378,7 @@ fn sample_pixel(
                 )
             }
         };
-        if !(0.0..=1.0).contains(&uv.x) || !(0.0..=1.0).contains(&uv.y) {
+        if (!extend && !(0.0..=1.0).contains(&uv.x)) || !uv.x.is_finite() || !(0.0..=1.0).contains(&uv.y) {
             return None;
         }
         if layer.kind == LayerKind::Media {
@@ -1646,6 +1689,10 @@ fn layer_contains_point(
                     .count()
                     % 2
                     == 1;
+        }
+        if camera_world_repeat(layer, stage, rig) {
+            let [u, v] = unbounded_uv(stage, layer, local_point);
+            return has_visible_content && u.is_finite() && (0. ..=1.).contains(&v);
         }
         return has_visible_content && point_in_polygon(local_point, &layer_polygon(stage, layer));
     }
@@ -2464,6 +2511,7 @@ fn draw_layer(
     media_rotation: f32,
     metrics: (f32, f32),
     guide: Option<&paths::Guide>,
+    rig: &crate::rig::Frame,
 ) {
     let center = Pos2::new(
         stage.left() + layer.position[0] * stage.width(),
@@ -2867,9 +2915,12 @@ fn draw_layer(
                     } else {
                         size
                     };
+                    // The rig projects the mesh after this call. Find what
+                    // the actual camera sees in layer-local space first.
+                    let camera_range = world_camera_range(layer, stage, rig, size, actual_size);
                     painter.add(Shape::mesh(crate::world_scroll::mesh(
                         cfg, texture.id(), center, actual_size, media_rotation,
-                        uv, layer.opacity, frame / metrics.0.max(1.), dimensions[0],
+                        uv, layer.opacity, frame / metrics.0.max(1.), dimensions[0], camera_range,
                     )));
                 } else {
                     draw_textured_shape(

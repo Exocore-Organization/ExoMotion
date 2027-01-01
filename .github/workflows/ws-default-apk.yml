@@ -1,0 +1,37 @@
+name: ExoMotion WebSocket ARM64 test APK
+on:
+  push:
+    branches: ["next/ws-default-apk"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ws-default-apk
+  cancel-in-progress: true
+jobs:
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build optimized unsigned ARM64 release APK
+        run: |
+          rustup update stable
+          rustup default stable
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash scripts/package-apk.sh --setup --preview --release --unsigned-release --arch=64bit
+          mkdir -p target/ws-apk-qa
+          cp target/dist/preview/ExoMotion-64bit-release-unsigned.apk target/ws-apk-qa/
+          cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" target/ws-apk-qa/
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging target/ws-apk-qa/ExoMotion-64bit-release-unsigned.apk > target/ws-apk-qa/manifest.txt
+          (cd target/ws-apk-qa && sha256sum *.apk *.jar manifest.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-WS-default-ARM64-unsigned
+          path: target/ws-apk-qa/
+          if-no-files-found: error

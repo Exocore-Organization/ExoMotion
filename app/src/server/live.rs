@@ -68,6 +68,13 @@ fn stamp(doc: &str) -> String {
     format!("{doc}/{}", file_tag(projects_dir()))
 }
 
+pub(super) fn presence_project()->Option<String>{
+    let latest=LATEST.lock().ok()?;
+    let change=latest.as_ref()?;
+    if change.stamp!=stamp(&document()){return None;}
+    change.summary.as_ref()?.get("id")?.as_str().map(str::to_owned)
+}
+
 pub(super) fn before_save() -> String {
     stamp(&document())
 }

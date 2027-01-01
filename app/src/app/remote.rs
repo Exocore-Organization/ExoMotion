@@ -187,6 +187,9 @@ impl MotionApp {
             "preview_mode":self.preview_mode,"preview_3d_mode":self.preview_3d_mode,"preview_resolution":crate::playback::resolution(ctx),"low_quality_preview":self.low_quality_preview, "sidebar_open":self.sidebar_override
         });
         report["sync"] = json!(self.remote.sync);
+        if self.remote.reused_port.is_some(){
+            report["presence_request"]=crate::server::presence::display_request();
+        }
         report["document"] = json!(self.remote.document);
         report["wait"] = json!(true);
         report["separate_project"] = json!(true);
@@ -235,6 +238,10 @@ impl MotionApp {
             self.remote.next = Some(
                 Instant::now() + Duration::from_millis(if reply["wake"] == true { 0 } else { 90 }),
             );
+        }
+        if let Some(value)=reply.get("presence"){
+            crate::server::presence::sync_display(value);
+            ctx.request_repaint();
         }
         self.apply_view(ctx, reply);
     }

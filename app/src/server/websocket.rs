@@ -13,7 +13,7 @@ use tungstenite::{
 
 const LIMIT: usize = 1024 * 1024;
 const REPLY_LIMIT: usize = 8 * 1024 * 1024;
-const MAX_CLIENTS: usize = 2;
+const MAX_CLIENTS: usize = 8;
 const IDLE: Duration = Duration::from_secs(300);
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(6);
@@ -193,6 +193,9 @@ fn serve(
         Some(config()),
     )
     .map_err(|_| Error::Io(io::Error::other("WebSocket upgrade failed")))?;
+    struct CursorSession(Option<String>,bool);
+    impl Drop for CursorSession{fn drop(&mut self){if let Some(key)=&self.0{presence::remove(key,self.1);}}}
+    let mut cursor=CursorSession(None,remote);
     let mut activity = Instant::now();
     loop {
         if stop.load(Ordering::Acquire) {
@@ -251,10 +254,14 @@ fn serve(
                 }
                 // The same authorization and real editor operations as HTTP.
                 // This call returns only after its synchronous writes are stored.
+                if cursor.0.as_deref().is_none_or(|key|!presence::exists(key,remote))
+                    && matches!(request["method"].as_str(),Some("initialize"|"tools/call")) {
+                    cursor.0=presence::join(remote,request["params"]["clientInfo"]["name"].as_str().unwrap_or("")).ok();
+                }
                 let result = if remote {
-                    tunnel::remote_rpc(request, port)
+                    tunnel::remote_rpc_with_peer(request, port,cursor.0.as_deref())
                 } else {
-                    rpc(request, port)
+                    rpc_response(request, port,false,cursor.0.as_deref())
                 };
                 if stop.load(Ordering::Acquire) {
                     break;
@@ -400,6 +407,38 @@ mod tests {
             .unwrap()
             .port();
         (port, EmbeddedServer::start(port).unwrap())
+    }
+    #[test]
+    fn mixed_transport_presence_sessions_and_cleanup() {
+        crate::server::with_temporary_library(||{
+            let (port,server)=listener();
+            let mut ws=connect(port,"/mcp/ws");
+            call(&mut ws,1,"initialize",json!({"clientInfo":{"name":"Director"}}));
+            let project=tool(&mut ws,2,"project_create",json!({"title":"Live presence","width":96,"height":96,"fps":24}))["id"].as_str().unwrap().to_owned();
+            let post=|method:&str,body:Value,headers:&str|{
+                let body=if method=="DELETE"{String::new()}else{body.to_string()};
+                let mut sock=TcpStream::connect(("127.0.0.1",port)).unwrap();
+                sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                write!(sock,"{method} /mcp HTTP/1.1\r\nHost: localhost:{port}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+                let mut response=String::new();sock.read_to_string(&mut response).unwrap();response
+            };
+            let init=post("POST",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"Sound mixer"}}}),"");
+            let header=init.lines().find(|line|line.starts_with("Mcp-Session-Id: ")).unwrap();
+            let header=format!("{header}\r\n");
+            let step=post("POST",json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"presence_move","arguments":{"project_id":project,"x":0.55,"y":0.82}}}),&header);
+            let v:Value=serde_json::from_str(step.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(v["result"]["isError"],false);
+            let a=tool(&mut ws,3,"presence_move",json!({"project_id":project,"x":0.22,"y":0.33}));
+            assert_ne!(v["result"]["structuredContent"]["color"],a["color"]);
+            let both=tool(&mut ws,4,"presence_list",json!({"project_id":project}));
+            assert_eq!(both["agents"].as_array().unwrap().len(),2);
+            let done=post("DELETE",Value::Null,&header);
+            assert!(done.starts_with("HTTP/1.1 204"));
+            let remaining=tool(&mut ws,5,"presence_list",json!({"project_id":project}));
+            assert_eq!(remaining["agents"].as_array().unwrap().len(),1);
+            ws.close(None).unwrap();
+            drop(server);
+        });
     }
     #[test]
     fn live_socket_commits_sequential_tools_and_transfers_media() {
@@ -611,12 +650,12 @@ mod tests {
         let mut response = String::new();
         http.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 403 Forbidden"));
-        // The second connection consumes the last slot; the third is rejected.
-        let second = connect(port, "/mcp/ws");
-        let third = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        assert!(tungstenite::client(format!("ws://127.0.0.1:{port}/mcp/ws"), third).is_err());
+        // Fill the bounded connection pool; the next connection is rejected.
+        let others=(1..MAX_CLIENTS).map(|_|connect(port,"/mcp/ws")).collect::<Vec<_>>();
+        let extra = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert!(tungstenite::client(format!("ws://127.0.0.1:{port}/mcp/ws"), extra).is_err());
         drop(server);
         assert!(matches!(socket.read(), Ok(Message::Close(_)) | Err(_)));
-        drop(second);
+        drop(others);
     }
 }

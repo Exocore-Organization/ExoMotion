@@ -45,12 +45,13 @@ pub(crate) fn poll(report: Value) -> Result<Value, String> {
     let separate = report["separate_project"] == true && since.is_some();
     let displayed = report["editor"]["project_id"].as_str().map(str::to_owned);
     let document = report["document"].as_str().map(str::to_owned);
+    let cursors=presence::view_snapshot(&report["presence_request"],displayed.as_deref());
     let mut bridge = BRIDGE.lock().unwrap();
     let revision = report["revision"].clone();
     let blocked = report["busy"] == true;
     bridge.report = Some((Instant::now(), report));
     if blocked {
-        return Ok(Value::Null);
+        return Ok(cursors.map(|v|json!({"presence":v})).unwrap_or(Value::Null));
     }
     let command = bridge
         .request
@@ -59,6 +60,10 @@ pub(crate) fn poll(report: Value) -> Result<Value, String> {
         .map(|(_, req)| req.clone());
     drop(bridge);
     let mut update = since.as_deref().map(live::update).unwrap_or(Value::Null);
+    if let Some(cursors)=cursors {
+        if update.is_null(){update=json!({});}
+        update["presence"]=cursors;
+    }
     if update["patch"]["layer"].is_object()
         && (displayed.as_deref() != update["patch"]["id"].as_str()
             || document.as_deref() != update["patch"]["base"].as_str())

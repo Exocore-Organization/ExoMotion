@@ -150,7 +150,9 @@ impl Tunnel {
                     }
                     Ok(())
                 };
-                if let Err(e) = run() {
+                let outcome=run();
+                presence::clear_scope(true);
+                if let Err(e) = outcome {
                     let _ = sender.try_send(Err(e));
                     ctx.request_repaint();
                 }
@@ -197,7 +199,8 @@ pub(super) fn private_route<'a>(headers: &'a str, key: &str) -> Option<&'a str> 
 
 // Only these tools can be invoked from a private link.
 fn allowed(tool: &str) -> bool {
-    super::custom_fx::remote_allowed(tool)
+    super::presence::handles(tool)
+        || super::custom_fx::remote_allowed(tool)
         || super::transfer::handles(tool)
         || super::scene::handles(tool)
         || super::rig2d::handles(tool)
@@ -316,7 +319,9 @@ pub(crate) fn permanent_permission() -> PathBuf {
     projects_dir().join(".mcp-allow-permanent-delete")
 }
 
-pub(super) fn remote_rpc(req: Value, port: u16) -> Option<Value> {
+#[cfg(test)]
+pub(super) fn remote_rpc(req:Value,port:u16)->Option<Value>{remote_rpc_with_peer(req,port,None)}
+pub(super) fn remote_rpc_with_peer(req: Value, port: u16, peer: Option<&str>) -> Option<Value> {
     let name = req["params"]["name"].as_str().unwrap_or_default();
     if req["method"] == "tools/call"
         && name == "project_manage"
@@ -331,7 +336,7 @@ pub(super) fn remote_rpc(req: Value, port: u16) -> Option<Value> {
     {
         return req.get("id").map(|id|json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"This tool is local only."}}));
     }
-    let mut reply = rpc_response(req, port, true)?;
+    let mut reply = rpc_response(req, port, true, peer)?;
     if let Some(instructions) = reply.pointer_mut("/result/instructions") {
         *instructions = json!(format!("{EDITING_INSTRUCTIONS} Use editor_get to verify the requested project. Use project_manage trash and restore for recoverable deletion. Only delete_permanently after explicit confirmation for one trashed ID."));
     }

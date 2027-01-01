@@ -457,3 +457,43 @@ fn workspace_make_gif_from_real_pack_pngs() {
         }
     });
 }
+
+#[test]
+fn workspace_live_agent_presence_capture() {
+    crate::server::with_temporary_library(||{
+        let project=crate::server::test_mcp("project_create",json!({"title":"Collaborative workspace","width":960,"height":540,"fps":30}))["structuredContent"]["id"].as_str().unwrap().to_owned();
+        let mut tokens=Vec::new();
+        for (name,x,y) in [("Director",0.26,0.25),("Motion designer",0.55,0.43),("Sound mixer",0.38,0.81),("Editor",0.67,0.66)] {
+            let joined=crate::server::test_mcp("presence_join",json!({"name":name,"project_id":project}));
+            let token=joined["structuredContent"]["presence_token"].as_str().unwrap();
+            tokens.push(token.to_owned());
+            let moved=crate::server::test_mcp("presence_move",json!({"presence_token":token,"project_id":project,"x":x,"y":y}));
+            assert_eq!(moved["isError"],false);
+        }
+        let snapshot=crate::server::test_mcp("project_get",json!({}))["structuredContent"].clone();
+        let p:Project=serde_json::from_value(snapshot).unwrap();
+        let out=std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(PathBuf::from);
+        for size in [Vec2::new(360.,780.),Vec2::new(1280.,800.)] {
+            let mut app=MotionApp::default();let mut capture=Capture::new(size);
+            app.workspace_theme=theme::WorkspaceTheme::Exocore;
+            app.theme_mode=theme::ThemeMode::Dark;
+            app.apply_theme(&capture.ctx);
+            app.page=ProjectPage::Editor;
+            app.editor=Some(EditorState::new(p.clone(),None));
+            // Exercise Android's separate-process read-only view packet too.
+            let bridge=crate::server::poll_view(json!({"presence_request":{},"editor":{"project_id":project},"busy":true})).unwrap();
+            assert_eq!(bridge["presence"]["agents"].as_array().unwrap().len(),4);
+            crate::server::presence::sync_display(&bridge["presence"]);
+            app.remote.reused_port=Some(20343);
+            let shot=out.as_ref().map(|path|path.join(format!("live-agent-cursors-{}.jpg",size.x as u32)));
+            for _ in 0..3{capture.render(&mut app,false,vec![],None);}
+            let labels=capture.render(&mut app,false,vec![],shot.as_deref());
+            for name in ["Director","Motion designer","Sound mixer","Editor"]{
+                assert!(labels.iter().any(|(s,_)|s==name),"Missing visible cursor name {name}");
+            }
+            assert_eq!(app.editor.as_ref().unwrap().project.id,p.id);
+        }
+        assert_eq!(crate::server::test_mcp("project_get",json!({}))["structuredContent"],serde_json::to_value(&p).unwrap());
+        for token in tokens{crate::server::test_mcp("presence_leave",json!({"presence_token":token}));}
+    });
+}

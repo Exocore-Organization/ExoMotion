@@ -3051,6 +3051,16 @@ impl MotionApp {
     }
 
     fn editor_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context, dt: f32) {
+        let rect=root_ui.max_rect().intersect(ctx.content_rect());
+        self.editor_ui_inner(root_ui,ctx,dt);
+        if self.page==ProjectPage::Editor {
+            if let Some(state)=&self.editor {
+                crate::server::presence::paint(ctx,rect,&state.project.id,self.remote.reused_port.is_some());
+            }
+        }
+    }
+
+    fn editor_ui_inner(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context, dt: f32) {
         let Some(state) = self.editor.as_mut() else {
             self.page = ProjectPage::Home;
             return;

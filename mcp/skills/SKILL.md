@@ -71,3 +71,15 @@ Send each ready native layer or scene edit immediately, then use the actual retu
 
 ## Online voice-over
 If the user specifically authorizes ElevenLabs dialogue, read `skill_read` topic `elevenlabs`. Discover enabled saved profiles, verify included quota, and use the exact current project ID. Never request or transmit API keys in MCP, switch keys automatically, or regenerate a saved asset.
+
+### Optional live collaboration presence
+When the user wants visible agent cursors, call `presence_join` with a short
+role name and the exact active project ID, and use `presence_move` with
+normalized x/y coordinates when pointing to a particular editor location.
+Each agent owns its own token; never share tokens or impersonate another
+agent. Normal editing calls commit immediately and update the corresponding
+session's activity pointer. Use the existing WS/WSS connection or
+HTTP/HTTPS MCP session header, or pass the private token as
+`params._meta.exomotionPresence` for stateless HTTP. Call `presence_leave`
+when finished. Presence is only a viewer overlay, not mouse input, editing,
+or exported media.

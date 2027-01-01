@@ -20,6 +20,7 @@ mod skills;
 #[cfg(any(target_os = "android", test))]
 pub(crate) use library::placeholder;
 mod live;
+pub(crate) mod presence;
 pub(crate) mod tunnel;
 
 #[cfg(target_os = "android")]
@@ -553,6 +554,7 @@ fn tool_catalog() -> Value {
     list.as_array_mut().unwrap().extend(custom_fx::tools());
     list.as_array_mut().unwrap().extend(templates::tools());
     list.as_array_mut().unwrap().extend(voice::tools());
+    list.as_array_mut().unwrap().extend(presence::tools());
     for tool in list.as_array_mut().unwrap() {
         if tool["name"].as_str().is_some_and(active_id_guarded) {
             tool["inputSchema"]["properties"]["project_id"] = json!({"type":"string","description":"Optional exact active project ID. Always send for resumed project edits; mismatches are rejected."});
@@ -594,7 +596,9 @@ fn guide(port: u16) -> String {
             tool["inputSchema"]
         )
         .unwrap();
-        if custom_fx::handles(name) {
+        if presence::handles(name) {
+            writeln!(guide,"{}\n",json!({"name":name,"arguments":presence::example(name)})).unwrap();
+        } else if custom_fx::handles(name) {
             writeln!(
                 guide,
                 "{}\n",
@@ -1391,10 +1395,10 @@ pub fn run_stdio() -> std::io::Result<()> {
 }
 
 fn rpc(request: Value, port: u16) -> Option<Value> {
-    rpc_response(request, port, false)
+    rpc_response(request, port, false, None)
 }
 
-fn rpc_response(request: Value, port: u16, remote: bool) -> Option<Value> {
+fn rpc_response(request: Value, port: u16, remote: bool, session: Option<&str>) -> Option<Value> {
     let id = request.get("id").cloned();
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
     let params = &request["params"];
@@ -1432,7 +1436,15 @@ fn rpc_response(request: Value, port: u16, remote: bool) -> Option<Value> {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let response = live::run(name, args);
+            let peer=params.pointer("/_meta/exomotionPresence").and_then(Value::as_str).or(session);
+            let response = if presence::handles(name) {
+                presence::call(name,args,peer,remote)
+            } else {
+                presence::observe(peer,remote,name,args,false);
+                let result=live::run(name,args);
+                if result.is_ok(){presence::observe(peer,remote,name,args,true);}
+                result
+            };
             let response = if remote {
                 tunnel::client_result(name, response)
             } else {
@@ -1714,7 +1726,7 @@ fn serve_request<S: Read + Write>(
         route = private_route;
         if !matches!(
             (method, route),
-            ("POST", "/mcp" | "/mcp/")
+            ("POST" | "DELETE", "/mcp" | "/mcp/")
                 | (
                     "GET",
                     "/mcp/docs"
@@ -1962,23 +1974,42 @@ fn serve_request<S: Read + Write>(
             "application/json",
             &tool_catalog().to_string().into_bytes(),
         ),
+        ("DELETE", "/mcp" | "/mcp/") => {
+            let key=headers.lines().find_map(|line|{
+                let (name,value)=line.split_once(':')?;
+                name.eq_ignore_ascii_case("mcp-session-id").then(||value.trim())
+            });
+            if let Some(key)=key.filter(|key|presence::exists(key,gateway.is_some())){
+                presence::remove(key,gateway.is_some());
+                respond(&mut stream,"204 No Content","text/plain",b"")
+            }else{respond(&mut stream,"404 Not Found","text/plain",b"Unknown or expired presence session")}
+        },
         ("POST", "/mcp") | ("POST", "/mcp/") => {
             let parsed = serde_json::from_slice::<Value>(body);
+            let remote=gateway.is_some();
+            let http_session=headers.lines().find_map(|line|{
+                let (key,value)=line.split_once(':')?;
+                key.eq_ignore_ascii_case("mcp-session-id").then(||value.trim())
+            }).filter(|key|presence::exists(key,remote));
+            let created=parsed.as_ref().ok().filter(|r|r["method"]=="initialize"&&r.get("id").is_some())
+                .and_then(|r|presence::join(remote,r["params"]["clientInfo"]["name"].as_str().unwrap_or("")).ok());
+            let peer=created.as_deref().or(http_session);
             let response = match parsed {
-                Ok(request) if gateway.is_some() => tunnel::remote_rpc(request,port),
-                Ok(request) => rpc(request,port),
+                Ok(request) if remote => tunnel::remote_rpc_with_peer(request,port,peer),
+                Ok(request) => rpc_response(request,port,false,peer),
                 Err(error) => Some(json!({
                     "jsonrpc":"2.0", "id":null,
                     "error":{"code":-32700,"message":format!("invalid JSON: {error}")}
                 })),
             };
             if let Some(response) = response {
-                respond(
-                    &mut stream,
-                    "200 OK",
-                    "application/json",
-                    response.to_string().as_bytes(),
-                )
+                let body=response.to_string();
+                if let Some(key)=created {
+                    // Optional presence session only; old stateless clients
+                    // retain their existing editing behavior.
+                    write!(&mut stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nMcp-Session-Id: {}\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n",body.len(),key)?;
+                    stream.write_all(body.as_bytes())
+                }else{respond(&mut stream,"200 OK","application/json",body.as_bytes())}
             } else {
                 respond(&mut stream, "202 Accepted", "application/json", b"")
             }
@@ -2031,6 +2062,9 @@ fn bind_local_listener(port: u16) -> std::io::Result<TcpListener> {
 }
 
 fn serve(listener: TcpListener, port: u16, shutdown: &Arc<AtomicBool>) -> std::io::Result<()> {
+    struct Cleanup;
+    impl Drop for Cleanup {fn drop(&mut self){presence::clear_scope(false);}}
+    let _cleanup=Cleanup;
     let address = listener.local_addr()?;
     eprintln!("ExoMotion MCP listening on http://{address}/mcp");
     let mut waiting = live::Waiters::default();

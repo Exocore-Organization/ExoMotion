@@ -524,6 +524,11 @@ fn mcp_all_tools_over_http() {
     super::sprites::exercise(&mut tool);
     super::world_scroll::exercise(&mut tool);
     super::sky::exercise(&mut tool);
+    let agent=tool("presence_join",json!({"name":"QA","project_id":restored["id"]}));
+    let token=&agent["presence_token"];
+    tool("presence_move",json!({"presence_token":token,"project_id":restored["id"],"x":0.42,"y":0.64}));
+    assert_eq!(tool("presence_list",json!({"project_id":restored["id"]}))["agents"].as_array().unwrap().len(),1);
+    tool("presence_leave",json!({"presence_token":token}));
     let expected: BTreeSet<_> = catalog
         .as_array()
         .unwrap()

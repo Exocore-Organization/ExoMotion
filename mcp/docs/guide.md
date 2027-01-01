@@ -507,3 +507,37 @@ Resolve an existing exact project and layer first; placeholders below stand for 
 {"name":"sprite_playback_set","arguments":{"project_id":"$PROJECT","layer_id":"$GIF","playback":"once","validate_only":true}}
 {"name":"template_download_status","arguments":{"id":"$TEMPLATE"}}
 ```
+
+## Live agent cursors (MCP presence)
+
+Open the editor and enable **Show live agent cursors** in its MCP connection
+panel. The colored pointers and short agent/role names are non-interactive
+editor overlays, never a layer or a part of an exported video. They work
+on the 2D and 3D editing workspace, including Android's separate MCP service.
+
+WS/WSS clients initialize normally; the persistent socket has its own
+presence identity. HTTP/HTTPS clients should keep the optional
+`Mcp-Session-Id` returned in the initialize response and send it on later
+requests. Both transports commit normal editing tools immediately. Each real
+project editing operation moves the pointer toward an illustrative tool
+region; it does not emulate OS mouse movement or clicks. For precise animated
+pointer positioning use the following tools, passing the exact active project ID:
+
+- `presence_join`: set a short role name (Director, Editor, Motion Designer).
+  Returns an opaque private `presence_token`. A stateless HTTP client can
+  use this for its own moves and pass it as `params._meta.exomotionPresence`
+  on normal tool calls. Never share that token with another agent.
+- `presence_move`: optional token plus `project_id`, normalized `x` and
+  `y` (0..1, top-left of the visible workspace) and optional short `action`.
+  Not an input automation tool; no click or layer modification.
+- `presence_list`: list the active names, colors and positions for a project;
+  no private token is included.
+- `presence_leave`: remove your pointer. HTTP clients can also DELETE their
+  session; socket disconnect removes its automatic identity.
+
+There are at most 16 transient identities per MCP server and 8 persistent
+WebSocket clients per listener; ordinary edits remain available if a cursor
+slot cannot be allocated. A pointer disappears after 35 seconds of
+inactivity; idle presence tokens expire after 120 seconds. Rejoin if
+needed. Keep private tunnel authorization enabled; WSS and HTTPS are the
+existing Cloudflare TLS-terminated endpoints, not a new public server.

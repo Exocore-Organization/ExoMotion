@@ -434,7 +434,8 @@ fn workspace_make_gif_from_real_pack_pngs() {
             capture.render(&mut app,false,vec![],shot.as_deref());
             capture.tap(&mut app,"Review frame order / name");
             let review=out.as_ref().map(|p|p.join(format!("sprite-frame-review-{}.jpg",size.x as u32)));
-            capture.render(&mut app,false,vec![],review.as_deref());
+            let review_labels=capture.render(&mut app,false,vec![],review.as_deref());
+            assert!(review_labels.iter().any(|(label,_)|label=="Create GIF"),"Create GIF must remain visible in review at {}px",size.x);
             capture.tap(&mut app,"Hide frame order / name");
             capture.tap(&mut app,"Create GIF");
             for _ in 0..240 {
@@ -462,6 +463,20 @@ fn workspace_make_gif_from_real_pack_pngs() {
 fn workspace_live_agent_presence_capture() {
     crate::server::with_temporary_library(||{
         let project=crate::server::test_mcp("project_create",json!({"title":"Collaborative workspace","width":960,"height":540,"fps":30}))["structuredContent"]["id"].as_str().unwrap().to_owned();
+        // Build a small editable editorial composition with normal MCP
+        // operations before the collaborators join. The overlay is not art.
+        let add=|name:&str,kind:&str,text:&str,pos:[f32;2],scale:[f32;2],color:[u8;4]|{
+            let layer=crate::server::test_mcp("layer_add",json!({"project_id":project,"kind":kind,"shape":"Rectangle","name":name,"text":text,"color":color,"start_frame":0,"end_frame":120}));
+            assert_eq!(layer["isError"],false,"{layer}");
+            let id=&layer["structuredContent"]["layer"]["id"];
+            let result=crate::server::test_mcp("layer_update",json!({"project_id":project,"layer_id":id,"properties":{"position":pos,"scale":scale,"color":color}}));
+            assert_eq!(result["isError"],false,"{result}");
+        };
+        add("Midnight background","shape","",[0.5,0.5],[1.,1.],[25,36,57,255]);
+        add("Mint accent","shape","",[0.5,0.25],[0.54,0.035],[87,210,162,255]);
+        add("Live workspace","text","LIVE WORKSPACE",[0.5,0.46],[0.8,0.24],[241,246,252,255]);
+        add("Exocore session","text","EXOCORE / COLLABORATION",[0.5,0.68],[0.63,0.12],[100,180,240,255]);
+        let before=crate::server::test_mcp("project_get",json!({}))["structuredContent"].clone();
         let mut tokens=Vec::new();
         for (name,x,y) in [("Director",0.26,0.25),("Motion designer",0.55,0.43),("Sound mixer",0.38,0.81),("Editor",0.67,0.66)] {
             let joined=crate::server::test_mcp("presence_join",json!({"name":name,"project_id":project}));
@@ -471,6 +486,7 @@ fn workspace_live_agent_presence_capture() {
             assert_eq!(moved["isError"],false);
         }
         let snapshot=crate::server::test_mcp("project_get",json!({}))["structuredContent"].clone();
+        assert_eq!(snapshot,before,"presence must not alter project bytes");
         let p:Project=serde_json::from_value(snapshot).unwrap();
         let out=std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(PathBuf::from);
         for size in [Vec2::new(360.,780.),Vec2::new(1280.,800.)] {
@@ -479,6 +495,7 @@ fn workspace_live_agent_presence_capture() {
             app.theme_mode=theme::ThemeMode::Dark;
             app.apply_theme(&capture.ctx);
             app.page=ProjectPage::Editor;
+            app.project_name=p.title.clone();
             app.editor=Some(EditorState::new(p.clone(),None));
             // Exercise Android's separate-process read-only view packet too.
             let bridge=crate::server::poll_view(json!({"presence_request":{},"editor":{"project_id":project},"busy":true})).unwrap();

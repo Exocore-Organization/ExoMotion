@@ -1248,6 +1248,15 @@ impl Packs {
         }
         ui.add_space(5.);
         if !in_3d { self.frame_builder(ui,&id,&version,busy); }
+        // Review is a dedicated sequence panel. Do not render the unrelated
+        // search/filter/grid below it: on short phones those controls forced
+        // the fixed Create GIF button below the screen.
+        if self.selecting_frames && self.review_frames && !in_3d {
+            self.status_line(ui,busy);
+            ui.add_space((ui.available_height()-68.).max(0.));
+            return self.create_footer(ui,&id,busy);
+        }
+
         ui.add_space(5.);
         egui::Frame::new()
             .fill(p.input_bg)

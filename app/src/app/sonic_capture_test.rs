@@ -514,3 +514,148 @@ fn workspace_live_agent_presence_capture() {
         for token in tokens{crate::server::test_mcp("presence_leave",json!({"presence_token":token}));}
     });
 }
+
+/// Record the actual portrait editor while independent MCP clients make real
+/// layer changes. No painted/fake timeline, no manually animated cursors.
+#[test]
+fn workspace_live_multi_agent_recording() {
+    let Some(out)=std::env::var_os("EXO_LIVE_RECORDING").map(PathBuf::from) else{return;};
+    std::fs::create_dir_all(&out).unwrap();
+    use std::{io::{Read,Write},net::{TcpListener,TcpStream},sync::{atomic::{AtomicBool,AtomicUsize,Ordering},Arc},time::{Duration,Instant}};
+    use tungstenite::{Message,WebSocket};
+    fn http(port:u16,method:&str,body:&str,session:&str)->String {
+        let mut stream=TcpStream::connect(("127.0.0.1",port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let session=if session.is_empty(){String::new()}else{format!("Mcp-Session-Id: {session}\r\n")};
+        write!(stream,"{method} /mcp HTTP/1.1\r\nHost: localhost:{port}\r\n{session}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let mut reply=String::new(); stream.read_to_string(&mut reply).unwrap();reply
+    }
+    enum Agent { Ws(Box<WebSocket<TcpStream>>), Http(u16,String) }
+    impl Agent {
+        fn new(port:u16,name:&str,ws:bool)->Self{
+            let init=json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":name,"version":"qa"}}});
+            if ws{
+                let stream=TcpStream::connect(("127.0.0.1",port)).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+                let (mut socket,_)=tungstenite::client(format!("ws://127.0.0.1:{port}/mcp/ws"),stream).unwrap();
+                socket.send(Message::Text(init.to_string().into())).unwrap();
+                let v:Value=serde_json::from_str(socket.read().unwrap().into_text().unwrap().as_str()).unwrap();
+                assert_eq!(v["id"],1);Self::Ws(Box::new(socket))
+            }else{
+                let reply=http(port,"POST",&init.to_string(),"");
+                let key=reply.lines().find_map(|l|l.strip_prefix("Mcp-Session-Id: ")).unwrap().to_owned();
+                Self::Http(port,key)
+            }
+        }
+        fn call(&mut self,name:&str,args:Value)->Value{
+            let rpc=json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}});
+            let raw=match self{
+                Self::Ws(socket)=>{socket.send(Message::Text(rpc.to_string().into())).unwrap();socket.read().unwrap().into_text().unwrap().to_string()},
+                Self::Http(port,key)=>http(*port,"POST",&rpc.to_string(),key).split_once("\r\n\r\n").unwrap().1.to_owned(),
+            };
+            let v:Value=serde_json::from_str(&raw).unwrap();assert_eq!(v["result"]["isError"],false,"{name}: {v}");
+            v["result"]["structuredContent"].clone()
+        }
+        fn leave(self){match self{
+            Self::Ws(mut socket)=>{let _=socket.close(None);},
+            Self::Http(port,key)=>{let _=http(port,"DELETE","",&key);}
+        }}
+    }
+    crate::server::with_temporary_library(||{
+        let port=TcpListener::bind(("127.0.0.1",0)).unwrap().local_addr().unwrap().port();
+        let server=crate::server::EmbeddedServer::start(port).unwrap();
+        let initial=crate::server::test_mcp("project_create",json!({"title":"ExoMotion / Live Studio","width":960,"height":540,"fps":30}));
+        assert_eq!(initial["isError"],false);
+        let project=initial["structuredContent"]["id"].as_str().unwrap().to_owned();
+        let state=crate::server::snapshot(crate::server::active_project).unwrap();
+        let mut app=MotionApp::default();let mut capture=Capture::new(Vec2::new(428.,910.));
+        app.workspace_theme=theme::WorkspaceTheme::Exocore;app.theme_mode=theme::ThemeMode::Dark;
+        app.apply_theme(&capture.ctx);
+        app.install_project(&capture.ctx,state,None,"Live collaborative edit");
+        app.remote.reused_port=Some(port);
+        crate::mobile::select_exocore_view(&capture.ctx,app.editor.as_mut().unwrap(),crate::mobile::ExocoreView::Timeline);
+        capture.render(&mut app,false,vec![],None);
+        let roles=[
+            ("Director","shape","Midnight base","",[0.5,0.5],[1.,1.],[24,35,53,255]),
+            ("Colorist","shape","Horizon","",[0.5,0.19],[0.82,0.025],[70,225,174,255]),
+            ("Title","text","Heading","EXOMOTION",[0.5,0.39],[0.82,0.22],[241,247,255,255]),
+            ("Designer","text","Subheading","LIVE COLLABORATION",[0.5,0.58],[0.70,0.13],[109,197,252,255]),
+            ("Layout","shape","Status plate","",[0.5,0.81],[0.58,0.12],[41,64,86,255]),
+            ("Motion","text","Status text","12 AGENTS / ONLINE",[0.5,0.81],[0.52,0.08],[126,233,185,255]),
+            ("VFX","shape","Left marker","",[0.10,0.32],[0.025,0.09],[231,136,189,255]),
+            ("Graphics","shape","Right marker","",[0.90,0.32],[0.025,0.09],[250,193,83,255]),
+            ("Camera","shape","Lower rail","",[0.5,0.94],[0.82,0.018],[130,151,191,255]),
+            ("Editor","shape","Segment A","",[0.27,0.69],[0.12,0.024],[86,210,162,255]),
+            ("Timing","shape","Segment B","",[0.50,0.69],[0.12,0.024],[96,165,250,255]),
+            ("Producer","shape","Segment C","",[0.73,0.69],[0.12,0.024],[238,122,183,255]),
+        ];
+        let done=Arc::new(AtomicBool::new(false));let joined=Arc::new(AtomicUsize::new(0));let commits=Arc::new(AtomicUsize::new(0));
+        let origin=Instant::now(); let mut frame_times=Vec::new();let mut max_visible=0;let mut max_layers=0;
+        std::thread::scope(|scope|{
+            for (index,(role,kind,label,text,pos,scale,color)) in roles.into_iter().enumerate(){
+                let done=done.clone();let joined=joined.clone();let commits=commits.clone();let project=project.clone();
+                scope.spawn(move||{
+                    let mut client=Agent::new(port,role,index%2==0);
+                    client.call("presence_join",json!({"name":role,"project_id":project}));
+                    joined.fetch_add(1,Ordering::Relaxed);
+                    // Deliberately stagger actual edits; all independent sessions
+                    // stay connected across the entire capture.
+                    let at=origin+Duration::from_millis(1200+index as u64*620);
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                    let args=json!({"project_id":project,"kind":kind,"shape":"Rectangle","name":label,"text":text,"color":color,"start_frame":0,"end_frame":240});
+                    let layer=client.call("layer_add",args);
+                    commits.fetch_add(1,Ordering::Relaxed);
+                    let id=&layer["layer"]["id"];
+                    std::thread::sleep(Duration::from_millis(140));
+                    client.call("layer_update",json!({"project_id":project,"layer_id":id,"properties":{"position":pos,"scale":scale,"color":color}}));
+                    commits.fetch_add(1,Ordering::Relaxed);
+                    // Apply a second genuine transform change later; it drives
+                    // the cursor using the actual layer position, not animation scripts.
+                    if index>0{
+                        std::thread::sleep(Duration::from_millis(1900));
+                        let shift=if index%2==0{0.018}else{-0.018};
+                        client.call("layer_update",json!({"project_id":project,"layer_id":id,"properties":{"position":[pos[0]+shift,pos[1]]}}));
+                        commits.fetch_add(1,Ordering::Relaxed);
+                    }
+                    while !done.load(Ordering::Acquire) && origin.elapsed()<Duration::from_secs(22){std::thread::sleep(Duration::from_millis(50));}
+                    client.leave();
+                });
+            }
+            // Real application poll function: handles server wake/bridge
+            // replies, fetches actual saved project, and refreshes native UI.
+            while origin.elapsed()<Duration::from_secs(13) || (commits.load(Ordering::Relaxed)<35 && origin.elapsed()<Duration::from_secs(20)) {
+                app.poll_view(&capture.ctx);
+                let index=frame_times.len()+1;
+                let file=out.join(format!("frame-{index:04}.jpg"));
+                frame_times.push(origin.elapsed().as_secs_f64());
+                let labels=capture.render(&mut app,false,vec![],Some(&file));
+                max_visible=max_visible.max(roles.iter().filter(|role|labels.iter().any(|(s,_)|s==role.0)).count());
+                max_layers=max_layers.max(app.editor.as_ref().map_or(0,|s|s.layers.len()));
+                let next=origin+Duration::from_secs_f64(index as f64/18.);
+                std::thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+            done.store(true,Ordering::Release);
+        });
+        let elapsed=origin.elapsed().as_secs_f64();
+        let mut list=String::new();
+        for (i,t) in frame_times.iter().enumerate(){
+            let duration=frame_times.get(i+1).copied().unwrap_or(elapsed)-t;
+            list.push_str(&format!("file 'frame-{:04}.jpg'\nduration {:.6}\n",i+1,duration.max(0.001)));
+        }
+        list.push_str(&format!("file 'frame-{:04}.jpg'\n",frame_times.len()));
+        std::fs::write(out.join("frames.ffconcat"),format!("ffconcat version 1.0\n{list}")).unwrap();
+        let final_project=crate::server::active_project().unwrap();
+        let final_count=final_project.metadata["exoalign.editor.layers"].as_array().unwrap().len();
+        let report=json!({"connected_clients":joined.load(Ordering::Relaxed),"websocket_clients":6,"http_clients":6,
+            "real_edit_operations":commits.load(Ordering::Relaxed),"max_visible_named_cursors":max_visible,"max_native_visible_layers":max_layers,
+            "saved_layers":final_count,"capture_frames":frame_times.len(),"wall_clock_seconds":elapsed,
+            "mode":"native mobile portrait / real view bridge"});
+        std::fs::write(out.join("report.json"),report.to_string()).unwrap();
+        println!("LIVE RECORDING {report}");
+        assert_eq!(joined.load(Ordering::Relaxed),12);
+        assert_eq!(commits.load(Ordering::Relaxed),35);
+        assert_eq!(final_count,12);assert!(max_layers>=12,"Native UI did not receive live layers");
+        assert!(max_visible>=10,"Not enough live named cursors displayed");
+        drop(server);
+    });
+}

@@ -36,6 +36,12 @@ jobs:
           cargo test --locked -p exomotion-app --lib mcp_all_tools_over_http -- --test-threads=1
           cargo test --locked -p exomotion-app --lib workspace_make_gif_from_real_pack_pngs -- --test-threads=1 --nocapture
           cargo test --locked -p exomotion-app --lib template_resources::tests -- --test-threads=1
+          mkdir -p target/gif-select-qa/live-recording
+          export EXO_LIVE_RECORDING="$PWD/target/gif-select-qa/live-recording"
+          cargo test --locked -p exomotion-app --lib workspace_live_multi_agent_recording -- --test-threads=1 --nocapture
+          ffmpeg -v error -y -f concat -safe 0 -i "$EXO_LIVE_RECORDING/frames.ffconcat" -vf "fps=24,format=yuv420p" -an -c:v libx264 -preset fast -crf 21 -movflags +faststart "$EXO_LIVE_RECORDING/ExoMotion-Live-MCP-Mobile.mp4"
+          ffprobe -v error -show_entries stream=width,height,nb_frames:format=duration -of json "$EXO_LIVE_RECORDING/ExoMotion-Live-MCP-Mobile.mp4"
+
       - name: Prepare exact native harness for local private pack QA
         run: |
           cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/gif-select-qa/build.jsonl
@@ -54,6 +60,8 @@ jobs:
           path: |
             target/gif-select-qa/exomotion-native-tests
             target/gif-select-qa/captures/*.jpg
+            target/gif-select-qa/live-recording/ExoMotion-Live-MCP-Mobile.mp4
+            target/gif-select-qa/live-recording/report.json
           if-no-files-found: warn
   arm64:
     runs-on: ubuntu-24.04

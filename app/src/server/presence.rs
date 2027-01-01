@@ -444,11 +444,32 @@ pub(super) fn observe(key: Option<&str>, remote: bool, name: &str, args: &Value,
     }
     let spread = (p.slot % 4) as f32 * 0.09;
     let row = (p.slot / 4) as f32 * 0.045;
-    let dest = match region {
-        0 => [0.23 + spread, 0.72 + row],
-        1 => [0.62 + spread, 0.31 + row],
-        2 => [0.30 + spread, 0.87 - row],
-        _ => [0.25 + spread, 0.24 + row],
+    // The location follows the real tool and phase, not a random path.
+    // Add starts near Insert, then points to the newly changed timeline.
+    // Transform completion goes toward the content region, using any
+    // actual normalized position sent by the editing client.
+    let dest = if name == "layer_add" {
+        if success {
+            [0.18 + spread, 0.65 + row]
+        } else {
+            [0.12 + spread, 0.17 + row]
+        }
+    } else if name == "layer_update" && success {
+        let pos = args["properties"]["position"].as_array();
+        let value =
+            pos.and_then(|p| Some([p.first()?.as_f64()? as f32, p.get(1)?.as_f64()? as f32]));
+        if let Some([x, y]) = value.filter(|v| v.iter().all(|n| n.is_finite())) {
+            [0.15 + 0.70 * x.clamp(0., 1.), 0.15 + 0.29 * y.clamp(0., 1.)]
+        } else {
+            [0.25 + spread, 0.35 + row]
+        }
+    } else {
+        match region {
+            0 => [0.23 + spread, 0.58 + row],
+            1 => [0.62 + spread, 0.31 + row],
+            2 => [0.30 + spread, 0.87 - row],
+            _ => [0.25 + spread, 0.24 + row],
+        }
     };
     let label = clean_label(&name.replace('_', " "), 32);
     p.move_to(
@@ -505,6 +526,7 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
         ))
         .with_clip_rect(rect);
     let font = crate::theme::font_semibold(11.);
+    let mut placed: Vec<Rect> = Vec::with_capacity(peers.len());
     for p in &peers {
         let [r, g, b] = COLORS[p.slot];
         let color = Color32::from_rgb(r, g, b);
@@ -534,13 +556,44 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
         let name =
             painter.layout_no_wrap(p.name.clone(), font.clone(), Color32::from_rgb(19, 25, 33));
         let size = name.size() + Vec2::new(12., 7.);
-        let left = (tip.x + 15.)
-            .min(rect.right() - size.x - 3.)
-            .max(rect.left() + 3.);
-        let top = (tip.y + 19.)
-            .min(rect.bottom() - size.y - 3.)
-            .max(rect.top() + 3.);
-        let badge = Rect::from_min_size(Pos2::new(left, top), size);
+        let at = |x: f32, y: f32| {
+            Rect::from_min_size(
+                Pos2::new(
+                    x.clamp(
+                        rect.left() + 3.,
+                        (rect.right() - size.x - 3.).max(rect.left() + 3.),
+                    ),
+                    y.clamp(
+                        rect.top() + 3.,
+                        (rect.bottom() - size.y - 3.).max(rect.top() + 3.),
+                    ),
+                ),
+                size,
+            )
+        };
+        let mut badge = at(tip.x + 15., tip.y + 19.);
+        for (dx, dy) in [
+            (15., 19.),
+            (-size.x - 7., 19.),
+            (15., -size.y - 4.),
+            (-size.x - 7., -size.y - 4.),
+            (15., 19. + size.y + 4.),
+            (-size.x - 7., 19. + size.y + 4.),
+            (15., -2. * size.y - 8.),
+        ] {
+            let candidate = at(tip.x + dx, tip.y + dy);
+            if placed.iter().all(|b| !b.expand(2.).intersects(candidate)) {
+                badge = candidate;
+                break;
+            }
+        }
+        placed.push(badge);
+        if badge.center().distance(tip) > 40. {
+            painter.line_segment(
+                [tip + Vec2::new(7., 9.), badge.center()],
+                Stroke::new(0.8, color),
+            );
+        }
         painter.rect_filled(badge, 5, color);
         painter.galley(badge.min + Vec2::new(6., 3.5), name, Color32::BLACK);
     }

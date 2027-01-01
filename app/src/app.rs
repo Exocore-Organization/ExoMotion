@@ -11562,8 +11562,8 @@ mod editor_checks {
             if root.join("Sonic-Packs").is_dir() { root.join("Sonic-Packs") } else { root }
         });
         let mut strips = vec![
-            ("Far hills · slow parallax".to_owned(), image::imageops::resize(&far, 640, 360, image::imageops::FilterType::Nearest), [0.5, 0.5], [1., 1.], Some(crate::world_scroll::Settings { rate: 0.08, phase: 0., tiles: 1, pixel_snap: true })),
-            ("Ground · loop strip".to_owned(), image::imageops::resize(&near, 640, 88, image::imageops::FilterType::Nearest), [0.5, 0.87], [1., 0.26], Some(crate::world_scroll::Settings { rate: 0.65, phase: 0.15, tiles: 2, pixel_snap: true })),
+            ("Far hills · slow parallax".to_owned(), image::imageops::resize(&far, 640, 360, image::imageops::FilterType::Nearest), [0.5, 0.5], [1., 1.], Some(crate::world_scroll::Settings { rate: 0.08, phase: 0., tiles: 1, pixel_snap: true, camera_extend: true })),
+            ("Ground · loop strip".to_owned(), image::imageops::resize(&near, 640, 88, image::imageops::FilterType::Nearest), [0.5, 0.87], [1., 0.26], Some(crate::world_scroll::Settings { rate: 0.65, phase: 0.15, tiles: 2, pixel_snap: true, camera_extend: true })),
         ];
         if let Some(root) = &fixture {
             let world = root.join("worlds/green-hill-sonic-1");
@@ -11574,9 +11574,9 @@ mod editor_checks {
             strips.clear();
             strips.push(("Green Hill · Sky".into(), load("sky.webp"), [0.5, 0.5], [1., 1.], None));
             for (name, rate) in [("cloud1", 0.015), ("cloud2", 0.02), ("cloud3", 0.025), ("mountain", 0.035), ("waterfall", 0.04), ("water", 0.045)] {
-                strips.push((format!("Parallax · {name}"), load(&format!("{name}.webp")), [0.5, 0.5], [1.125, 1.], Some(crate::world_scroll::Settings { rate, phase: 0., tiles: 1, pixel_snap: true })));
+                strips.push((format!("Parallax · {name}"), load(&format!("{name}.webp")), [0.5, 0.5], [1.125, 1.], Some(crate::world_scroll::Settings { rate, phase: 0., tiles: 1, pixel_snap: true, camera_extend: true })));
             }
-            strips.push(("World · seamless 768 px tile".into(), load("seamless-foreground-tile.webp"), [0.5, 0.5], [1.2, 1.], Some(crate::world_scroll::Settings { rate: 0.65, phase: 0.15, tiles: 3, pixel_snap: true })));
+            strips.push(("World · seamless 768 px tile".into(), load("seamless-foreground-tile.webp"), [0.5, 0.5], [1.2, 1.], Some(crate::world_scroll::Settings { rate: 0.65, phase: 0.15, tiles: 3, pixel_snap: true, camera_extend: true })));
             // The UI screenshot is one frame, so use the actual source GIF's first
             // image as a stationary reference pose while inspecting world settings.
             let pose = image::open(root.join("characters/sonic/animations/01-run.gif")).unwrap().into_rgba8();

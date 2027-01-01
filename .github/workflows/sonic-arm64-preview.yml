@@ -1,32 +1,107 @@
-name: ExoMotion ARM64 release preview
+name: ExoMotion separate signed ARM64 test
 on:
   push:
     branches: ["next/sonic-arm64-preview"]
   workflow_dispatch:
 permissions:
+  actions: read
   contents: read
 concurrency:
   group: sonic-arm64-preview-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  arm64-optimized:
+  signed-arm64-test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    env:
-      NDK_VERSION: 28.2.13676358
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Build optimized ARM64 release APK without the unavailable official signing key
-        run: |
-          rustup update stable
-          rustup default stable
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
-          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
-          bash scripts/package-apk.sh --setup --preview --release --unsigned-release --arch=64bit
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: ExoMotion-Sonic-ARM64-optimized-unsigned
-          path: target/dist/preview/ExoMotion-64bit-release-unsigned.apk
+          run-id: 53066743117
+          github-token: ${{ github.token }}
+          path: original
+      - name: Repackage verified release code under independent test identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          tools="$sdk/build-tools/35.0.0"
+          platform="$sdk/platforms/android-35/android.jar"
+          if [[ ! -x "$tools/apksigner" || ! -f "$platform" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          export ORIGINAL="$PWD/original/ExoMotion-64bit-release-unsigned.apk"
+          export PREVIEW_BASE="$work/base.apk"
+          export MANIFEST="$work/AndroidManifest.xml"
+          python3 - <<'PY'
+          import os, pathlib, xml.etree.ElementTree as E
+          ns='http://schemas.android.com/apk/res/android'
+          E.register_namespace('android', ns)
+          a=lambda x:'{'+ns+'}'+x
+          m=E.parse('packaging/android/AndroidManifest.xml')
+          root=m.getroot()
+          assert root.attrib['package']=='org.exocore.exomotion'
+          root.attrib['package']='org.exocore.exomotion.sonicpreview'
+          root.attrib[a('versionName')]='1.1.9-sonic-preview'
+          app=root.find('application')
+          app.attrib[a('label')]='ExoMotion Sonic Preview'
+          app.attrib[a('debuggable')]='false'
+          for p in root.findall('uses-permission'):
+              if p.attrib.get(a('name'))=='android.permission.REQUEST_INSTALL_PACKAGES':
+                  root.remove(p)
+          m.write(os.environ['MANIFEST'],encoding='utf-8',xml_declaration=True)
+          PY
+          "$tools/aapt2" compile --dir packaging/android/res -o "$work/resources.zip"
+          "$tools/aapt2" link -I "$platform" --manifest "$MANIFEST" -o "$PREVIEW_BASE" "$work/resources.zip"
+          python3 - <<'PY'
+          import os, zipfile, hashlib
+          with zipfile.ZipFile(os.environ['ORIGINAL']) as src, zipfile.ZipFile(os.environ['PREVIEW_BASE'],'a') as dst:
+              assert src.testzip() is None
+              n=0
+              for info in src.infolist():
+                  name=info.filename
+                  if name.startswith(('lib/','assets/')) or (name.startswith('classes') and name.endswith('.dex')):
+                      data=src.read(info)
+                      dst.writestr(info,data)
+                      n+=1
+              assert n>=3
+          with zipfile.ZipFile(os.environ['ORIGINAL']) as a, zipfile.ZipFile(os.environ['PREVIEW_BASE']) as b:
+              for name in a.namelist():
+                  if name.startswith(('lib/','assets/')) or (name.startswith('classes') and name.endswith('.dex')):
+                      assert hashlib.sha256(a.read(name)).digest()==hashlib.sha256(b.read(name)).digest(),name
+          print('Exact release Lua-free native payload and dex bytes preserved')
+          PY
+          "$tools/zipalign" -P 16 -f 4 "$PREVIEW_BASE" "$work/aligned.apk"
+          # One-off test identity. Never commit or upload the generated key.
+          umask 077
+          openssl rand -hex 32 > "$work/pass"
+          keytool -genkeypair -keystore "$work/test.p12" -storetype PKCS12 -storepass:file "$work/pass" -keypass:file "$work/pass" -alias sonic-preview -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=ExoMotion Sonic Preview Test"
+          keytool -exportcert -keystore "$work/test.p12" -storepass:file "$work/pass" -alias sonic-preview | sha256sum | cut -d' ' -f1 > "$work/cert.sha256"
+          mkdir -p deliver
+          apk="deliver/ExoMotion-Sonic-Preview-64bit-release-signed.apk"
+          "$tools/apksigner" -J-enable-native-access=ALL-UNNAMED sign --ks "$work/test.p12" --ks-key-alias sonic-preview --ks-pass "file:$work/pass" --out "$apk" "$work/aligned.apk"
+          "$tools/apksigner" -J-enable-native-access=ALL-UNNAMED verify --verbose --print-certs "$apk" > "$work/verified"
+          cat "$work/verified"
+          grep -F 'Verified using v3 scheme (APK Signature Scheme v3): true' "$work/verified"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $(cat "$work/cert.sha256")" "$work/verified"
+          "$tools/aapt2" dump badging "$apk" > "$work/badging"
+          grep -F "package: name='org.exocore.exomotion.sonicpreview'" "$work/badging"
+          grep -Fx "application-label:'ExoMotion Sonic Preview'" "$work/badging"
+          grep -F "launchable-activity: name='com.exomotion.EditorActivity'" "$work/badging"
+          grep -F "native-code: 'arm64-v8a'" "$work/badging"
+          ! grep -q '^application-debuggable' "$work/badging"
+          ! grep -q 'android.permission.REQUEST_INSTALL_PACKAGES' "$work/badging"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          python3 scripts/check-android-abi.py "$apk" arm64-v8a
+          unzip -tq "$apk"
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-Sonic-ARM64-signed-test
+          path: deliver/*.apk
           if-no-files-found: error

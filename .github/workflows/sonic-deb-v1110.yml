@@ -1,0 +1,44 @@
+name: ExoMotion v1.1.10 Linux amd64 test
+on:
+  push:
+    branches: ["next/sonic-deb-v1110"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sonic-deb-v1110
+  cancel-in-progress: true
+jobs:
+  amd64:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    env:
+      EXOMOTION_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config dpkg-dev xz-utils ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Build optimized Linux package
+        run: bash scripts/package-deb.sh --preview --arch=amd64
+      - name: Verify package architecture and executable dependencies
+        run: |
+          deb=$(find target/dist/preview -maxdepth 1 -name 'exomotion_*_amd64.deb' -print -quit)
+          test -n "$deb"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          test "$(dpkg-deb -f "$deb" Version)" = 1.1.10-1
+          dpkg-deb -x "$deb" target/deb-check
+          file target/deb-check/usr/bin/exomotion
+          ldd target/deb-check/usr/bin/exomotion | tee target/deb-check-ldd.txt
+          ! grep -q 'not found' target/deb-check-ldd.txt
+          sha256sum "$deb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-v1.1.10-linux-amd64
+          path: target/dist/preview/exomotion_*_amd64.deb
+          if-no-files-found: error

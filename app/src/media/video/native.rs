@@ -52,7 +52,7 @@ enum Movie {
 impl Movie {
     fn open(src: &Input) -> Result<Self, String> {
         if let Some(data) = src.uri.strip_prefix("data:image/gif;base64,") {
-            return looping::Animation::new(crate::media::raw(data)?, src.size, src.fps)
+            return looping::Animation::with_playback(crate::media::raw(data)?, src.size, src.fps, src.gif_playback)
                 .map(Self::Gif);
         }
         if src.uri.starts_with("data:image/") {

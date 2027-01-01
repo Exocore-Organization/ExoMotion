@@ -1,0 +1,41 @@
+name: Verified ready-world and native speed regression
+on:
+  push:
+    branches: ["next/world-scroll-verified-v1110"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: world-scroll-verified-v1110
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Full native editor regression suite
+        run: cargo test --locked -p exomotion-app --lib -- --test-threads=2
+      - name: Live native ready-world insertion at mobile and desktop sizes
+        run: |
+          export EXO_WORKSPACE_SCREENSHOTS="$PWD/target/world-preview/captures"
+          mkdir -p "$EXO_WORKSPACE_SCREENSHOTS"
+          cargo test --locked -p exomotion-app --lib workspace_sonic_pack_screenshots -- --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: world-preview-corrected-native-captures
+          path: target/world-preview/captures/*.jpg
+          if-no-files-found: warn

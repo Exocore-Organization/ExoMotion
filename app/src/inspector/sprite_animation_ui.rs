@@ -107,6 +107,39 @@ fn preview(ui: &mut egui::Ui, tex: &egui::TextureHandle, dim: [u32;2], d: &Draft
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
 }
 
+// Speed is a visible multiplier of the normal 12 fps sprite cycle. The
+// encoded GIF still uses the exact effective frame rate (1–60 fps).
+const NORMAL_SPRITE_FPS:u32=12;
+fn speed_ratio(d:&Draft)->f32{d.recipe.fps as f32/NORMAL_SPRITE_FPS as f32}
+fn speed_control(ui:&mut egui::Ui,d:&mut Draft){
+    let mut speed=speed_ratio(d);
+    if super::compact::parameter_ruler(ui,"Speed",&mut speed,1./NORMAL_SPRITE_FPS as f32,5.,2,"×").changed(){
+        d.recipe.fps=(speed*NORMAL_SPRITE_FPS as f32).round().clamp(1.,60.) as u32;
+    }
+    ui.horizontal_wrapped(|ui|{
+        for (fps,label) in [(6,"0.5×"),(12,"1×"),(18,"1.5×"),(24,"2×"),(36,"3×")]{
+            if ui.add_sized([48.,30.],egui::Button::selectable(d.recipe.fps==fps,label)).clicked(){d.recipe.fps=fps;}
+        }
+    });
+}
+fn loop_preview_card(ui:&mut egui::Ui,tex:&egui::TextureHandle,dim:[u32;2],d:&mut Draft){
+    let p=theme::palette();
+    egui::Frame::NONE.fill(p.surface).corner_radius(10.).inner_margin(egui::Margin::same(9)).show(ui,|ui|{
+        ui.horizontal(|ui|{
+            ui.label(egui::RichText::new("Animation preview").font(theme::font_bold(14.)).color(p.text));
+            ui.with_layout(egui::Layout::right_to_left(Align::Center),|ui|{
+                ui.label(egui::RichText::new("LOOP").font(theme::font_mono_semibold(10.)).color(p.accent));
+            });
+        });
+        if d.recipe.frames.is_empty(){
+            ui.label(egui::RichText::new("Select poses to preview a loop.").small().color(p.text_muted));
+        }else{
+            preview(ui,tex,dim,d);
+        }
+        speed_control(ui,d);
+    });
+}
+
 fn atlas(ui: &mut egui::Ui, state: &EditorState, id: &str, tex: &egui::TextureHandle,
     dim: [u32;2], d: &mut Draft) {
     let p = theme::palette();
@@ -504,7 +537,8 @@ fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
     if d.recipe.color_key.is_some(){
         ui.add(egui::Slider::new(&mut d.recipe.tolerance,0..=128).text("Key tolerance"));
     }
-    ui.add(egui::Slider::new(&mut d.recipe.fps,1..=60).text("Frames / second"));
+    speed_control(ui,d);
+    ui.collapsing("Advanced · frame rate",|ui|{ui.add(egui::Slider::new(&mut d.recipe.fps,1..=60).text("Frames / second"));});
     ui.add(egui::Slider::new(&mut d.recipe.scale,1..=8).text("Pixel scale").suffix("×"));
     ui.label("Source loop preview · key color applied when creating");
     preview(ui,&tex,dim,d);
@@ -592,7 +626,8 @@ fn picker_options(ui:&mut egui::Ui,s:&EditorState,id:&str,d:&mut Draft,dim:[u32;
     ui.label(egui::RichText::new("OUTPUT SETTINGS").font(theme::font_mono_semibold(10.)).color(p.text_muted));
     ui.label("Layer name");
     ui.text_edit_singleline(&mut d.name);
-    ui.add(egui::Slider::new(&mut d.recipe.fps,1..=60).text("Frames / second"));
+    speed_control(ui,d);
+    ui.collapsing("Advanced · frame rate",|ui|{ui.add(egui::Slider::new(&mut d.recipe.fps,1..=60).text("Frames / second"));});
     ui.add(egui::Slider::new(&mut d.recipe.scale,1..=8).text("Pixel scale").suffix("×"));
     ui.checkbox(&mut d.hide,"Hide source after adding");
     ui.checkbox(&mut d.keep_selecting,"Keep selecting after Add pose");
@@ -630,7 +665,7 @@ fn picker_footer(ui:&mut egui::Ui,s:&mut EditorState,id:&str,tex:&egui::TextureH
     let p=theme::palette();
     ui.horizontal(|ui|{
         ui.label(egui::RichText::new(format!("Sequence · {} frames",d.recipe.frames.len())).font(theme::font_bold(14.)));
-        if ui.small_button(format!("{} FPS",d.recipe.fps)).clicked(){d.picker_page=PickerPage::Options;}
+        if ui.small_button(format!("{:.2}× speed",speed_ratio(d))).clicked(){d.picker_page=PickerPage::Options;}
         if d.last_pose.as_ref().is_some_and(|id|s.active_layers().iter().any(|l|l.id==*id)){
             if ui.small_button("Open pose").clicked(){s.select_layer(d.last_pose.clone());s.tab=InspectorTab::LayerActions;return;}
         }
@@ -729,6 +764,8 @@ pub(crate) fn mobile_workspace(root:&mut egui::Ui,s:&mut EditorState)->bool{
                             ui.label("No detected sprites. Try Sheet or adjust Options.");
                         }else{candidate_browser_sized(ui,&tex,dim,&mut d,true);}
                         if d.refine{refinement(ui,&mut d,dim);}
+                        ui.add_space(7.);
+                        loop_preview_card(ui,&tex,dim,&mut d);
                     }else{
                         ui.label("Select from the sheet in Grid or Manual mode.");
                         if ui.add_sized([ui.available_width(),44.],egui::Button::new("Open sheet")).clicked(){d.picker_page=PickerPage::Sheet;}

@@ -16,3 +16,5 @@ On phones Sprite Picker is a full-screen native workspace, replacing the ordinar
 - Sprite sheet crop/order drafts are local UI state, not a live procedural character format. The committed GIF is embedded with the original project media; unhide the preserved sheet to create another selection.
 
 See [the MCP sprite guide](../mcp/skills/sprites.md).
+
+The live loop preview and Speed control use 1× = 12 fps (0.5× = 6 fps, 2× = 24 fps). Exact FPS remains available in Advanced. World Scroll speed is independent, measured in source tile cycles per second, so a stationary running character can loop against independently moving scenery.

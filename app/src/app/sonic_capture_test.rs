@@ -224,8 +224,13 @@ fn workspace_sonic_pack_screenshots() {
                     }
                 }
             }
-            if supplied.is_none() {
+            let owner_emerald = assets.iter().any(|a| a["path"]=="worlds/emerald-hill-z00a1/loop.exoworld" && a["canStageWorld"]==true);
+            if supplied.is_none() || owner_emerald {
                 capture.tap(&mut app,"Locations");
+                if owner_emerald {
+                    assert!(capture.select_folder(&mut app,"Emerald Hill · Z00A1",2),
+                        "Could not select the owner's Emerald Hill Act 1 loop preset");
+                }
                 let count=app.editor.as_ref().unwrap().layers.len();
                 capture.tap(&mut app,"Add world");
                 for _ in 0..240 {
@@ -233,11 +238,35 @@ fn workspace_sonic_pack_screenshots() {
                     if app.editor.as_ref().unwrap().layers.len()==count+2 {break;}
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
+                // The reported failure had both timeline layers but a blank
+                // canvas. Check the live editor textures BEFORE save/reopen;
+                // the standalone renderer decodes sources independently.
+                capture.render(&mut app,false,vec![],Some(&out.join(format!("{prefix}-inserted-world-{}.jpg",size.x as u32))));
                 let state=app.editor.as_mut().unwrap();
                 assert_eq!(state.layers.len(),count+2,"One tap must add the complete ready world");
                 assert!(state.layers[count].media_display.world_scroll.is_some());
+                for layer in &state.layers[count..] {
+                    assert!(layer.source.as_ref().is_some_and(|s|s.starts_with("data:image/")));
+                    if owner_emerald {
+                        assert!(layer.name.contains("Emerald Hill") && layer.name.contains("Loop-ready"));
+                        assert!(layer.source.as_ref().unwrap().starts_with("data:image/webp;base64,"));
+                    }
+                    let (texture,[w,h])=state.image_previews.get(&layer.id)
+                        .unwrap_or_else(||panic!("Inserted world layer has no native preview texture: {}",layer.name));
+                    assert!(*w>0 && *h>0);
+                    let pixels=capture.textures.get(&texture.id())
+                        .unwrap_or_else(||panic!("Preview texture was not uploaded: {}",layer.name));
+                    assert!(pixels.pixels.iter().any(|c|c.a()>0));
+                    assert!(pixels.pixels.iter().any(|c|*c!=pixels.pixels[0]),"Blank or uniform world preview");
+                }
+                println!("Ready world: both real textures uploaded to {}px native UI",size.x);
                 state.undo();
                 assert_eq!(state.layers.len(),count);
+                state.redo();
+                assert_eq!(state.layers.len(),count+2);
+                for layer in &state.layers[count..] {
+                    assert!(state.image_previews.contains_key(&layer.id),"Redo lost a ready-world preview");
+                }
             }
         }
     });

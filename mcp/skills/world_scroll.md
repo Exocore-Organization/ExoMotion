@@ -13,6 +13,9 @@ Use native world_scroll_set, then inspect world_scroll_get and actual preview fr
 
 Example far layer:
 
-    {"name":"world_scroll_set","arguments":{"project_id":"actual-id","layer_id":"hills-id","rate":0.08,"tiles":1,"pixel_snap":true}}
+```json
+{"name":"world_scroll_set","arguments":{"project_id":"$PROJECT","layer_id":"$A","rate":0.08,"tiles":1,"pixel_snap":true}}
+{"name":"world_scroll_get","arguments":{"project_id":"$PROJECT","layer_id":"$A"}}
+```
 
 Use 0.35 for mid scenery, 0.6–1.2 for ground, tuned to the specific tile width and gait. Inspect the wrap boundary; ensure sources are truly tileable. A mismatched seam will remain visible, so crop or author compatible edges. Use precise editable transform keys for scene geography or custom staged jumps. World Scroll is only a 2D image/GIF clock, not physics or a game engine. It has no external asset-fetching behavior.

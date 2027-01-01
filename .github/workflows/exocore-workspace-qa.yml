@@ -28,8 +28,8 @@ jobs:
           rustup default stable
       - name: Export actual native test executable for private local fixture checks
         run: |
-          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/sonic-test-build.jsonl
           mkdir -p target/sonic-packs-test
+          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/sonic-test-build.jsonl
           python3 - <<'PYTHON'
           import json, shutil
           paths = []

@@ -1873,7 +1873,7 @@ fn task_skills_execute_against_isolated_mcp_projects() {
             );
             ids.insert("$B", b["layer"]["id"].clone());
             let a = match skill.topic {
-                "portrait" | "sky" | "image_studio" | "sprites" => {
+                "portrait" | "sky" | "image_studio" | "sprites" | "world_scroll" => {
                     // Independent synthetic RGBA fixture; no private media or network access.
                     let image = image::RgbaImage::from_fn(96, 96, |x, y| {
                         if (28..68).contains(&x) && (18..86).contains(&y) {

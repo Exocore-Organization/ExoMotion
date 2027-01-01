@@ -2,6 +2,8 @@
 
 ExoMotion now includes a native sprite-sheet frame selector inside the selected still layer's Image Studio. It uses native Rust processing and the existing embedded GIF path, not a video render or a separate browser editor.
 
+On phones Sprite Picker is a full-screen native workspace, replacing the ordinary canvas and timeline only while selecting. Its default Poses page contains large touch cards and pagination; Sheet provides original-image selection, and Options contains detection, key and output settings. The sequence and Add pose/Create GIF controls remain fixed at the bottom. Back returns to Image Studio; desktop retains its inspector.
+
 - Auto-detect selectable sprite rectangles; known transparent grids are suggested only when interior gutters are clear and most cells hold sprites. Keep full cell bounds to retain animation origins. Tap candidates directly on the image or in a paginated pose browser; no layers are created during detection.
 - Irregular alpha/keyed sheets use connected pixel components with adjustable join gap, minimum pixels and minimum side. Solid-background key inference is approximate, can increase its reported tolerance for alternating shades, and cannot distinguish every label or decorative border. Refine boxes allows merge, split, remove, and exact replacement; grid/manual rectangles and zoom/pan remain available.
 - Ordered, repeatable frames with editable order and source-loop preview.

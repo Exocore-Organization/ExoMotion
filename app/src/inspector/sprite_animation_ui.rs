@@ -5,12 +5,16 @@ use crate::sprite_animation::detect::{self, Crop, Options};
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Mode { Detected, Grid, Manual }
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum PickerPage { Poses, Sheet, Options }
 
 #[derive(Clone)]
 struct Draft {
     rows: u32,
     cols: u32,
     mode: Mode,
+    picker_page: PickerPage,
+    view_controls: bool,
     detect_grid: bool,
     auto_grid: bool,
     scanned: bool,
@@ -38,7 +42,7 @@ struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
-            rows: 1, cols: 4, mode: Mode::Detected, detect_grid:false, auto_grid:true, scanned:false,
+            rows: 1, cols: 4, mode: Mode::Detected, picker_page: PickerPage::Poses, view_controls:false, detect_grid:false, auto_grid:true, scanned:false,
             candidates:vec![], join_gap:2, min_pixels:8, min_side:2, page:0, refine:false, marked:vec![],
             split_percent:50, zoom: 1., pan: [0.5,0.5],
             drag_start: None, crop: [0,0,32,32], pick_key: false,
@@ -241,39 +245,51 @@ fn choose_candidate(d:&mut Draft,i:usize){
 }
 
 fn candidate_browser(ui:&mut egui::Ui,tex:&egui::TextureHandle,dim:[u32;2],d:&mut Draft){
+    candidate_browser_sized(ui,tex,dim,d,false);
+}
+fn candidate_browser_sized(ui:&mut egui::Ui,tex:&egui::TextureHandle,dim:[u32;2],d:&mut Draft,large:bool){
     const PAGE:usize=12;
     let total=d.candidates.len();
     if total==0{return;}
     let pages=total.div_ceil(PAGE);
     d.page=d.page.min(pages-1);
     ui.horizontal_wrapped(|ui|{
-        ui.label(egui::RichText::new(format!("{} detected poses",total)).strong());
-        if ui.add_enabled(d.page>0,egui::Button::new("‹")).clicked(){d.page-=1;}
+        ui.label(egui::RichText::new(format!("{} detected poses",total)).font(theme::font_bold(if large{15.}else{12.})));
+        if ui.add_enabled(d.page>0,egui::Button::new("‹").min_size(Vec2::new(if large{38.}else{22.},if large{32.}else{18.}))).clicked(){d.page-=1;}
         ui.label(format!("{}/{}",d.page+1,pages));
-        if ui.add_enabled(d.page+1<pages,egui::Button::new("›")).clicked(){d.page+=1;}
+        if ui.add_enabled(d.page+1<pages,egui::Button::new("›").min_size(Vec2::new(if large{38.}else{22.},if large{32.}else{18.}))).clicked(){d.page+=1;}
     });
     // A fixed-size page avoids hundreds of GPU widgets or generated layers.
     let start=d.page*PAGE;
     let end=(start+PAGE).min(total);
-    let columns=((ui.available_width()/70.).floor() as usize).clamp(2,6);
-    let width=((ui.available_width()-(columns-1) as f32*4.)/columns as f32).max(24.);
+    let columns=if large{((ui.available_width()/85.).floor() as usize).clamp(2,4)}else{((ui.available_width()/70.).floor() as usize).clamp(2,6)};
+    let gap=if large{8.}else{4.};
+    let height=if large{90.}else{64.};
+    let width=((ui.available_width()-(columns-1) as f32*gap)/columns as f32).max(24.);
     let p=theme::palette();
     let mut picked=None;
     for batch in (start..end).collect::<Vec<_>>().chunks(columns){
         ui.horizontal(|ui|{
-            ui.spacing_mut().item_spacing.x=4.;
+            ui.spacing_mut().item_spacing.x=gap;
             for &i in batch{
                 let crop=d.candidates[i];
-                let (r,response)=ui.allocate_exact_size(Vec2::new(width,64.),Sense::click());
+                let (r,response)=ui.allocate_exact_size(Vec2::new(width,height),Sense::click());
+                response.widget_info(||egui::WidgetInfo::labeled(egui::Role::Button,true,format!("Pose {}",i+1)));
                 if response.clicked(){picked=Some(i);}
                 let selected=d.marked.contains(&i)||d.recipe.frames.contains(&crop);
-                ui.painter().rect_filled(r,4.,if selected{p.nav_active_bg}else{p.surface});
-                if selected{ui.painter().rect_stroke(r,4.,Stroke::new(1.,p.accent),egui::StrokeKind::Inside);}
-                let image_box=Rect::from_min_size(r.min+Vec2::splat(3.),Vec2::new((width-6.).max(1.),46.));
+                ui.painter().rect_filled(r,if large{9.}else{4.},if selected{p.nav_active_bg}else{p.surface});
+                if selected{ui.painter().rect_stroke(r,if large{9.}else{4.},Stroke::new(if large{1.7}else{1.},p.accent),egui::StrokeKind::Inside);}
+                let image_box=Rect::from_min_size(r.min+Vec2::splat(if large{6.}else{3.}),Vec2::new((width-if large{12.}else{6.}).max(1.),height-if large{26.}else{18.}));
                 let factor=(image_box.width()/crop[2] as f32).min(image_box.height()/crop[3] as f32);
                 let fit=Rect::from_center_size(image_box.center(),Vec2::new(crop[2] as f32,crop[3] as f32)*factor);
                 ui.painter().image(tex.id(),fit,uv_rect(crop,dim),Color32::WHITE);
-                ui.painter().text(r.center_bottom()-Vec2::Y*7.,Align2::CENTER_CENTER,format!("#{}",i+1),theme::font_medium(10.),p.text);
+                ui.painter().text(r.center_bottom()-Vec2::Y*if large{10.}else{7.},Align2::CENTER_CENTER,format!("#{}",i+1),theme::font_medium(if large{12.}else{10.}),p.text);
+                if large&&selected{
+                    let n=d.recipe.frames.iter().filter(|f|**f==crop).count();
+                    let badge=Rect::from_min_size(r.min+Vec2::new(5.,5.),Vec2::splat(17.));
+                    ui.painter().rect_filled(badge,5.,p.accent);
+                    ui.painter().text(badge.center(),Align2::CENTER_CENTER,if n>0{n.to_string()}else{"✓".into()},theme::font_bold(10.),p.accent_text);
+                }
             }
         });
     }
@@ -353,6 +369,16 @@ fn add_pose(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft)->bool{
             }
             true
         }
+        Err(e)=>{d.feedback=e;s.status=Some(d.feedback.clone());false}
+    }
+}
+
+fn create_gif(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft)->bool{
+    let result=sprite_animation::source(s,id)
+        .and_then(|image|sprite_animation::encode(&image,&d.recipe))
+        .and_then(|out|sprite_animation::insert(ui.ctx(),s,id,&d.name,out,d.hide));
+    match result{
+        Ok(_)=>{s.tab=InspectorTab::LayerActions;d.feedback="GIF layer created".into();true}
         Err(e)=>{d.feedback=e;s.status=Some(d.feedback.clone());false}
     }
 }
@@ -490,15 +516,243 @@ fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
     if ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Create looping GIF layer").min_size(Vec2::new(ui.available_width(),36.))).clicked(){
         // Synchronously bounded to 16M total output pixels and 20MiB media;
         // input and output are verified before timeline insertion.
-        let result=sprite_animation::source(s,id)
-            .and_then(|image|sprite_animation::encode(&image,&d.recipe))
-            .and_then(|out|sprite_animation::insert(ui.ctx(),s,id,&d.name,out,d.hide));
-        match result{
-            Ok(_)=>{s.tab=InspectorTab::LayerActions;d.feedback="GIF layer created".into();}
-            Err(e)=>{d.feedback=e; s.status=Some(d.feedback.clone());}
-        }
+        create_gif(ui,s,id,d);
     }
     if !d.feedback.is_empty(){ui.label(&d.feedback);}
+}
+
+/// True mobile picker workspace. It replaces the ordinary preview, timeline
+/// and properties column only while the atlas selector itself is open.
+pub(crate) fn workspace_active(ctx:&egui::Context,s:&EditorState)->bool{
+    if s.tab!=InspectorTab::ImageStudio||!s.inspector_open{return false;}
+    let Some(id)=s.selected_layer.as_ref()else{return false;};
+    let key=egui::Id::new(("sprite-animator",&s.project.id,id));
+    ctx.data(|data|data.get_temp::<bool>(key)).unwrap_or(false)
+}
+
+fn picker_tabs(ui:&mut egui::Ui,d:&mut Draft){
+    let p=theme::palette();
+    let width=((ui.available_width()-8.)/3.).max(44.);
+    ui.horizontal(|ui|{
+        ui.spacing_mut().item_spacing.x=4.;
+        for (page,title) in [(PickerPage::Poses,"Poses"),(PickerPage::Sheet,"Sheet"),(PickerPage::Options,"Options")]{
+            let active=d.picker_page==page;
+            let button=egui::Button::new(egui::RichText::new(title).font(theme::font_medium(13.))
+                .color(if active{p.accent}else{p.text}))
+                .fill(if active{p.nav_active_bg}else{p.surface}).corner_radius(7.);
+            if ui.add_sized([width,39.],button).clicked(){d.picker_page=page;}
+        }
+    });
+}
+
+fn picker_options(ui:&mut egui::Ui,s:&EditorState,id:&str,d:&mut Draft,dim:[u32;2]){
+    let p=theme::palette();
+    ui.label(egui::RichText::new("SPRITE DETECTION").font(theme::font_mono_semibold(10.)).color(p.text_muted));
+    ui.horizontal_wrapped(|ui|{
+        for (mode,label) in [(Mode::Detected,"Auto detect"),(Mode::Grid,"Grid"),(Mode::Manual,"Manual crop")]{
+            if ui.add_sized([90.,32.],egui::Button::selectable(d.mode==mode,label)).clicked(){
+                d.mode=mode;
+                if mode!=Mode::Detected{d.picker_page=PickerPage::Sheet;}
+            }
+        }
+    });
+    if d.mode==Mode::Detected{
+        if ui.checkbox(&mut d.detect_grid,"Keep grid cell anchors").changed(){d.auto_grid=false;}
+        if !d.detect_grid{
+            ui.add(egui::Slider::new(&mut d.join_gap,0..=16).text("Join gap"));
+            ui.add(egui::DragValue::new(&mut d.min_pixels).range(1..=10000).prefix("Minimum pixels "));
+            ui.add(egui::DragValue::new(&mut d.min_side).range(1..=128).prefix("Minimum crop side "));
+        }
+    }
+    if d.mode==Mode::Grid || (d.mode==Mode::Detected&&d.detect_grid){
+        ui.horizontal(|ui|{
+            ui.add(egui::DragValue::new(&mut d.cols).range(1..=dim[0].min(128)).prefix("Columns "));
+            ui.add(egui::DragValue::new(&mut d.rows).range(1..=dim[1].min(128)).prefix("Rows "));
+        });
+    }
+    ui.horizontal_wrapped(|ui|{
+        if ui.button("Pick background color").clicked(){d.pick_key=true;d.picker_page=PickerPage::Sheet;}
+        if let Some(rgb)=d.recipe.color_key{
+            let (r,_)=ui.allocate_exact_size(Vec2::splat(28.),Sense::hover());
+            ui.painter().rect_filled(r,4.,Color32::from_rgb(rgb[0],rgb[1],rgb[2]));
+            if ui.button("Clear key").clicked(){d.recipe.color_key=None;d.pick_key=false;}
+        }
+    });
+    if d.recipe.color_key.is_some(){ui.add(egui::Slider::new(&mut d.recipe.tolerance,0..=128).text("Key tolerance"));}
+    if d.mode==Mode::Detected {
+        if ui.add_sized([ui.available_width(),40.],egui::Button::new("Refresh detection")).clicked(){
+            scan(s,id,d);d.picker_page=PickerPage::Poses;
+        }
+        if ui.checkbox(&mut d.refine,"Refine candidate boxes").changed(){
+            d.marked.clear();
+            if d.refine{d.picker_page=PickerPage::Sheet;}
+        }
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("OUTPUT SETTINGS").font(theme::font_mono_semibold(10.)).color(p.text_muted));
+    ui.label("Layer name");
+    ui.text_edit_singleline(&mut d.name);
+    ui.add(egui::Slider::new(&mut d.recipe.fps,1..=60).text("Frames / second"));
+    ui.add(egui::Slider::new(&mut d.recipe.scale,1..=8).text("Pixel scale").suffix("×"));
+    ui.checkbox(&mut d.hide,"Hide source after adding");
+    ui.checkbox(&mut d.keep_selecting,"Keep selecting after Add pose");
+}
+
+fn picker_sheet(ui:&mut egui::Ui,s:&EditorState,id:&str,tex:&egui::TextureHandle,dim:[u32;2],d:&mut Draft){
+    ui.horizontal_wrapped(|ui|{
+        if ui.add_sized([90.,32.],egui::Button::selectable(d.view_controls,"View controls")).clicked(){d.view_controls=!d.view_controls;}
+        if d.mode==Mode::Detected{
+            if ui.add_sized([88.,32.],egui::Button::selectable(d.refine,"Refine boxes")).clicked(){d.refine=!d.refine;d.marked.clear();}
+        }
+        if d.pick_key{ui.label("Tap the background");}
+        else if d.mode==Mode::Manual{ui.label("Drag a crop");}
+        else{ui.label("Tap a sprite");}
+    });
+    if d.view_controls{
+        ui.add(egui::Slider::new(&mut d.zoom,1.0..=12.0).text("Zoom"));
+        ui.add(egui::Slider::new(&mut d.pan[0],0.0..=1.0).text("Pan X"));
+        ui.add(egui::Slider::new(&mut d.pan[1],0.0..=1.0).text("Pan Y"));
+    }
+    atlas(ui,s,id,tex,dim,d);
+    if d.mode==Mode::Manual{
+        ui.label("Exact source pixel crop:");
+        crop_fields(ui,d,dim);
+        if ui.button("Add this rectangle").clicked(){
+            let crop=d.crop;
+            if valid_crop(crop,dim){append(d,crop);}
+            else{d.feedback="Crop lies outside source image.".into();}
+        }
+    }
+    if d.mode==Mode::Detected{refinement(ui,d,dim);}
+}
+
+fn picker_footer(ui:&mut egui::Ui,s:&mut EditorState,id:&str,tex:&egui::TextureHandle,dim:[u32;2],d:&mut Draft){
+    let p=theme::palette();
+    ui.horizontal(|ui|{
+        ui.label(egui::RichText::new(format!("Sequence · {} frames",d.recipe.frames.len())).font(theme::font_bold(14.)));
+        if ui.small_button(format!("{} FPS",d.recipe.fps)).clicked(){d.picker_page=PickerPage::Options;}
+        if d.last_pose.as_ref().is_some_and(|id|s.active_layers().iter().any(|l|l.id==*id)){
+            if ui.small_button("Open pose").clicked(){s.select_layer(d.last_pose.clone());s.tab=InspectorTab::LayerActions;return;}
+        }
+    });
+    if d.recipe.frames.is_empty(){
+        let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width(),54.),Sense::hover());
+        ui.painter().rect_filled(rect,7.,p.surface);
+        ui.painter().text(rect.center(),Align2::CENTER_CENTER,"Tap poses to build a sequence",theme::font_medium(12.),p.text_muted);
+    }else{
+        egui::ScrollArea::horizontal().id_salt("sprite-full-order").show(ui,|ui|{
+            ui.horizontal(|ui|{
+                for (i,&crop) in d.recipe.frames.iter().enumerate(){
+                    let (r,res)=ui.allocate_exact_size(Vec2::new(54.,55.),Sense::click());
+                    if res.clicked(){d.selected=i;}
+                    ui.painter().rect_filled(r,6.,if i==d.selected{p.nav_active_bg}else{p.surface});
+                    if i==d.selected{ui.painter().rect_stroke(r,6.,Stroke::new(1.5,p.accent),egui::StrokeKind::Inside);}
+                    let box_r=Rect::from_min_size(r.min+Vec2::splat(3.),Vec2::new(48.,36.));
+                    let scale=(box_r.width()/crop[2] as f32).min(box_r.height()/crop[3] as f32);
+                    let fit=Rect::from_center_size(box_r.center(),Vec2::new(crop[2] as f32,crop[3] as f32)*scale);
+                    ui.painter().image(tex.id(),fit,uv_rect(crop,dim),Color32::WHITE);
+                    ui.painter().text(r.center_bottom()-Vec2::Y*8.,Align2::CENTER_CENTER,format!("{}",i+1),theme::font_medium(10.),p.text);
+                }
+            });
+        });
+        d.selected=d.selected.min(d.recipe.frames.len()-1);
+        ui.horizontal_wrapped(|ui|{
+            if ui.add_enabled(d.selected>0,egui::Button::new("‹ Move").min_size(Vec2::new(54.,28.))).clicked(){
+                d.recipe.frames.swap(d.selected,d.selected-1);d.selected-=1;
+            }
+            if ui.add_enabled(d.selected+1<d.recipe.frames.len(),egui::Button::new("Move ›").min_size(Vec2::new(54.,28.))).clicked(){
+                d.recipe.frames.swap(d.selected,d.selected+1);d.selected+=1;
+            }
+            if ui.add_sized([56.,28.],egui::Button::new("Remove")).clicked(){
+                d.recipe.frames.remove(d.selected);d.selected=d.selected.min(d.recipe.frames.len().saturating_sub(1));
+            }
+            if ui.add_sized([50.,28.],egui::Button::new("Clear")).clicked(){d.recipe.frames.clear();d.selected=0;}
+        });
+    }
+    ui.horizontal(|ui|{
+        ui.checkbox(&mut d.keep_selecting,"Keep selecting");
+        if d.feedback.starts_with("Pose added"){ui.label(egui::RichText::new("Pose added").small().color(p.accent));}
+    });
+    let enabled=!d.recipe.frames.is_empty();
+    let width=((ui.available_width()-6.)/2.).max(48.);
+    let mut pose=false;let mut gif=false;
+    ui.horizontal(|ui|{
+        ui.spacing_mut().item_spacing.x=6.;
+        pose=ui.add_enabled_ui(enabled,|ui|ui.add_sized([width,42.],egui::Button::new(egui::RichText::new("Add pose").font(theme::font_bold(14.)).color(p.accent)).fill(p.nav_active_bg).corner_radius(9.))).inner.clicked();
+        gif=ui.add_enabled_ui(enabled,|ui|ui.add_sized([width,42.],egui::Button::new(egui::RichText::new("Create GIF").font(theme::font_bold(14.)).color(p.accent_text)).fill(p.accent).corner_radius(9.))).inner.clicked();
+    });
+    if pose{add_pose(ui,s,id,d);}
+    if gif{create_gif(ui,s,id,d);}
+}
+
+pub(crate) fn mobile_workspace(root:&mut egui::Ui,s:&mut EditorState)->bool{
+    if !workspace_active(root.ctx(),s){return false;}
+    let Some(id)=s.selected_layer.clone()else{return false;};
+    let key=egui::Id::new(("sprite-animator",&s.project.id,&id));
+    let draft_key=key.with("draft");
+    let mut d=root.ctx().data(|data|data.get_temp::<Draft>(draft_key)).unwrap_or_default();
+    let p=theme::palette();
+    let area=root.available_rect_before_wrap();
+    root.painter_at(area).rect_filled(area,0.,p.outer);
+    s.playing=false;
+    let mut back=root.ctx().input(|i|i.key_pressed(egui::Key::Escape)||i.key_pressed(egui::Key::BrowserBack))&&!root.ctx().egui_wants_keyboard_input();
+    if back{root.ctx().data_mut(|data|data.insert_temp(key,false));return true;}
+    let Some((tex,dim))=s.image_previews.get(&id).cloned()else{
+        if root.button("‹ Image tools").clicked(){root.ctx().data_mut(|data|data.insert_temp(key,false));}
+        root.label("Preparing sprite sheet…");
+        return true;
+    };
+    if d.mode==Mode::Detected&&!d.scanned{scan(s,&id,&mut d);}
+    let footer_height=if area.width()<350.{236.}else{214.};
+    let split=(area.bottom()-footer_height).max(area.top()+95.);
+    let body=Rect::from_min_max(area.min,Pos2::new(area.right(),split));
+    let foot=Rect::from_min_max(Pos2::new(area.left(),split),area.max);
+    root.scope_builder(egui::UiBuilder::new().max_rect(body.shrink2(Vec2::new(12.,8.))),|ui|{
+        ui.set_clip_rect(body.intersect(ui.clip_rect()));
+        ui.set_width((body.width()-24.).max(32.));
+        ui.horizontal(|ui|{
+            back=ui.add_sized([100.,38.],egui::Button::new("‹ Image tools").corner_radius(8.)).clicked();
+            ui.label(egui::RichText::new("Sprite Picker").font(theme::font_bold(19.)).color(p.text));
+        });
+        let source=s.selected().map(|l|l.name.as_str()).unwrap_or("Sprite sheet");
+        ui.label(egui::RichText::new(format!("{source} · {} × {} px",dim[0],dim[1])).small().color(p.text_muted));
+        picker_tabs(ui,&mut d);
+        ui.add_space(5.);
+        let height=ui.available_height().max(10.);
+        egui::ScrollArea::vertical().id_salt(("sprite-picker-page",d.picker_page as u8))
+            .max_height(height).auto_shrink([false,false]).show(ui,|ui|{
+            match d.picker_page{
+                PickerPage::Poses=>{
+                    if d.mode==Mode::Detected{
+                        ui.label(egui::RichText::new("Tap a sprite to add it to the sequence").small().color(p.text_muted));
+                        if d.candidates.is_empty(){
+                            ui.label("No detected sprites. Try Sheet or adjust Options.");
+                        }else{candidate_browser_sized(ui,&tex,dim,&mut d,true);}
+                        if d.refine{refinement(ui,&mut d,dim);}
+                    }else{
+                        ui.label("Select from the sheet in Grid or Manual mode.");
+                        if ui.add_sized([ui.available_width(),44.],egui::Button::new("Open sheet")).clicked(){d.picker_page=PickerPage::Sheet;}
+                    }
+                }
+                PickerPage::Sheet=>picker_sheet(ui,s,&id,&tex,dim,&mut d),
+                PickerPage::Options=>picker_options(ui,s,&id,&mut d,dim),
+            }
+            if !d.feedback.is_empty(){ui.label(egui::RichText::new(&d.feedback).small().color(p.text_muted));}
+        });
+    });
+    if back {
+        root.ctx().data_mut(|data|{data.insert_temp(key,false);data.insert_temp(draft_key,d);});
+        return true;
+    }
+    root.painter_at(foot).rect_filled(foot,0.,p.panel);
+    root.painter_at(foot).line_segment([foot.left_top(),foot.right_top()],Stroke::new(1.,p.border));
+    root.scope_builder(egui::UiBuilder::new().max_rect(foot.shrink2(Vec2::new(12.,8.))),|ui|{
+        ui.set_clip_rect(foot.intersect(ui.clip_rect()));
+        ui.set_width((foot.width()-24.).max(32.));
+        picker_footer(ui,s,&id,&tex,dim,&mut d);
+    });
+    root.ctx().data_mut(|data|data.insert_temp(draft_key,d));
+    true
 }
 
 /// Mount inside Image Studio so all existing platform layouts and mobile Back

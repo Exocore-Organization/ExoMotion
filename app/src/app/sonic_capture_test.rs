@@ -366,3 +366,58 @@ fn workspace_grouped_ready_world_native_add_edit_and_media() {
         }
     });
 }
+
+#[test]
+fn workspace_make_gif_from_real_pack_pngs() {
+    let Some(path)=std::env::var_os("EXOMOTION_SONIC3_FIXTURE").map(PathBuf::from) else{return;};
+    let out=std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(PathBuf::from);
+    if let Some(out)=&out {std::fs::create_dir_all(out).unwrap();}
+    crate::server::with_temporary_library(|| {
+        let row=crate::server::template_import_local_path(&path).unwrap();
+        let id=row["id"].as_str().unwrap();
+        crate::server::template_action("template_open",&json!({"id":id})).unwrap();
+        let project:Project=serde_json::from_value(crate::server::test_mcp("project_get",json!({}))["structuredContent"].clone()).unwrap();
+        for size in [Vec2::new(360.,780.),Vec2::new(1280.,800.)] {
+            let mut capture=Capture::new(size);
+            let mut app=MotionApp::default();
+            app.workspace_theme=theme::WorkspaceTheme::Exocore;
+            app.theme_mode=theme::ThemeMode::Dark;
+            app.feed.reduced=true;
+            app.apply_theme(&capture.ctx);
+            let mut state=EditorState::new(project.clone(),None);
+            let count=state.layers.len();
+            state.tab=InspectorTab::Add;
+            state.add_tab=state::AddSubTab::Packs;
+            state.inspector_open=true;
+            app.inspector_selection=state.selected_layer.clone();
+            app.editor=Some(state);
+            app.page=ProjectPage::Editor;
+            capture.tap(&mut app,"Open pack");
+            capture.tap(&mut app,"Make your own GIF");
+            capture.tap(&mut app,"Characters");
+            capture.tap(&mut app,"Select frame");
+            capture.tap(&mut app,"Select frame");
+            capture.await_label(&mut app,"2 frames selected");
+            let shot=out.as_ref().map(|p|p.join(format!("sprite-frame-selection-{}.jpg",size.x as u32)));
+            capture.render(&mut app,false,vec![],shot.as_deref());
+            capture.tap(&mut app,"Create GIF");
+            for _ in 0..240 {
+                capture.render(&mut app,false,vec![],None);
+                if app.editor.as_ref().unwrap().layers.len()==count+1 {break;}
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let state=app.editor.as_ref().unwrap();
+            assert_eq!(state.layers.len(),count+1);
+            let layer=state.selected().unwrap();
+            let source=layer.source.as_ref().unwrap();
+            assert!(source.starts_with("data:image/gif;base64,"));
+            use image::AnimationDecoder;
+            let bytes=crate::media::raw(source.split_once(',').unwrap().1).unwrap();
+            let gif=image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)).unwrap().into_frames().collect_frames().unwrap();
+            assert_eq!(gif.len(),2);
+            assert_ne!(gif[0].buffer(),gif[1].buffer());
+            let shot=out.as_ref().map(|p|p.join(format!("sprite-gif-created-{}.jpg",size.x as u32)));
+            capture.render(&mut app,false,vec![],shot.as_deref());
+        }
+    });
+}

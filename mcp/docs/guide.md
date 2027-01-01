@@ -504,5 +504,7 @@ Resolve an existing exact project and layer first; placeholders below stand for 
 {"name":"sprite_sheet_detect","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE","grid":[4,2],"min_pixels":4}}
 {"name":"sprite_pose_add","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE","rect":[0,0,32,32],"scale":2,"validate_only":true}}
 {"name":"sprite_animation_create","arguments":{"project_id":"$PROJECT","layer_id":"$IMAGE","frames":[[0,0,32,32],[32,0,32,32]],"fps":12,"scale":2,"validate_only":true}}
+{"name":"sprite_playback_get","arguments":{"project_id":"$PROJECT","layer_id":"$GIF"}}
+{"name":"sprite_playback_set","arguments":{"project_id":"$PROJECT","layer_id":"$GIF","playback":"once","validate_only":true}}
 {"name":"template_download_status","arguments":{"id":"$TEMPLATE"}}
 ```

@@ -146,7 +146,7 @@ fn workspace_sonic_pack_screenshots() {
             app.feed.template_browser.capture_installed(&capture.ctx);
             for _ in 0..4 {capture.render(&mut app,true,vec![],None);}
             let labels=capture.render(&mut app,true,vec![],Some(&out.join(format!("{prefix}-library-{}.jpg",size.x as u32))));
-            assert!(labels.iter().any(|(s,_)|s.contains("Import private ZIP")));
+            assert!(labels.iter().any(|(s,_)|s.contains("Import ZIP / Collection")));
             // Open the exact template's native project, and enter its actual
             // 2D resource shelf rather than drawing a mock UI.
             let mut state=EditorState::new(project.clone(),None);

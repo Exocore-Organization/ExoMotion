@@ -7,7 +7,7 @@ ExoMotion now includes a native sprite-sheet frame selector inside the selected 
 - Ordered, repeatable frames with editable order and source-loop preview.
 - Configurable 1–60 FPS, 1–8× nearest-neighbor scale and optional color key.
 - Bottom-center anchoring for unequal crop sizes. Uniform origin-aligned cells are best for pixel characters.
-- Add selected pose inserts a real lossless WebP still; Create GIF inserts a real looping GIF layer with native transform, duration and speed. The original sheet is preserved and hidden by default.
+- Add pose inserts one real lossless WebP still and keeps the sprite selector open by default, with the same source, candidates, page and sequence. Open pose jumps to the most recently added still, or turn off Keep selecting to exit automatically. Create GIF inserts a real looping GIF layer with native transform, duration and speed. The original sheet is preserved and hidden by default.
 - MCP sprite_sheet_inspect / sprite_sheet_detect / sprite_pose_add / sprite_animation_create (guarded by exact project IDs, validation-only option).
 - Detection supports 8 megapixels and 2048 candidates, with pre-decode dimension checks. The detector never auto-generates hundreds of timeline layers.
 - 256 frames, 1024 px max output side, 16 megapixels cumulative frame pixels, 20 MiB media limit. GIF supports binary transparency; color keying is explicit, not a neural background remover.

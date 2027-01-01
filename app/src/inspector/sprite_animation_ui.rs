@@ -31,6 +31,8 @@ struct Draft {
     selected: usize,
     name: String,
     hide: bool,
+    keep_selecting: bool,
+    last_pose: Option<String>,
     feedback: String,
 }
 impl Default for Draft {
@@ -42,7 +44,7 @@ impl Default for Draft {
             drag_start: None, crop: [0,0,32,32], pick_key: false,
             recipe: Recipe { frames: vec![], fps: 12, scale: 1,
                 color_key: None, tolerance: 12 },
-            selected: 0, name: "Sprite animation".into(), hide: true,
+            selected: 0, name: "Sprite animation".into(), hide: true, keep_selecting:true, last_pose:None,
             feedback: String::new(),
         }
     }
@@ -116,6 +118,8 @@ fn atlas(ui: &mut egui::Ui, state: &EditorState, id: &str, tex: &egui::TextureHa
     let uv = Rect::from_min_size(
         Pos2::new(d.pan[0]*(1.-visible_size.x), d.pan[1]*(1.-visible_size.y)),
         visible_size);
+    #[cfg(test)]
+    ui.ctx().data_mut(|data|data.insert_temp(egui::Id::new(("sprite-test-atlas",&state.project.id,id)),(view,uv,dim)));
     let painter = ui.painter_at(view);
     painter.rect_filled(view, 0., Color32::from_gray(32));
     painter.image(tex.id(), view, uv, Color32::WHITE);
@@ -331,7 +335,24 @@ fn add_pose(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft)->bool{
         .and_then(|image|sprite_animation::encode_pose(&image,crop,d.recipe.scale,d.recipe.color_key,d.recipe.tolerance))
         .and_then(|out|sprite_animation::insert(ui.ctx(),s,id,&name,out,d.hide));
     match result{
-        Ok(_)=>{s.tab=InspectorTab::LayerActions;d.feedback="Pose layer created".into();true}
+        Ok(pose)=>{
+            d.last_pose=Some(pose);
+            if d.keep_selecting {
+                // Selecting a layer is separate from its timeline visibility.
+                // Keep the original hidden (if requested) but selected for
+                // the native atlas inspector. The same Draft key/sequence
+                // remains valid; each explicit Add click inserts one layer.
+                s.select_layer(Some(id.to_owned()));
+                s.tab=InspectorTab::ImageStudio;
+                s.inspector_open=true;
+                d.feedback="Pose added. Keep selecting, or open the latest pose.".into();
+                s.status=Some(d.feedback.clone());
+            } else {
+                s.tab=InspectorTab::LayerActions;
+                d.feedback="Pose layer created".into();
+            }
+            true
+        }
         Err(e)=>{d.feedback=e;s.status=Some(d.feedback.clone());false}
     }
 }
@@ -384,10 +405,21 @@ fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
     ui.label(format!("{} × {} px",dim[0],dim[1]));
     atlas(ui,s,id,&tex,dim,d);
     let mut quick_pose=false;
+    let mut open_pose=false;
+    let can_open_pose=d.last_pose.as_ref().is_some_and(|id|s.active_layers().iter().any(|l|l.id==*id));
     ui.horizontal_wrapped(|ui|{
         ui.label(format!("{} chosen",d.recipe.frames.len()));
         quick_pose=ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Add pose")).clicked();
+        if can_open_pose {
+            open_pose=ui.button("Open pose").clicked();
+        }
     });
+    ui.checkbox(&mut d.keep_selecting,"Keep selecting after Add pose");
+    if open_pose {
+        s.select_layer(d.last_pose.clone());
+        s.tab=InspectorTab::LayerActions;
+        return;
+    }
     if quick_pose && add_pose(ui,s,id,d){return;}
     if d.mode==Mode::Manual{
         ui.label("Exact source pixel crop:");
@@ -642,5 +674,106 @@ mod tests{
         let view=Rect::from_min_size(Pos2::ZERO,Vec2::splat(100.));
         let uv=Rect::from_min_max(Pos2::new(0.25,0.25),Pos2::new(0.75,0.75));
         assert_eq!(source_pos(Pos2::new(50.,50.),view,uv,[200,100]),[100,50]);
+    }
+
+    #[test]
+    fn workspace_sprite_picker_repeated_pose_clicks_keep_source_and_draft(){
+        use image::{AnimationDecoder,Rgba,RgbaImage};
+        let ctx=egui::Context::default();
+        theme::apply(&ctx);
+        let project=exomotion_shared::project::Project::new("picker-test","Picker test",96,64,
+            exomotion_shared::project::FrameRate{numerator:30,denominator:1});
+        let mut state=EditorState::new(project,None);
+        let pixels=RgbaImage::from_fn(64,32,|x,y|{
+            if !(5..27).contains(&y)||!(5..27).contains(&(x%32)){Rgba([0,0,0,0])}
+            else if x<32{Rgba([250,20,10,255])}else{Rgba([15,40,240,255])}
+        });
+        let mut bytes=std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(pixels).write_to(&mut bytes,image::ImageFormat::Png).unwrap();
+        let asset=crate::media::Asset::read("Two poses.png",bytes.into_inner()).unwrap();
+        let mut d=Draft::default();d.detect_grid=true;d.cols=2;d.rows=1;
+        seed_capture(&ctx,&mut state,asset,d);
+        let source=state.selected_layer.clone().unwrap();
+        let source_uri=state.selected().unwrap().source.clone();
+        let key=egui::Id::new(("sprite-animator",&state.project.id,&source)).with("draft");
+        let atlas_key=egui::Id::new(("sprite-test-atlas",&state.project.id,source.as_str()));
+        let mut ticks=0;
+        let mut draw=|s:&mut EditorState,events:Vec<egui::Event>|{
+            ticks+=1;
+            let output=ctx.run_ui(egui::RawInput{
+                screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(390.,1200.))),
+                time:Some(ticks as f64*0.2),events,..Default::default()
+            },|ui|{assert!(draw_if_open(ui,s));});
+            let labels=output.shapes.iter().filter_map(|sh|match &sh.shape{
+                egui::Shape::Text(t)=>{
+                    let r=Rect::from_min_size(t.pos,t.galley.size());
+                    r.intersects(sh.clip_rect).then_some((t.galley.text().to_string(),r.center()))
+                },_=>None,
+            }).collect::<Vec<_>>();
+            output.drop_without_applying_deltas();
+            labels
+        };
+        let click=|draw:&mut dyn FnMut(&mut EditorState,Vec<egui::Event>)->Vec<(String,Pos2)>,s:&mut EditorState,pos:Pos2|{
+            for pressed in [true,false]{
+                draw(s,vec![egui::Event::PointerMoved(pos),egui::Event::PointerButton{
+                    pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE
+                }]);
+            }
+        };
+        let label=|rows:Vec<(String,Pos2)>,name:&str|rows.into_iter().find(|(v,_)|v==name)
+            .unwrap_or_else(||panic!("Missing native sprite control: {name}")).1;
+        let atlas_pos=|crop:Crop|{
+            let (view,uv,dim)=ctx.data(|d|d.get_temp::<(Rect,Rect,[u32;2])>(atlas_key)).unwrap();
+            screen_rect(uv_rect(crop,dim),uv,view).center()
+        };
+        let a=[0,0,32,32];let b=[32,0,32,32];
+        let mut created=Vec::new();
+        for (index,crop) in [a,b].into_iter().enumerate(){
+            draw(&mut state,vec![]);
+            click(&mut draw,&mut state,atlas_pos(crop));
+            assert_eq!(state.active_layers().len(),index+1,"Selection itself creates no layer");
+            let add=label(draw(&mut state,vec![]),"Add pose");
+            click(&mut draw,&mut state,add);
+            assert_eq!(state.active_layers().len(),index+2,"Exactly one layer per Add click");
+            assert_eq!(state.selected_layer.as_deref(),Some(source.as_str()));
+            assert_eq!(state.tab,InspectorTab::ImageStudio);
+            let source_layer=state.selected().unwrap();
+            assert!(!source_layer.visible);assert_eq!(source_layer.source,source_uri);
+            let saved=ctx.data(|d|d.get_temp::<Draft>(key)).unwrap();
+            assert_eq!(saved.candidates,vec![a,b]);
+            assert_eq!(saved.recipe.frames.len(),index+1);
+            assert_eq!(saved.recipe.frames[index],crop);
+            assert_eq!(saved.page,0);
+            let id=saved.last_pose.unwrap();
+            let result=state.active_layers().iter().find(|l|l.id==id).unwrap();
+            let (_,payload)=result.source.as_ref().unwrap().split_once(',').unwrap();
+            let im=crate::media::decode_image(&crate::media::raw(payload).unwrap()).unwrap().into_rgba8();
+            assert_eq!(im.get_pixel(16,16).0,if index==0{[250,20,10,255]}else{[15,40,240,255]});
+            created.push(id);
+        }
+        assert_ne!(created[0],created[1]);
+        // Explicit Open pose temporarily exits, reselecting the sheet
+        // restores its draft instead of losing already chosen frame order.
+        let open=label(draw(&mut state,vec![]),"Open pose");
+        click(&mut draw,&mut state,open);
+        assert_eq!(state.selected_layer.as_ref(),Some(&created[1]));
+        assert_eq!(state.tab,InspectorTab::LayerActions);
+        state.select_layer(Some(source.clone()));state.tab=InspectorTab::ImageStudio;
+        draw(&mut state,vec![]);
+        click(&mut draw,&mut state,atlas_pos(a)); // deliberately repeat first pose
+        let saved=ctx.data(|d|d.get_temp::<Draft>(key)).unwrap();
+        assert_eq!(saved.recipe.frames,vec![a,b,a]);
+        assert_eq!(state.active_layers().len(),3);
+        let create=label(draw(&mut state,vec![]),"Create looping GIF layer");
+        click(&mut draw,&mut state,create);
+        assert_eq!(state.active_layers().len(),4);
+        let (_,payload)=state.selected().unwrap().source.as_ref().unwrap().split_once(',').unwrap();
+        let decoded=image::codecs::gif::GifDecoder::new(std::io::Cursor::new(crate::media::raw(payload).unwrap())).unwrap()
+            .into_frames().collect_frames().unwrap();
+        assert_eq!(decoded.len(),3);
+        assert_eq!(decoded[0].buffer().get_pixel(16,16),decoded[2].buffer().get_pixel(16,16));
+        let original=state.active_layers().iter().find(|l|l.id==source).unwrap();
+        assert_eq!(original.source,source_uri);
+        assert!(created.iter().all(|id|state.active_layers().iter().any(|l|l.id==*id)));
     }
 }

@@ -10,7 +10,7 @@ The sprite compiler creates a real embedded GIF media layer from **source pixels
 4. Tap a selected thumbnail and use Earlier/Later or Remove frame to refine. Repeat any frame to create a hold. Preview the selection.
 5. Preserve source alpha, or pick the sheet's exact background color and set a small tolerance. GIF supports binary alpha, so do not use this compiler for semitransparent painterly animations. Use appropriate source art.
 6. Choose 1–60 FPS and nearest-neighbor scale 1–8×. The compiler bottom-center aligns different rectangle sizes on a common transparent canvas. For more precise anchor control, use uniformly sized cells prepared with an intentional shared sprite origin.
-7. Add selected pose creates a real still WebP media layer. Create looping GIF layer compiles the ordered frames. The original sheet remains editable and hidden by default; unhide it to change the selection and generate another animation.
+7. Add pose creates one real still WebP media layer. Keep selecting is enabled by default, retaining the selected hidden source sheet, candidate page and ordered sequence for more pose insertions. Open pose jumps to the last inserted pose; turn off Keep selecting to exit after insertion. Create looping GIF layer compiles the ordered frames, including deliberate repeats. The original sheet remains editable and hidden by default.
 8. Adjust its ordinary layer Speed, position, scale, duration and transforms. The native GIF renderer repeats for the layer's duration. Keep a running sprite's anchor stationary while independently moving background and ground. Use character rig tools for manual joint-driven battle choreography; sheet frames themselves are not automatically rigged.
 
 ## MCP

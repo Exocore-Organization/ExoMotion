@@ -3143,6 +3143,18 @@ impl MotionApp {
             }
             return;
         }
+        // Selecting dozens of 2D poses needs the whole phone viewport,
+        // not the normal canvas/timeline/properties stack. Keep the same
+        // native editor state, and return to Image Studio when the picker
+        // closes. Desktop retains its editable inspector layout.
+        if crate::mobile::stacked(ctx.content_rect().size())
+            && inspector::sprite_animation_ui::workspace_active(ctx,state)
+        {
+            state.playing=false;
+            state.preview_images.poll(ctx,&state.layers,&mut state.image_previews,
+                &mut state.preview_frames,state.dirty);
+            if inspector::sprite_animation_ui::mobile_workspace(root_ui,state){return;}
+        }
         crate::fonts::poll(ctx, state);
         crate::inspector::effect_browser::Trial::show(ctx, state);
         let editor_width = root_ui.available_width();
@@ -11403,6 +11415,19 @@ mod editor_checks {
                     assert_eq!(app.editor.as_ref().unwrap().tab,InspectorTab::ImageStudio);
                     assert!(frame.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Image tools"))),
                         "Sprite Animator page must be visible in {suffix}");
+                    if suffix=="mobile" {
+                        let visible=frame.shapes.iter().filter_map(|sh|match &sh.shape{
+                            egui::Shape::Text(t)=>{
+                                let rect=egui::Rect::from_min_size(t.pos,t.galley.size());
+                                (rect.intersects(sh.clip_rect)&&screen.contains(rect.center())).then_some(t.galley.text().to_owned())
+                            },_=>None
+                        }).collect::<Vec<_>>();
+                        for title in ["Sprite Picker","Add pose","Create GIF"]{
+                            assert!(visible.iter().any(|v|v==title),"{title} must be visible without scrolling: {visible:?}");
+                        }
+                        assert!(visible.iter().any(|v|v.starts_with('#')),"Detected pose cards must be visible");
+                        assert!(!visible.iter().any(|v|v=="Timeline"||v=="Canvas"),"Full picker must replace editor chrome");
+                    }
                     let meshes=ctx.tessellate(frame.shapes.clone(),frame.pixels_per_point);
                     assert!(meshes.iter().all(|m|match &m.primitive{
                         egui::epaint::Primitive::Mesh(mesh)=>mesh.is_valid()&&mesh.vertices.iter().all(|v|v.pos.is_finite()),_=>true

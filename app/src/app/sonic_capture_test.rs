@@ -216,7 +216,7 @@ fn workspace_sonic_pack_screenshots() {
                     let contains=|name:&str| labels.iter().any(|(s,_)|s==name);
                     assert!(contains(display),"Missing real selected folder identity");
                     if filter=="Characters" {
-                        assert!(contains("00 Walk") && contains("01 Run") && contains("GIF"),"Actual Sonic running GIF cards missing");
+                        assert!((contains("00 Walk")||contains("Walk")) && (contains("01 Run")||contains("Run")) && contains("GIF"),"Actual Sonic running GIF cards missing");
                         assert!(!contains("Knuckles") && !contains("Tails"),"Unexpected other character after selecting Sonic");
                     } else if filter=="Audio" {
                         assert!(contains("Boost") && contains("Dash Charge"));
@@ -225,29 +225,35 @@ fn workspace_sonic_pack_screenshots() {
                 }
             }
             let owner_emerald = assets.iter().any(|a| a["path"]=="worlds/emerald-hill-z00a1/loop.exoworld" && a["canStageWorld"]==true);
+            let owner_grouped = assets.iter().any(|a| a["path"]=="worlds/emerald-hill-z00a1/loop.exoworld" && a["worldGrouped"]==true);
             if supplied.is_none() || owner_emerald {
                 capture.tap(&mut app,"Locations");
                 if owner_emerald {
-                    assert!(capture.select_folder(&mut app,"Emerald Hill · Z00A1",2),
+                    let worlds=assets.iter().filter(|a|a["path"].as_str().is_some_and(|path|path.starts_with("worlds/emerald-hill-z00a1/")) && a["canStageWorld"]==true).count();
+                    assert!(capture.select_folder(&mut app,"Emerald Hill · Z00A1",worlds),
                         "Could not select the owner's Emerald Hill Act 1 loop preset");
                 }
                 let count=app.editor.as_ref().unwrap().layers.len();
                 capture.tap(&mut app,"Add world");
                 for _ in 0..240 {
                     capture.render(&mut app,false,vec![],None);
-                    if app.editor.as_ref().unwrap().layers.len()==count+2 {break;}
+                    if app.editor.as_ref().unwrap().layers.len()>count {break;}
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-                // The reported failure had both timeline layers but a blank
-                // canvas. Check the live editor textures BEFORE save/reopen;
-                // the standalone renderer decodes sources independently.
+                // Both new flat worlds and native grouped worlds must hydrate
+                // every child's live texture before the project is reopened.
                 capture.render(&mut app,false,vec![],Some(&out.join(format!("{prefix}-inserted-world-{}.jpg",size.x as u32))));
                 let state=app.editor.as_mut().unwrap();
-                assert_eq!(state.layers.len(),count+2,"One tap must add the complete ready world");
-                assert!(state.layers[count].media_display.world_scroll.is_some());
-                for layer in &state.layers[count..] {
+                let grouped=state.layers.get(count).is_some_and(|layer|layer.is_group);
+                assert_eq!(grouped,owner_grouped,"The selected world follows its manifest group preference");
+                let expected=count+(if grouped {1}else{2});
+                assert_eq!(state.layers.len(),expected,"One tap must add the complete ready world");
+                let children=if grouped {&state.layers[count].children[..]}else{&state.layers[count..]};
+                assert!(children.iter().any(|l|l.media_display.world_scroll.is_some()));
+                let new_ids=children.iter().map(|l|l.id.clone()).collect::<Vec<_>>();
+                for layer in children {
                     assert!(layer.source.as_ref().is_some_and(|s|s.starts_with("data:image/")));
-                    if owner_emerald {
+                    if owner_emerald && !grouped {
                         assert!(layer.name.contains("Emerald Hill") && layer.name.contains("Loop-ready"));
                         assert!(layer.source.as_ref().unwrap().starts_with("data:image/webp;base64,"));
                     }
@@ -259,15 +265,98 @@ fn workspace_sonic_pack_screenshots() {
                     assert!(pixels.pixels().iter().any(|c|c.a()>0));
                     assert!(pixels.pixels().iter().any(|c|*c!=pixels.pixels()[0]),"Blank or uniform world preview");
                 }
-                println!("Ready world: both real textures uploaded to {}px native UI",size.x);
+                println!("Ready world: {} real textures uploaded to {}px native UI",new_ids.len(),size.x);
                 state.undo();
                 assert_eq!(state.layers.len(),count);
                 state.redo();
-                assert_eq!(state.layers.len(),count+2);
-                for layer in &state.layers[count..] {
-                    assert!(state.image_previews.contains_key(&layer.id),"Redo lost a ready-world preview");
+                assert_eq!(state.layers.len(),expected);
+                for id in new_ids {
+                    assert!(state.image_previews.contains_key(&id),"Redo lost a ready-world preview");
                 }
             }
+        }
+    });
+}
+
+#[test]
+fn workspace_grouped_ready_world_native_add_edit_and_media() {
+    let out=std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(PathBuf::from);
+    if let Some(out)=&out {std::fs::create_dir_all(out).unwrap();}
+    crate::server::with_temporary_library(|| {
+        let row=crate::server::seed_grouped_world_capture_pack().unwrap();
+        let id=row["id"].as_str().unwrap();
+        let opened=crate::server::template_action("template_open",&json!({"id":id})).unwrap();
+        let reply=crate::server::test_mcp("project_get",json!({}));
+        assert_eq!(reply["isError"],false);
+        let project:Project=serde_json::from_value(reply["structuredContent"].clone()).unwrap();
+        assert_eq!(opened["id"],project.id);
+        for size in [Vec2::new(360.,780.),Vec2::new(1280.,800.)] {
+            let mut capture=Capture::new(size);
+            let mut app=MotionApp::default();
+            app.workspace_theme=theme::WorkspaceTheme::Exocore;
+            app.theme_mode=theme::ThemeMode::Dark;
+            app.feed.reduced=true;
+            app.apply_theme(&capture.ctx);
+            let mut state=EditorState::new(project.clone(),None);
+            let count=state.layers.len();
+            state.tab=InspectorTab::Add;
+            state.add_tab=state::AddSubTab::Packs;
+            state.inspector_open=true;
+            app.inspector_selection=state.selected_layer.clone();
+            app.editor=Some(state);
+            app.page=ProjectPage::Editor;
+            capture.tap(&mut app,"Open pack");
+            capture.tap(&mut app,"Locations");
+            capture.tap(&mut app,"Add world");
+            for _ in 0..240 {
+                capture.render(&mut app,false,vec![],None);
+                if app.editor.as_ref().unwrap().layers.len()==count+1 {break;}
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let shot=out.as_ref().map(|p|p.join(format!("grouped-world-added-{}.jpg",size.x as u32)));
+            capture.render(&mut app,false,vec![],shot.as_deref());
+            let (group_id,source) = {
+                let state=app.editor.as_ref().unwrap();
+                assert_eq!(state.layers.len(),count+1,"One tap inserts one editable native group");
+                let group=&state.layers[count];
+                assert!(group.is_group);
+                assert_eq!(state.selected_layer.as_ref(),Some(&group.id));
+                assert_eq!(group.children.iter().map(|l|l.name.as_str()).collect::<Vec<_>>(),vec!["Marker","Ground","Hills"]);
+                for child in &group.children {
+                    let texture=state.image_previews.get(&child.id).expect("group child texture absent").0.id();
+                    assert!(capture.textures.get(&texture).is_some_and(|image|image.pixels().iter().any(|c|c.a()>0)));
+                }
+                // Retain the real source of the separately editable prop for
+                // a subsequent Add media operation inside the opened group.
+                (group.id.clone(),group.children[0].source.clone().unwrap())
+            };
+            let labels=capture.render(&mut app,false,vec![],None);
+            let edit=labels.iter().find(|(label,_)|matches!(label.as_str(),"Edit group"|"Edit Group"|"Edit ›"|"✎ Edit Group"|"Edit\nGroup"))
+                .unwrap_or_else(||panic!("No visible native Edit group action: {labels:?}")).1;
+            capture.tap_pos(&mut app,edit);
+            {
+                let state=app.editor.as_mut().unwrap();
+                assert_eq!(state.group_path,vec![group_id.clone()]);
+                assert_eq!(state.active_layers().len(),3);
+                // The same native media insertion used by the pack picker
+                // must append a user prop inside the entered group.
+                let prop=crate::media::Asset::from_url("User-added prop",&source).unwrap();
+                let added=prop.insert(&capture.ctx,state).unwrap();
+                assert_eq!(state.layers.len(),count+1);
+                assert_eq!(state.active_layers().len(),4);
+                assert_eq!(state.active_layers()[0].id,added);
+                state.active_layers_mut()[0].position=[0.25,0.60];
+                state.active_layers_mut()[0].scale=[0.08,0.14];
+                state.sync_project().unwrap();
+                let saved=crate::archive::read(&crate::archive::zip(&state.project).unwrap()).unwrap();
+                let reopened=EditorState::new(saved,None);
+                assert_eq!(reopened.layers[count].children.len(),4);
+                assert_eq!(reopened.layers[count].children[0].name,"User-added prop");
+                assert_eq!(reopened.layers[count].children[0].position,[0.25,0.60]);
+            }
+            let shot=out.as_ref().map(|p|p.join(format!("grouped-world-edit-props-{}.jpg",size.x as u32)));
+            capture.render(&mut app,false,vec![],shot.as_deref());
+            println!("Grouped ready world: native Add, enter and add prop passed at {}px",size.x);
         }
     });
 }

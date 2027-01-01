@@ -1,13 +1,20 @@
 //! Compact editor for the native per-layer picture clock, shared by mobile
-//! and desktop. Edits are a draft until Apply, then one undoable operation.
+//! and desktop. Presets apply immediately; custom edits use one undoable Apply.
 use super::*;
 use crate::world_scroll::{self, Settings};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpeedUnit {
+    Widths,
+    Tiles,
+}
 
 #[derive(Clone)]
 struct Draft {
     settings: Settings,
     original: Option<Settings>,
     rate_text: String,
+    unit: SpeedUnit,
 }
 impl Draft {
     fn format_rate(rate: f64) -> String {
@@ -17,21 +24,120 @@ impl Draft {
             rate.to_string()
         }
     }
+
+    fn display_rate(rate: f64) -> String {
+        if rate.abs() >= 1e5 || (rate != 0. && rate.abs() < 0.005) {
+            format!("{rate:.2e}")
+        } else {
+            format!("{rate:.2}")
+        }
+    }
+
+    fn field_rate(&self) -> f64 {
+        match self.unit {
+            SpeedUnit::Widths => self.settings.rate / f64::from(self.settings.tiles.max(1)),
+            SpeedUnit::Tiles => self.settings.rate,
+        }
+    }
+
     fn new(original: Option<Settings>) -> Self {
         let settings = original.unwrap_or_default();
-        Self { settings, original, rate_text: Self::format_rate(settings.rate) }
+        let mut draft = Self {
+            settings,
+            original,
+            rate_text: String::new(),
+            unit: SpeedUnit::Widths,
+        };
+        draft.set_rate(settings.rate);
+        draft
     }
+
     fn set_rate(&mut self, rate: f64) {
         self.settings.rate = rate;
-        self.rate_text = Self::format_rate(rate);
+        self.rate_text = Self::format_rate(self.field_rate());
     }
+
     fn parsed_rate(&self) -> Result<f64, &'static str> {
+        // Preserve the exact saved f64, including tiny and extreme values,
+        // when switching units or reapplying an unchanged field.
+        if self.rate_text == Self::format_rate(self.field_rate()) {
+            return Ok(self.settings.rate);
+        }
         let rate = self.rate_text.trim().parse::<f64>()
-            .map_err(|_| "Enter a finite speed, e.g. 24 or -125.")?;
+            .map_err(|_| "Enter a finite speed, e.g. 4 or -8.")?;
+        let rate = match self.unit {
+            SpeedUnit::Widths => rate * f64::from(self.settings.tiles.max(1)),
+            SpeedUnit::Tiles => rate,
+        };
         if !rate.is_finite() {
             return Err("Enter a finite speed (no Infinity or NaN).");
         }
         Ok(rate)
+    }
+
+    fn set_unit(&mut self, unit: SpeedUnit) -> Result<(), &'static str> {
+        let rate = self.parsed_rate()?;
+        self.unit = unit;
+        self.set_rate(rate);
+        Ok(())
+    }
+
+    fn widths_per_sec(&self) -> Result<f64, &'static str> {
+        Ok(self.parsed_rate()? / f64::from(self.settings.tiles.max(1)))
+    }
+
+    fn set_widths_per_sec(&mut self, widths: f64) -> Result<(), &'static str> {
+        let rate = widths * f64::from(self.settings.tiles.max(1));
+        if !rate.is_finite() {
+            return Err("Speed is outside the finite numeric range.");
+        }
+        self.set_rate(rate);
+        Ok(())
+    }
+
+    fn set_tiles(&mut self, tiles: u8, preserve_width_speed: bool) -> Result<(), &'static str> {
+        let rate = self.parsed_rate()?;
+        let desired = if preserve_width_speed {
+            rate / f64::from(self.settings.tiles.max(1)) * f64::from(tiles)
+        } else {
+            rate
+        };
+        if !desired.is_finite() {
+            return Err("This tile count would exceed the finite speed range.");
+        }
+        self.settings.tiles = tiles;
+        self.set_rate(desired);
+        Ok(())
+    }
+
+    fn aliases_at(&self, fps: f64) -> bool {
+        fps > 0. && self.parsed_rate().is_ok_and(|rate| rate.abs() / fps >= 0.5)
+    }
+
+    fn safer_tiles(&self, fps: f64) -> u8 {
+        let width_speed = self.widths_per_sec().unwrap_or(0.).abs();
+        if width_speed == 0. || fps <= 0. {
+            return self.settings.tiles;
+        }
+        // A conservative 0.45 tile/frame avoids the half-cycle Nyquist
+        // boundary. Never change the repeat count without explicit action.
+        let count = ((fps * 0.45 / width_speed).floor() as u8).max(1);
+        count.min(self.settings.tiles)
+    }
+}
+
+fn commit_draft(s: &mut EditorState, id: &str, draft: &mut Draft) {
+    let result = draft.parsed_rate().map_err(str::to_owned).and_then(|rate| {
+        draft.settings.rate = rate;
+        world_scroll::configure(s, id, Some(draft.settings), false)
+    });
+    match result {
+        Ok(_) => {
+            draft.original = Some(draft.settings);
+            draft.set_rate(draft.settings.rate);
+            s.status = Some("World Scroll saved. Play or scrub to review.".into());
+        }
+        Err(e) => s.status = Some(e),
     }
 }
 
@@ -72,39 +178,74 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
                     if ui.selectable_label(!rate.is_sign_negative(), "← Left").clicked() { draft.set_rate(speed); }
                     if ui.selectable_label(rate.is_sign_negative(), "Right →").clicked() { draft.set_rate(-speed); }
                 });
-                // No fixed slider ceiling. This signed numeric field accepts
-                // any finite f64, including scientific notation. Invalid text
-                // remains visible and cannot silently replace a saved rate.
-                ui.horizontal(|ui| {
-                    ui.label("Speed");
-                    let width = (ui.available_width() - 49.).max(64.);
-                    ui.add_sized([width, 34.], egui::TextEdit::singleline(&mut draft.rate_text)
-                        .id(key.with("precise-rate")).char_limit(64)
-                        .hint_text("tiles/sec"));
-                    ui.label("tiles/s");
-                });
-                let parsed = draft.parsed_rate();
-                if let Ok(rate) = parsed {
-                    draft.settings.rate = rate;
-                } else if let Err(e) = parsed {
-                    ui.label(egui::RichText::new(e).small().color(Color32::from_rgb(220, 96, 88)));
-                }
                 ui.horizontal_wrapped(|ui| {
-                    let sign = if draft.settings.rate.is_sign_negative() { -1. } else { 1. };
-                    // Fast presets scale to the composition FPS to reduce
-                    // temporal aliasing while leaving free entry unrestricted.
-                    for (name, v) in [("Still", 0.), ("Far", 0.08), ("Mid", 0.35), ("Near", 1.2),
-                        ("Fast", fps * 0.30), ("Very fast", fps * 0.45)] {
-                        if ui.small_button(name).clicked() { draft.set_rate(sign * v); }
+                    ui.label("Travel unit");
+                    if ui.selectable_label(draft.unit == SpeedUnit::Widths, "Widths/s").clicked() {
+                        if let Err(e) = draft.set_unit(SpeedUnit::Widths) { s.status = Some(e.into()); }
+                    }
+                    if ui.selectable_label(draft.unit == SpeedUnit::Tiles, "Tiles/s").clicked() {
+                        if let Err(e) = draft.set_unit(SpeedUnit::Tiles) { s.status = Some(e.into()); }
                     }
                 });
-                ui.label(egui::RichText::new("No speed cap. Positive = left; negative = right. Very high speeds may alias at the project FPS.")
-                    .small().color(p.text_muted));
-                let cfg = &mut draft.settings;
+                ui.horizontal(|ui| {
+                    ui.label("Speed");
+                    let width = (ui.available_width() - 65.).max(64.);
+                    ui.add_sized([width, 34.], egui::TextEdit::singleline(&mut draft.rate_text)
+                        .id(key.with("precise-rate")).char_limit(64)
+                        .hint_text("Signed speed"));
+                    ui.label(if draft.unit == SpeedUnit::Widths { "widths/s" } else { "tiles/s" });
+                });
+                if let Ok(rate) = draft.parsed_rate() {
+                    let widths = rate / f64::from(draft.settings.tiles.max(1));
+                    ui.label(egui::RichText::new(format!("{} layer widths/s  •  {} tile cycles/s",
+                        Draft::display_rate(widths.abs()), Draft::display_rate(rate.abs())))
+                        .small().color(p.text_muted));
+                } else if let Err(e) = draft.parsed_rate() {
+                    ui.label(egui::RichText::new(e).small().color(Color32::from_rgb(220, 96, 88)));
+                }
+                ui.label(egui::RichText::new("Quick speed · tap to apply").small().color(p.text_muted));
+                ui.horizontal_wrapped(|ui| {
+                    let sign = if draft.parsed_rate().unwrap_or(draft.settings.rate).is_sign_negative() { -1. } else { 1. };
+                    // Preset values are **layer widths per second**, not tile
+                    // cycles. Changing speed never changes the picture scale.
+                    for (name, v) in [
+                        ("Still", 0.), ("Far", 0.25), ("Mid", 0.65), ("Near", 1.2),
+                        ("Fast", 2.), ("Very fast", 4.), ("Turbo", 8.),
+                    ] {
+                        if ui.small_button(name).on_hover_text(format!("{v} layer widths/second")).clicked() {
+                            match draft.set_widths_per_sec(sign * v) {
+                                Ok(()) => { commit_draft(s, &id, &mut draft); ui.ctx().request_repaint(); }
+                                Err(e) => s.status = Some(e.into()),
+                            }
+                        }
+                    }
+                });
                 ui.horizontal(|ui| {
                     ui.label("Tiles across layer");
-                    ui.add(egui::DragValue::new(&mut cfg.tiles).range(1..=world_scroll::MAX_TILES).speed(0.1));
+                    let mut tiles = draft.settings.tiles;
+                    if ui.add(egui::DragValue::new(&mut tiles).range(1..=world_scroll::MAX_TILES).speed(0.1)).changed() {
+                        if let Err(e) = draft.set_tiles(tiles, draft.unit == SpeedUnit::Widths) { s.status = Some(e.into()); }
+                    }
                 });
+                if draft.aliases_at(fps) {
+                    ui.label(egui::RichText::new(format!("At {fps} fps, this speed crosses half a repeated tile each frame. It may look slow, still or reversed."))
+                        .small().color(Color32::from_rgb(224, 149, 73)));
+                    let safer = draft.safer_tiles(fps);
+                    if safer < draft.settings.tiles {
+                        if ui.button(format!("Reduce repeats to {safer}")).on_hover_text("Explicitly change tile size but keep the travel speed.").clicked() {
+                            match draft.set_tiles(safer, true) {
+                                Ok(()) => { commit_draft(s, &id, &mut draft); ui.ctx().request_repaint(); }
+                                Err(e) => s.status = Some(e.into()),
+                            }
+                        }
+                    } else {
+                        ui.label(egui::RichText::new("Use a lower speed or higher project FPS for visible motion.")
+                            .small().color(p.text_muted));
+                    }
+                }
+                ui.label(egui::RichText::new("Widths/s = how far the picture travels across its displayed layer. No fixed speed cap; negative = right. Changing repeats while in Widths/s keeps the travel speed.")
+                    .small().color(p.text_muted));
+                let cfg = &mut draft.settings;
                 let mut phase = cfg.phase * 100.;
                 if super::compact::parameter_ruler(ui, "Starting phase", &mut phase, 0., 100., 1, "%").changed() {
                     cfg.phase = phase / 100.;
@@ -118,14 +259,8 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
             let bw = if original.is_some() { (ui.available_width() - 6.) * 0.65 } else { ui.available_width() };
             if ui.add_sized([bw, 34.], egui::Button::new(egui::RichText::new("Apply scroll").color(p.accent).font(theme::font_bold(12.)))
                 .fill(p.nav_active_bg).stroke(Stroke::new(1., p.accent_dark))).clicked() {
-                let result = draft.parsed_rate().map_err(str::to_owned).and_then(|rate| {
-                    draft.settings.rate = rate;
-                    world_scroll::configure(s, &id, Some(draft.settings), false)
-                });
-                match result {
-                    Ok(_) => { draft.original = Some(draft.settings); s.status = Some("World Scroll saved. Play or scrub to review.".into()); ui.ctx().request_repaint(); }
-                    Err(e) => s.status = Some(e),
-                }
+                commit_draft(s, &id, &mut draft);
+                ui.ctx().request_repaint();
             }
             if original.is_some() && ui.add_sized([ui.available_width(), 34.], egui::Button::new("Remove")).clicked() {
                 match world_scroll::configure(s, &id, None, false) {
@@ -144,6 +279,7 @@ mod tests {
     #[test]
     fn world_scroll_precise_rate_field_keeps_manual_large_values() {
         let mut draft = Draft::new(None);
+        draft.set_unit(SpeedUnit::Tiles).unwrap();
         for (text, expected) in [("125.75", 125.75), ("-987654321.125", -987654321.125),
             ("1e300", 1e300), (" -1.234567890123e26 ", -1.234567890123e26)] {
             draft.rate_text = text.to_owned();
@@ -159,4 +295,101 @@ mod tests {
             assert!(draft.parsed_rate().is_err());
         }
     }
+    #[test]
+    fn world_scroll_width_speed_is_uncapped_and_keeps_repeat_count() {
+        let mut draft = Draft::new(Some(Settings {
+            rate: 0.5, tiles: 5, ..Settings::default()
+        }));
+        assert_eq!(draft.widths_per_sec().unwrap(), 0.1);
+        draft.set_widths_per_sec(4.).unwrap();
+        assert_eq!(draft.settings.tiles, 5);
+        assert_eq!(draft.parsed_rate().unwrap(), 20.);
+        assert!(draft.aliases_at(30.));
+        assert_eq!(draft.safer_tiles(30.), 3);
+        draft.set_tiles(3, true).unwrap();
+        assert_eq!(draft.settings.tiles, 3);
+        assert_eq!(draft.widths_per_sec().unwrap(), 4.);
+        assert_eq!(draft.parsed_rate().unwrap(), 12.);
+        assert!(!draft.aliases_at(30.));
+        draft.set_unit(SpeedUnit::Tiles).unwrap();
+        assert_eq!(draft.rate_text, "12");
+        draft.set_unit(SpeedUnit::Widths).unwrap();
+        assert_eq!(draft.rate_text, "4");
+        draft.rate_text = "-125.75".into();
+        assert_eq!(draft.parsed_rate().unwrap(), -377.25);
+        draft.set_tiles(6, true).unwrap();
+        assert_eq!(draft.widths_per_sec().unwrap(), -125.75);
+        assert_eq!(draft.settings.tiles, 6);
+        assert_eq!(draft.settings.rate, -754.5);
+    }
+
+    #[test]
+    fn world_scroll_width_unit_preserves_exact_existing_extreme_rate() {
+        let mut draft = Draft::new(Some(Settings {
+            rate: f64::MAX, tiles: 16, ..Settings::default()
+        }));
+        assert_eq!(draft.parsed_rate().unwrap().to_bits(), f64::MAX.to_bits());
+        draft.set_unit(SpeedUnit::Tiles).unwrap();
+        draft.set_unit(SpeedUnit::Widths).unwrap();
+        assert_eq!(draft.parsed_rate().unwrap().to_bits(), f64::MAX.to_bits());
+        assert_eq!(draft.safer_tiles(30.), 1);
+        assert!(draft.aliases_at(30.));
+    }
+
+    #[test]
+    fn world_scroll_mobile_quick_speed_button_commits_visible_travel() {
+        use exomotion_shared::project::{FrameRate, Project};
+        let mut state = EditorState::new(Project::new("speed", "Speed", 720, 405,
+            FrameRate { numerator: 30, denominator: 1 }), None);
+        let mut l = Layer::new("Ground".into(), LayerKind::Media, "media",
+            Color32::WHITE, 0., 5.);
+        l.source = Some("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVR4nGNkaPj/n4GBgYGJAQoAJRkCgp9o0gYAAAAASUVORK5CYII=".into());
+        l.media_display.world_scroll = Some(Settings { rate: 0.5, tiles: 5, ..Settings::default() });
+        let id = l.id.clone();
+        state.layers.push(l);
+        state.select_layer(Some(id.clone()));
+        state.tab = InspectorTab::WorldScroll;
+        let ctx = egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(360., 780.));
+        let mut clock = 0.;
+        let mut render = |state: &mut EditorState, events: Vec<egui::Event>| {
+            clock += 0.12;
+            let out = ctx.run_ui(egui::RawInput { screen_rect: Some(rect),
+                time: Some(clock), events, ..Default::default() }, |ui| {
+                super::super::draw(ui, state);
+            });
+            let labels = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => {
+                    let bounds = Rect::from_min_size(text.pos, text.galley.size());
+                    bounds.intersects(shape.clip_rect)
+                        .then(|| (text.galley.text().to_owned(), bounds.intersect(shape.clip_rect).center()))
+                }
+                _ => None,
+            }).collect::<Vec<_>>();
+            out.drop_without_applying_deltas();
+            labels
+        };
+        let mut tap = |state: &mut EditorState, label: &str| {
+            let labels = render(state, vec![]);
+            let pos = labels.iter().find(|(name, _)| name == label)
+                .unwrap_or_else(|| panic!("Missing native button {label}: {labels:?}")).1;
+            for pressed in [true, false] {
+                render(state, vec![egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton { pos, button: egui::PointerButton::Primary,
+                        pressed, modifiers: egui::Modifiers::NONE }]);
+            }
+            render(state, vec![]);
+        };
+        tap(&mut state, "Very fast");
+        let settings = state.layers[0].media_display.world_scroll.unwrap();
+        assert_eq!(settings.rate, 20.);
+        assert_eq!(settings.tiles, 5, "Speed alone never changes the art scale");
+        tap(&mut state, "Reduce repeats to 3");
+        let settings = state.layers[0].media_display.world_scroll.unwrap();
+        assert_eq!(settings.rate, 12.);
+        assert_eq!(settings.tiles, 3);
+        assert_eq!(settings.rate / f64::from(settings.tiles), 4.);
+    }
+
 }

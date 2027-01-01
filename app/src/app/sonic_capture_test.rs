@@ -256,8 +256,8 @@ fn workspace_sonic_pack_screenshots() {
                     assert!(*w>0 && *h>0);
                     let pixels=capture.textures.get(&texture.id())
                         .unwrap_or_else(||panic!("Preview texture was not uploaded: {}",layer.name));
-                    assert!(pixels.pixels.iter().any(|c|c.a()>0));
-                    assert!(pixels.pixels.iter().any(|c|*c!=pixels.pixels[0]),"Blank or uniform world preview");
+                    assert!(pixels.pixels().iter().any(|c|c.a()>0));
+                    assert!(pixels.pixels().iter().any(|c|*c!=pixels.pixels()[0]),"Blank or uniform world preview");
                 }
                 println!("Ready world: both real textures uploaded to {}px native UI",size.x);
                 state.undo();

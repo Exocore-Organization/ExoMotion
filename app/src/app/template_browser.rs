@@ -428,6 +428,8 @@ impl Browser {
                                     if count == 1 { "update" } else { "updates" }
                                 )
                             }
+                        } else if task.op == "template_import_local" && result["installedCount"].as_u64().is_some() {
+                            format!("{} private packs verified and installed offline.", result["installedCount"].as_u64().unwrap_or(0))
                         } else {
                             match task.op {
                                 "template_download" => {
@@ -748,7 +750,7 @@ impl Browser {
             if ui.add_enabled(self.task.is_none(), egui::Button::new("Import private folder")).clicked() {
                 self.import_private(&ctx, true);
             }
-            if ui.add_enabled(self.task.is_none(), egui::Button::new("Import private ZIP")).clicked() {
+            if ui.add_enabled(self.task.is_none(), egui::Button::new("Import ZIP / Collection")).clicked() {
                 self.import_private(&ctx, false);
             }
         });

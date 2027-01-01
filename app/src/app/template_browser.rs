@@ -603,6 +603,24 @@ impl Browser {
     }
 
     #[cfg(test)]
+    pub(super) fn capture_installed(&mut self, ctx: &egui::Context) {
+        self.rows_from(&crate::server::template_action("template_list", &json!({})).unwrap());
+        self.started = true;
+        for row in &self.rows {
+            let id = row["id"].as_str().unwrap();
+            if row["packReady"] != true || is_skill(row) {
+                continue;
+            }
+            let thumb = crate::server::template_action("template_thumbnail", &json!({"id":id})).unwrap();
+            let data = thumb["data_url"].as_str().unwrap().split_once(',').unwrap().1;
+            let image = image::load_from_memory(&STANDARD.decode(data).unwrap()).unwrap().thumbnail(480, 270).to_rgba8();
+            let tex = ctx.load_texture("Verified local pack cover", egui::ColorImage::from_rgba_unmultiplied(
+                [image.width() as usize,image.height() as usize],image.as_raw()),egui::TextureOptions::LINEAR);
+            self.thumbnails.insert(id.to_owned(),(Self::thumbnail_key(row).to_owned(),tex));
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn capture_manifest(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         self.rows = manifest["templates"]

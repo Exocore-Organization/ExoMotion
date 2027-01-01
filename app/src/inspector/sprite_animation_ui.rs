@@ -289,6 +289,116 @@ pub(super) fn draw_if_open(ui:&mut egui::Ui,s:&mut EditorState)->bool{
     true
 }
 
+/// Synthetic, original pixel-art fixture used only for native UI capture.
+/// No proprietary user media is needed on the CI runner.
+#[cfg(test)]
+pub(crate) fn capture_fixture(ctx: &egui::Context, s: &mut EditorState) {
+    use image::{Rgba, RgbaImage};
+    // Local, owner-provided source pack for actual Sonic screenshots; the
+    // hosted CI workflow never uploads or downloads proprietary artwork.
+    if let Some(path) = std::env::var_os("EXOMOTION_SONIC_PACK_FIXTURE") {
+        let base = std::path::PathBuf::from(path);
+        let exact = base.join("characters/sonic");
+        let parts = if exact.join("sprite-sheet.webp").is_file() {
+            exact
+        } else {
+            base.join("Sonic-Packs/characters/sonic")
+        };
+        let sheet = std::fs::read(parts.join("sprite-sheet.webp"))
+            .expect("locally provided Sonic sprite sheet");
+        let index: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(parts.join("sprite-index.json")).expect("local atlas index")
+        ).expect("valid local atlas index");
+        let asset = crate::media::Asset::read("Sonic · sprite sheet.webp",sheet).unwrap();
+        let cols: u32 = serde_json::from_value(index["columns"].clone()).unwrap();
+        let rows: u32 = serde_json::from_value(index["rows"].clone()).unwrap();
+        let cell: u32 = serde_json::from_value(index["cellSize"].clone()).unwrap();
+        assert_eq!([cols * cell,rows * cell],[asset.width,asset.height]);
+        let mut d = Draft::default();
+        d.cols = cols;
+        d.rows = rows;
+        d.pan = [0.5,0.10];
+        d.name = "Sonic · Fast run cycle".into();
+        d.recipe.frames = [33,34,35,36].into_iter().map(|id| {
+            let frame = index["frames"].as_array().unwrap().iter()
+                .find(|f|f["id"]==id).expect("fast run frame ID");
+            let rect: [u32;4] = serde_json::from_value(frame["cellRect"].clone()).unwrap();
+            assert_eq!(rect,grid_rect(id as u32 % cols,id as u32 / cols,cols,rows,[asset.width,asset.height]));
+            rect
+        }).collect();
+        d.recipe.fps=12;
+        d.recipe.scale=3;
+        d.selected=1;
+        seed_capture(ctx,s,asset,d);
+        return;
+    }
+    let mut sheet = RgbaImage::new(192, 96);
+    // Four poses in each row. The synthetic runner is a teal-jacket courier
+    // with an amber cap; no commercial character art is reproduced.
+    for i in 0..8u32 {
+        let ox = (i % 4) * 48;
+        let oy = (i / 4) * 48;
+        let mut block = |x: i32, y: i32, w: i32, h: i32, c: [u8; 4]| {
+            for yy in y..y+h {
+                for xx in x..x+w {
+                    if (0..48).contains(&xx) && (0..48).contains(&yy) {
+                        sheet.put_pixel(ox+xx as u32,oy+yy as u32,Rgba(c));
+                    }
+                }
+            }
+        };
+        let phase = [0,4,0,-4][(i%4) as usize];
+        let shade = [17,38,55,255];
+        let cloth = [33,181,168,255];
+        let cap = [245,166,55,255];
+        let face = [249,204,153,255];
+        let shift = (i / 4) as i32 * 2;
+        // Softly irregular silhouettes, but intentionally integer pixel edges.
+        block(13,7+shift,17,13,shade);
+        block(15,5+shift,14,7,cap);
+        block(26,10+shift,9,3,cap);
+        block(22,11+shift,8,8,face);
+        block(27,12+shift,2,2,shade);
+        block(15,20+shift,15,14,shade);
+        block(17,21+shift,12,10,cloth);
+        block(10+phase,23+shift,9,5,cloth);
+        block(8+phase,25+shift,5,4,face);
+        block(26-phase,25+shift,7,4,shade);
+        block(32-phase,27+shift,4,4,face);
+        block(17+phase,32+shift,5,8,shade);
+        block(25-phase,32+shift,5,8,shade);
+        block(15+phase,40+shift,9,4,cap);
+        block(24-phase,40+shift,9,4,cap);
+        block(15+phase,44+shift,9,2,[218,230,224,255]);
+        block(24-phase,44+shift,9,2,[218,230,224,255]);
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(sheet)
+        .write_to(&mut bytes,image::ImageFormat::Png).unwrap();
+    let asset = crate::media::Asset::read("Courier sprite sheet.png",bytes.into_inner()).unwrap();
+    let mut d = Draft::default();
+    d.rows=2;
+    d.cols=4;
+    d.name="Courier · Run cycle".into();
+    d.recipe.frames=(0..4).map(|x|[x*48,0,48,48]).collect();
+    d.recipe.fps=12;
+    d.recipe.scale=3;
+    d.selected=1;
+    seed_capture(ctx,s,asset,d);
+}
+
+#[cfg(test)]
+fn seed_capture(ctx:&egui::Context,s:&mut EditorState,asset:crate::media::Asset,d:Draft) {
+    let id = asset.insert(ctx,s).unwrap();
+    let key = egui::Id::new(("sprite-animator",&s.project.id,&id));
+    ctx.data_mut(|data| {
+        data.insert_temp(key,true);
+        data.insert_temp(key.with("draft"),d);
+    });
+    s.tab=InspectorTab::ImageStudio;
+    s.inspector_open=true;
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

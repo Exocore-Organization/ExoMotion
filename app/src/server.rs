@@ -1220,6 +1220,10 @@ pub(crate) fn template_cached_model_open(
     templates::cached_model_open(id, path)
 }
 #[cfg(test)]
+pub(crate) fn seed_private_capture_pack() -> Result<Value, String> {
+    templates::seed_private_capture_pack()
+}
+#[cfg(test)]
 pub(crate) fn seed_resource_pack(source: &Path) -> Result<(String, Vec<String>), String> {
     templates::seed_resource_pack(source)
 }

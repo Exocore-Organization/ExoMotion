@@ -657,6 +657,17 @@ impl Packs {
             kind,
         })
     }
+    #[cfg(test)]
+    pub(super) fn capture_filter(&mut self, name: &str) {
+        self.filter = match name {
+            "Characters" => Filter::Characters,
+            "Locations" => Filter::Worlds,
+            "Audio" => Filter::Audio,
+            _ => Filter::All,
+        };
+        self.query.clear();
+    }
+
     pub(super) fn render(&mut self, ui: &mut egui::Ui, in_3d: bool, busy: bool) -> Option<Choice> {
         let p = theme::palette();
         let ctx = ui.ctx().clone();

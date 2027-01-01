@@ -1907,6 +1907,10 @@ pub(super) fn cached_model_open(
     crate::spatial::import::load_with(&[isolated], true)
 }
 #[cfg(test)]
+pub(super) fn seed_private_capture_pack() -> Result<Value, String> {
+    tests::seed_private_capture_pack_impl()
+}
+#[cfg(test)]
 pub(super) fn seed_resource_pack(source: &Path) -> Result<(String, Vec<String>), String> {
     let root = root()?;
     ensure_dir(&root)?;
@@ -2483,6 +2487,72 @@ mod tests {
             let editor=go("editor_get",json!({}));
             assert!(!editor["audio_tracks"].as_array().unwrap().is_empty());
         });
+    }
+
+    // Copyright-free geometric sample artwork for native UI CI. The real
+    // user pack can be supplied separately and is never in source control.
+    pub(super) fn seed_private_capture_pack_impl() -> Result<Value, String> {
+        let source = tempfile::tempdir().map_err(io_error)?;
+        let (mut r, mut files) = folder_fixture();
+        r.entry.id = "org.exocore.private-sprite-qa".into();
+        r.entry.folder = "Sonic-Packs-UI-Fixture".into();
+        r.entry.name = "Sonic Packs (UI fixture)".into();
+        r.entry.description = "Private 2D resource workflow test using original geometric characters, scenery, and audio.".into();
+        r.entry.author = "Exocore UI QA".into();
+        r.entry.tags = vec!["animation".into(), "skills".into(), "2d".into()];
+        let make_png = |w: u32, h: u32, art: fn(u32,u32)->[u8;4]| {
+            let img=image::RgbaImage::from_fn(w,h,|x,y| image::Rgba(art(x,y)));
+            let mut out=Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(img).write_to(&mut out,image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let landscape = |x:u32,y:u32| {
+            let hill = 85+(x%80).abs_diff(40)/3;
+            if y>hill { if y<hill+8 {[87,211,141,255]} else {[33,95,81,255]} }
+            else if (x/40)%2==0 && (24..32).contains(&y) {[210,229,245,255]}
+            else {[36,70+(y/2) as u8,115+(y/2) as u8,255]}
+        };
+        let cover=make_png(240,135,landscape);
+        let guide=b"# Private sprite UI fixture
+Original geometric test art, not game assets.
+".to_vec();
+        files.insert("thumbnail.png".into(),cover);
+        files.insert("SKILL.md".into(),guide);
+        r.entry.files = r.entry.files.iter().map(|d| descriptor(&d.path,&files[&d.path])).collect();
+        r.entry.size_bytes=r.entry.files.iter().map(|d|d.size_bytes).sum();
+        let mut gif=Vec::new();
+        {
+            let mut encoder=image::codecs::gif::GifEncoder::new(&mut gif);
+            encoder.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(io_error)?;
+            for step in [0u32,6,0,6] {
+                let image=image::RgbaImage::from_fn(64,64,|x,y| {
+                    let body=(17..47).contains(&x)&&(10..42).contains(&y);
+                    let foot=((19+step..27+step).contains(&x)||(38-step..46-step).contains(&x))&&(42..55).contains(&y);
+                    let eye=(21..28).contains(&x)&&(18..25).contains(&y)||(37..44).contains(&x)&&(18..25).contains(&y);
+                    image::Rgba(if eye {[14,34,49,255]} else if body {[223,165,80,255]} else if foot {[92,191,194,255]} else {[0,0,0,0]})
+                });
+                encoder.encode_frame(image::Frame::from_parts(image,0,0,image::Delay::from_numer_denom_ms(100,1))).map_err(io_error)?;
+            }
+        }
+        let resources=BTreeMap::from([
+            ("characters/qa/robot-run.gif".to_owned(),gif.clone()),
+            ("characters/qa/robot-walk.gif".to_owned(),gif),
+            ("worlds/qa/hills.png".to_owned(),make_png(240,135,landscape)),
+            ("props/qa/marker.png".to_owned(),make_png(64,64,|x,y| if (12..52).contains(&x)&&(12..52).contains(&y) {[244,194,96,255]} else {[0,0,0,0]})),
+            ("audio/sfx/test-tone.mp3".to_owned(),include_bytes!("tests/voice-test-tone.mp3").to_vec()),
+        ]);
+        let index=serde_json::to_vec(&json!({"schemaVersion":1,"id":r.entry.id,"version":r.entry.version,"files":resources.iter().map(|(path,data)|descriptor(path,data)).collect::<Vec<_>>() })).map_err(io_error)?;
+        r.entry.asset_index=Some(descriptor("assets.json",&index));
+        files.remove("docs/sample.md");
+        files.insert("assets.json".into(),index);
+        files.extend(resources);
+        let target=source.path().join(&r.entry.folder);
+        ensure_dir(&target)?;
+        for (path,data) in files {
+            fs::write(checked_path(&target,&path,true)?,data).map_err(io_error)?;
+        }
+        fs::write(source.path().join("exo-folder.json"),serde_json::to_vec(&json!({"schemaVersion":1,"templates":[r.entry]})).map_err(io_error)?).map_err(io_error)?;
+        import_local_path(source.path())
     }
 
     fn guide_fixture() -> (Record, Vec<u8>) {

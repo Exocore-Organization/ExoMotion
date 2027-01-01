@@ -8,7 +8,7 @@ mod rig_controls;
 pub(crate) mod sky_refine_ui;
 pub(crate) mod sky_ui;
 mod world_scroll_ui;
-mod sprite_animation_ui;
+pub(crate) mod sprite_animation_ui;
 use crate::state::{
     fill_preview_key, AddSubTab, BlendMode, BorderPosition, BorderShadowKeyframe, BorderShadowTab,
     DrawTool, EditorState, FillMediaFit, FillMode, GradientStop, GradientType, InspectorTab, Layer,

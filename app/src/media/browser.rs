@@ -193,6 +193,10 @@ impl Browser {
         false
     }
     #[cfg(test)]
+    pub(crate) fn capture_pack_filter(&mut self, name: &str) {
+        self.packs.capture_filter(name);
+    }
+    #[cfg(test)]
     pub(crate) fn clear_pack_previews_for_capture(&mut self) {
         self.packs.clear_previews_for_capture();
     }

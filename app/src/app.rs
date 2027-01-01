@@ -15,6 +15,8 @@ mod session;
 mod shortcuts;
 mod startup;
 mod template_browser;
+#[cfg(test)]
+mod sonic_capture_test;
 mod workbench;
 use crate::state::{EditorState, InspectorTab, ProjectPage};
 use crate::{inspector, state, theme, timeline, viewport, widgets};
@@ -11340,6 +11342,81 @@ mod editor_checks {
     }
 
     #[test]
+    fn workspace_sprite_animator_preview_capture() {
+        use std::{collections::HashMap, sync::Arc};
+        let folder=std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from);
+        if let Some(folder)=&folder { std::fs::create_dir_all(folder).unwrap(); }
+        // Native full editor workspaces, plus an extended mobile inspector
+        // capture showing the actual sequence and lower timing controls.
+        for (size, focused, suffix) in [
+            (Vec2::new(390.,844.),false,"mobile"),
+            (Vec2::new(1280.,800.),false,"desktop"),
+            (Vec2::new(390.,1120.),true,"sequence-panel"),
+        ] {
+            let ctx=egui::Context::default();
+            if size.x<500. {ctx.set_os(egui::os::OperatingSystem::Android);}
+            let mut app=editor();
+            app.workspace_theme=theme::WorkspaceTheme::Exocore;
+            app.theme_mode=theme::ThemeMode::Dark;
+            app.project_name="Sprite Animator · Run Cycle".into();
+            app.apply_theme(&ctx);
+            {
+                let state=app.editor.as_mut().unwrap();
+                state.layers.clear();
+                state.project.tracks.clear();
+                state.project.media.clear();
+                state.project.title=app.project_name.clone();
+                state.show_grid=false;
+                inspector::sprite_animation_ui::capture_fixture(&ctx,state);
+                app.inspector_selection=state.selected_layer.clone();
+                if size.x<500. {
+                    crate::mobile::select_exocore_view(&ctx,state,crate::mobile::ExocoreView::Properties);
+                }
+            }
+            let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,size);
+            let mut textures=HashMap::<egui::TextureId,Arc<egui::ColorImage>>::new();
+            for i in 0..6 {
+                let frame=ctx.run_ui(egui::RawInput {
+                    screen_rect:Some(screen), time:Some(i as f64*0.16), ..Default::default()
+                },|ui| {
+                    if focused {
+                        inspector::draw(ui,app.editor.as_mut().unwrap());
+                    } else {
+                        app.editor_ui(ui,&ctx,0.016);
+                    }
+                });
+                for (&id,deltas) in &frame.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(im)=&delta.image;
+                        if let Some([x,y])=delta.pos {
+                            if let Some(dst)=textures.get_mut(&id) {
+                                let dst=Arc::make_mut(dst);
+                                for j in 0..im.height(){for k in 0..im.width(){dst[(x+k,y+j)]=im[(k,j)];}}
+                            }
+                        } else {textures.insert(id,im.clone());}
+                    }
+                }
+                if i==5 {
+                    assert_eq!(app.editor.as_ref().unwrap().tab,InspectorTab::ImageStudio);
+                    assert!(frame.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text().contains("Image tools"))),
+                        "Sprite Animator page must be visible in {suffix}");
+                    let meshes=ctx.tessellate(frame.shapes.clone(),frame.pixels_per_point);
+                    assert!(meshes.iter().all(|m|match &m.primitive{
+                        egui::epaint::Primitive::Mesh(mesh)=>mesh.is_valid()&&mesh.vertices.iter().all(|v|v.pos.is_finite()),_=>true
+                    }));
+                    if let Some(folder)=&folder {
+                        let mut pixels=image::RgbaImage::new(size.x as u32,size.y as u32);
+                        exomotion_raster::compose(&mut pixels,[0,0,0,255],&meshes,&textures).unwrap();
+                        image::DynamicImage::ImageRgba8(pixels).to_rgb8()
+                            .save(folder.join(format!("sprite-animator-{suffix}.jpg"))).unwrap();
+                    }
+                }
+                frame.drop_without_applying_deltas();
+            }
+        }
+    }
+
+    #[test]
     fn workspace_native_previews() {
         use std::{collections::HashMap, sync::Arc};
         let Some(folder) = std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from) else { return; };
@@ -11409,6 +11486,149 @@ mod editor_checks {
                         frame.drop_without_applying_deltas();
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn workspace_world_scroll_native_screenshots() {
+        use base64::Engine;
+        use std::{collections::HashMap, sync::Arc};
+        let Some(folder) = std::env::var_os("EXO_WORKSPACE_SCREENSHOTS").map(std::path::PathBuf::from) else { return; };
+        std::fs::create_dir_all(&folder).unwrap();
+
+        // Original, periodic QA artwork. No game textures, references or logos.
+        let far = image::RgbaImage::from_fn(160, 90, |x, y| {
+            let a = x as f32 / 160. * std::f32::consts::TAU;
+            let ridge = (48. + 12. * a.cos() + 4. * (a * 3.).cos()) as u32;
+            let hill = (67. + 7. * (a * 2. + 0.6).cos()) as u32;
+            let sun = (x as i32 - 114).pow(2) + (y as i32 - 24).pow(2) < 11_i32.pow(2);
+            image::Rgba(if y >= hill {
+                [30, 82, 93, 255]
+            } else if y >= ridge {
+                [70, 115, 142, 255]
+            } else if sun {
+                [255, 210, 142, 255]
+            } else if y > 36 {
+                [217, 171, 155, 255]
+            } else if y > 20 {
+                [238, 194, 160, 255]
+            } else {
+                [87, 138, 171, 255]
+            })
+        });
+        let near = image::RgbaImage::from_fn(160, 22, |x, y| {
+            use image::Rgba;
+            if y < 4 {
+                Rgba(if x % 8 < 3 { [205, 199, 115, 255] } else { [123, 168, 107, 255] })
+            } else if y < 8 {
+                Rgba([55, 100, 81, 255])
+            } else if y > 13 && (x % 20 > 14 || y > 18 && x % 10 < 4) {
+                Rgba([90, 85, 89, 255])
+            } else {
+                Rgba([128, 115, 102, 255])
+            }
+        });
+        let fixture = std::env::var_os("EXOMOTION_SONIC_PACK_FIXTURE").map(|root| {
+            let root = std::path::PathBuf::from(root);
+            if root.join("Sonic-Packs").is_dir() { root.join("Sonic-Packs") } else { root }
+        });
+        let mut strips = vec![
+            ("Far hills · slow parallax".to_owned(), image::imageops::resize(&far, 640, 360, image::imageops::FilterType::Nearest), [0.5, 0.5], [1., 1.], Some(crate::world_scroll::Settings { rate: 0.08, phase: 0., tiles: 1, pixel_snap: true })),
+            ("Ground · loop strip".to_owned(), image::imageops::resize(&near, 640, 88, image::imageops::FilterType::Nearest), [0.5, 0.87], [1., 0.26], Some(crate::world_scroll::Settings { rate: 0.65, phase: 0.15, tiles: 2, pixel_snap: true })),
+        ];
+        if let Some(root) = &fixture {
+            let world = root.join("worlds/green-hill-sonic-1");
+            let load = |name: &str| {
+                let im = image::open(world.join(name)).unwrap().into_rgba8();
+                image::imageops::resize(&im, im.width() / 3, im.height() / 3, image::imageops::FilterType::Nearest)
+            };
+            strips.clear();
+            strips.push(("Green Hill · Sky".into(), load("sky.webp"), [0.5, 0.5], [1., 1.], None));
+            for (name, rate) in [("cloud1", 0.015), ("cloud2", 0.02), ("cloud3", 0.025), ("mountain", 0.035), ("waterfall", 0.04), ("water", 0.045)] {
+                strips.push((format!("Parallax · {name}"), load(&format!("{name}.webp")), [0.5, 0.5], [1.125, 1.], Some(crate::world_scroll::Settings { rate, phase: 0., tiles: 1, pixel_snap: true })));
+            }
+            strips.push(("World · seamless 768 px tile".into(), load("seamless-foreground-tile.webp"), [0.5, 0.5], [1.2, 1.], Some(crate::world_scroll::Settings { rate: 0.65, phase: 0.15, tiles: 3, pixel_snap: true })));
+            // The UI screenshot is one frame, so use the actual source GIF's first
+            // image as a stationary reference pose while inspecting world settings.
+            let pose = image::open(root.join("characters/sonic/animations/01-run.gif")).unwrap().into_rgba8();
+            strips.push(("Sonic · run reference pose".into(), pose, [0.39, 0.623], [0.19, 246. / 720.], None));
+        }
+        for size in [Vec2::new(390., 844.), Vec2::new(1280., 800.)] {
+            let ctx = egui::Context::default();
+            if size.x < 500. { ctx.set_os(egui::os::OperatingSystem::Android); }
+            let mut app = editor();
+            app.workspace_theme = theme::WorkspaceTheme::Exocore;
+            app.theme_mode = theme::ThemeMode::Dark;
+            app.apply_theme(&ctx);
+            app.project_name = if fixture.is_some() { "Sonic Packs • Green Hill".into() } else { "Coastal Trail • World Scroll".into() };
+            let s = app.editor.as_mut().unwrap();
+            s.project.title = app.project_name.clone();
+            s.project.width = 640;
+            s.project.height = 360;
+            s.layers.clear();
+            s.project.tracks.clear();
+            s.image_previews.clear();
+            let mut ground_id = None;
+            for (name, picture, center, scale, settings) in &strips {
+                let mut bytes = std::io::Cursor::new(Vec::new());
+                picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+                s.add_layer(LayerKind::Media, name.as_str(), "Rectangle", Color32::WHITE);
+                let id = s.selected_layer.clone().unwrap();
+                let l = s.selected_mut().unwrap();
+                l.source = Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())).into());
+                l.position = *center;
+                l.scale = *scale;
+                l.media_display.fit = state::FillMediaFit::Stretch;
+                if let Some(cfg) = settings {
+                    crate::world_scroll::configure(s, &id, Some(*cfg), false).unwrap();
+                    if cfg.tiles > 1 { ground_id = Some(id); }
+                }
+            }
+            s.select_layer(ground_id);
+            s.tab = InspectorTab::WorldScroll;
+            s.inspector_open = true;
+            s.show_grid = false;
+            s.seek(1.25);
+            app.inspector_selection = s.selected_layer.clone();
+            if size.x < 500. {
+                crate::mobile::select_exocore_view(&ctx, s, crate::mobile::ExocoreView::Properties);
+            }
+            load_project_images(&ctx, s, 640);
+            let mut textures = HashMap::<egui::TextureId, Arc<egui::ColorImage>>::new();
+            for i in 0..6 {
+                let frame = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    time: Some(i as f64 * 0.16), ..Default::default()
+                }, |ui| app.editor_ui(ui, &ctx, 0.016));
+                for (&id, deltas) in &frame.textures_delta.set {
+                    for delta in deltas {
+                        let egui::ImageData::Color(im) = &delta.image;
+                        if let Some([x, y]) = delta.pos {
+                            if let Some(dst) = textures.get_mut(&id) {
+                                let dst = Arc::make_mut(dst);
+                                for j in 0..im.height() { for k in 0..im.width() { dst[(x+k, y+j)] = im[(k,j)]; } }
+                            }
+                        } else { textures.insert(id, im.clone()); }
+                    }
+                }
+                if i == 5 {
+                    let labels = frame.shapes.iter().filter_map(|sh| match &sh.shape {
+                        egui::Shape::Text(t) => Some(t.galley.text()),
+                        _ => None,
+                    }).collect::<Vec<_>>();
+                    assert!(labels.iter().any(|t| t.contains("World Scroll")));
+                    assert!(labels.iter().any(|t| t.contains("Apply scroll")));
+                    let state = app.editor.as_ref().unwrap();
+                    assert_eq!(state.tab, InspectorTab::WorldScroll);
+                    assert_eq!(state.selected().unwrap().media_display.world_scroll.unwrap().tiles, if fixture.is_some() { 3 } else { 2 });
+                    let meshes = ctx.tessellate(frame.shapes.clone(), frame.pixels_per_point);
+                    let mut pixels = image::RgbaImage::new(size.x as u32, size.y as u32);
+                    exomotion_raster::compose(&mut pixels, [0,0,0,255], &meshes, &textures).unwrap();
+                    image::DynamicImage::ImageRgba8(pixels).to_rgb8()
+                        .save(folder.join(format!("Exocore-world-scroll-{}.jpg", size.x as u32))).unwrap();
+                }
+                frame.drop_without_applying_deltas();
             }
         }
     }

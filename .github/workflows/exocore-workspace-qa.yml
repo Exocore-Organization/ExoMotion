@@ -26,6 +26,25 @@ jobs:
           sudo apt-get install -y ffmpeg build-essential pkg-config libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev mesa-vulkan-drivers
           rustup update stable
           rustup default stable
+      - name: Export actual native test executable for private local fixture checks
+        run: |
+          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/sonic-test-build.jsonl
+          mkdir -p target/sonic-packs-test
+          python3 - <<'PYTHON'
+          import json, shutil
+          paths = []
+          for line in open('target/sonic-test-build.jsonl'):
+              item = json.loads(line)
+              if item.get('reason') == 'compiler-artifact' and item.get('executable') and item.get('profile', {}).get('test') and item.get('target', {}).get('name') == 'exomotion_app':
+                  paths.append(item['executable'])
+          assert len(set(paths)) == 1, paths
+          shutil.copy2(paths[0], 'target/sonic-packs-test/exomotion-app-test')
+          PYTHON
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sonic-Packs-native-test-executable
+          path: target/sonic-packs-test/exomotion-app-test
+          if-no-files-found: error
       - name: Run the native workspace tests
         run: cargo test --locked -p exomotion-app --lib workspace_ -- --test-threads=1
       - uses: actions/upload-artifact@v4

@@ -327,7 +327,9 @@ fn timing_playback_accumulates_subframes() {
 fn timing_audio_start_holds_nonzero_playhead_through_delayed_open_and_prefetch() {
     let mut s = state(SILENT);
     let id = audio::extract(&mut s).unwrap();
-    s.seek(0.25);
+    // SILENT is a 500 ms AAC clip. Start at frame three so 400 ms
+    // of simulated hardware prefetch still fits inside the recording.
+    s.seek(0.05);
     let (mut player, mut src) = mixer(&s);
     // Simulate the asynchronous platform device open without requiring
     // hardware, and don't count idle or decoder time as playback time.
@@ -335,37 +337,37 @@ fn timing_audio_start_holds_nonzero_playhead_through_delayed_open_and_prefetch()
     let (ready, wait) = mpsc::sync_channel(1);
     player.opening = Some((std::time::Instant::now(), wait));
     s.playing = true;
-    assert_eq!(player.advance(&s, 30.), 0.25);
+    assert_eq!(player.advance(&s, 30.), 0.05);
     player.update(Some(&mut s));
     assert!(player.loading());
-    assert_eq!(player.advance(&s, 2.), 0.25);
+    assert_eq!(player.advance(&s, 2.), 0.05);
     assert!(ready.send(Ok(output)).is_ok());
     player.update(Some(&mut s));
     start(&mut player, &mut s);
-    assert!((player.voices[&id].source.position().unwrap() - 0.25).abs() < 0.001);
+    assert!((player.voices[&id].source.position().unwrap() - 0.05).abs() < 0.001);
     // The mixer can pull 400ms of audio before the first UI presentation.
     assert_eq!(src.by_ref().take(17640 * 2).count(), 17640 * 2);
     let prefetched = player.voices[&id].source.position().unwrap();
-    assert!(prefetched > 0.60);
+    assert!((prefetched - 0.45).abs() < 0.001);
     let first = player.advance(&s, 1.);
-    assert_eq!(first, 0.25);
+    assert_eq!(first, 0.05);
     s.advance_playback(first);
     player.update(Some(&mut s));
     let next = player.advance(&s, 1. / 60.);
-    assert_eq!(s.frame(next), 16);
+    assert_eq!(s.frame(next), 4);
     s.advance_playback(next);
     player.update(Some(&mut s));
     assert_eq!(player.voices[&id].source.position().unwrap(), prefetched);
 
     // A genuine seek is exact even when the source is already buffered
     // beyond it, and restarts the visual clock at the selected position.
-    s.seek(0.55);
-    assert_eq!(player.advance(&s, 5.), 0.55);
+    s.seek(0.35);
+    assert_eq!(player.advance(&s, 5.), 0.35);
     player.update(Some(&mut s));
-    assert!((player.voices[&id].source.position().unwrap() - 0.55).abs() < 0.001);
-    assert_eq!(player.advance(&s, 1.), 0.55);
+    assert!((player.voices[&id].source.position().unwrap() - 0.35).abs() < 0.001);
+    assert_eq!(player.advance(&s, 1.), 0.35);
     player.update(Some(&mut s));
-    assert_eq!(s.frame(player.advance(&s, 1. / 60.)), 34);
+    assert_eq!(s.frame(player.advance(&s, 1. / 60.)), 22);
 }
 
 #[test]

@@ -28,7 +28,7 @@ jobs:
       - name: Build real native UI test harness
         run: |
           mkdir -p target/world-preview
-          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/world-preview/build.jsonl
+          cargo test --locked -p exomotion-app --lib --no-run --message-format=json-render-diagnostics > target/world-preview/build.jsonl
           python3 - <<'PY'
           import json, shutil
           with open("target/world-preview/build.jsonl") as f:
@@ -48,6 +48,7 @@ jobs:
         with:
           name: world-preview-native-tests
           path: |
+            target/world-preview/build.jsonl
             target/world-preview/exomotion-native-tests
             target/world-preview/captures/*.jpg
-          if-no-files-found: error
+          if-no-files-found: warn

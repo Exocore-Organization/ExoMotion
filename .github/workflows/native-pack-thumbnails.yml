@@ -1,0 +1,49 @@
+name: Native pack preview stability and action labels
+on:
+  push:
+    branches: [next/pack-thumbnails-stable]
+permissions:
+  contents: read
+concurrency:
+  group: native-pack-thumbnails
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Native resource preview tests
+        run: |
+          cargo test --locked -p exomotion-app --lib media::template_resources::tests:: -- --nocapture --test-threads=1
+          cargo test --locked -p exomotion-app --lib optional_sprite_action_index -- --nocapture
+      - name: Build reusable test harness for private owner-side checks
+        run: |
+          mkdir -p target/pack-preview-test
+          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/pack-preview-test/build.jsonl
+          python3 - <<'PY'
+          import json, shutil
+          with open("target/pack-preview-test/build.jsonl") as f:
+              records = [json.loads(line) for line in f if line.startswith("{")]
+          tests = [r["executable"] for r in records if r.get("reason")=="compiler-artifact" and r.get("executable")]
+          assert len(tests)==1, tests
+          shutil.copyfile(tests[0], "target/pack-preview-test/exomotion-native-tests")
+          PY
+          chmod +x target/pack-preview-test/exomotion-native-tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-pack-thumbnail-tests
+          path: target/pack-preview-test/exomotion-native-tests
+          if-no-files-found: error

@@ -395,11 +395,18 @@ fn workspace_make_gif_from_real_pack_pngs() {
             capture.tap(&mut app,"Open pack");
             capture.tap(&mut app,"Make your own GIF");
             capture.tap(&mut app,"Characters");
+            let entered=out.as_ref().map(|p|p.join(format!("sprite-frame-picker-{}.jpg",size.x as u32)));
+            let labels=capture.render(&mut app,false,vec![],entered.as_deref());
+            println!("Visible selection controls at {}: {:?}",size.x,labels.iter().map(|(s,_)|s).collect::<Vec<_>>());
             capture.tap(&mut app,"Select frame");
             capture.tap(&mut app,"Select frame");
             capture.await_label(&mut app,"2 frames selected");
             let shot=out.as_ref().map(|p|p.join(format!("sprite-frame-selection-{}.jpg",size.x as u32)));
             capture.render(&mut app,false,vec![],shot.as_deref());
+            capture.tap(&mut app,"Review frame order / name");
+            let review=out.as_ref().map(|p|p.join(format!("sprite-frame-review-{}.jpg",size.x as u32)));
+            capture.render(&mut app,false,vec![],review.as_deref());
+            capture.tap(&mut app,"Hide frame order / name");
             capture.tap(&mut app,"Create GIF");
             for _ in 0..240 {
                 capture.render(&mut app,false,vec![],None);

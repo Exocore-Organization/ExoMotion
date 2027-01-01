@@ -1230,11 +1230,11 @@ impl Packs {
             self.group_filter.as_deref().is_none_or(|group| resource_group(path) == Some(group))
                 && (!show_actions || self.action_filter == SpriteAction::All
                     || (sprite && self.action_filter.includes(sprite_action(meta, path))))
-                && if sprite {
+                && (if sprite {
                     sprite_matches_query(meta, path, &query)
                 } else {
                     matches_resource_query(path,&query,is_2d) || meta["worldName"].as_str().is_some_and(|name|name.to_lowercase().contains(&query))
-                }
+                })
         });
         assets.sort_by_key(|(_, path, kind)| {
             (
@@ -1504,15 +1504,44 @@ mod tests {
                 }
                 render(packs, vec![]);
             };
-            // Exercise the real action filter UI with our verified fixture;
-            // a large owner's pack may have more Run poses than the fixture.
+            // Exercise the real action filter on both the generated fixture
+            // and a supplied large owner-side pack. Count actual Run resources
+            // in the chosen character folder, rather than guessing pose count.
+            let run_count = packs.files.iter().filter(|meta| {
+                meta["path"].as_str().is_some_and(|path| {
+                    resource_group(path) == Some(group)
+                        && ResourceKind::from_path(path).is_some_and(|kind| is_sprite_resource(path, kind))
+                        && sprite_action(meta, path) == SpriteAction::Run
+                })
+            }).count();
+            assert!(run_count > 0);
+            tap(&mut packs, "All actions");
+            tap(&mut packs, &format!("Run  ·  {run_count}"));
+            assert_eq!(packs.action_filter, SpriteAction::Run);
+            let labels = render(&mut packs, vec![]);
+            assert!(labels.iter().any(|(name, _)| name == &format!("{run_count} assets")));
             if supplied.is_none() {
-                tap(&mut packs, "All actions");
-                tap(&mut packs, "Run  ·  1");
-                assert_eq!(packs.action_filter, SpriteAction::Run);
-                let labels = render(&mut packs, vec![]);
                 assert!(labels.iter().any(|(name, _)| name == "Robot Run"));
                 assert!(!labels.iter().any(|(name, _)| name == "Robot Walk"));
+            }
+            // In the expanded real pack, exact source filenames stay
+            // unchanged even when their earlier descriptions were wrong.
+            let old_push = packs.files.iter().find(|v| v["path"] == "characters/sonic/animations/04-spin-dash.gif");
+            let true_dash = packs.files.iter().find(|v| v["path"] == "characters/sonic/animations/09-animation-09.gif");
+            if old_push.is_some_and(|v| v["displayName"].is_string()) {
+                let push = old_push.unwrap();
+                let dash = true_dash.unwrap();
+                assert_eq!(push["displayName"], "Push");
+                assert_eq!(push["action"], "other");
+                assert_eq!(dash["action"], "dash");
+                assert!(sprite_matches_query(dash, dash["path"].as_str().unwrap(), "spin dash"));
+                assert!(!sprite_matches_query(push, push["path"].as_str().unwrap(), "spin dash"));
+                let dash_name = dash["displayName"].as_str().unwrap().to_owned();
+                packs.action_filter = SpriteAction::All;
+                packs.query = "spin dash".into();
+                let labels = render(&mut packs, vec![]);
+                assert!(labels.iter().any(|(name, _)| name == &dash_name));
+                assert!(!labels.iter().any(|(name, _)| name == "Push"));
             }
         });
     }

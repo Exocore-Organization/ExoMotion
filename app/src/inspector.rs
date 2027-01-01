@@ -590,6 +590,13 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     if theme::is_exocore() {
         let is_model = state.selected().is_some_and(|l| l.model.is_some());
         if audio && exocore_action_row(ui,Icon::Star,"Presets") { state.tab=InspectorTab::Presets; return; }
+        // Keep the group entry route visible above the fold on phones. It is
+        // more important than timing controls for an editable world or rig.
+        if selected_is_group && exocore_action_row(ui,Icon::EditShape,"Edit group") {
+            let _ = state.enter_selected_group();
+            state.inspector_open=true;
+            return;
+        }
         ui.label(egui::RichText::new("TIMING").font(theme::font_mono_semibold(10.)).color(theme::palette().text_muted));
         for button in TimingButton::row(state) {
             let (icon,label)=button.appearance(muted);
@@ -605,7 +612,7 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
                 (Icon::ColorFill,"Color & Fill",InspectorTab::ColorFill,true),
                 (Icon::Blend,"Blending & Opacity",InspectorTab::Blending,true),
                 (Icon::BorderShadow,"Border & Shadow",InspectorTab::BorderShadow,!is_model),
-                (Icon::EditShape,edit_label,InspectorTab::EditShape,!is_model),
+                (Icon::EditShape,edit_label,InspectorTab::EditShape,!is_model && !selected_is_group),
                 (Icon::Effects,"Effects",InspectorTab::Effects,true),
             ] {
                 if show && exocore_action_row(ui,icon,label) {

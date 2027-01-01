@@ -6,7 +6,7 @@ See the Editing skills directory below or read the topic enum in tools/list. For
 
 ## Before the first edit
 
-Check `media_list` and read **/mcp/skills/media** for source files and sound. Read **/mcp/skills/** for the editable design workflow, **/mcp/skills/gallery** for a gallery scene and **/mcp/skills/cuts** for a three-shot sequence. Through a tunnel append /skills/media, /skills/, /skills/gallery or /skills/cuts to the copied private MCP URL. These guides are also available through resources/read and these tool calls.
+Check `media_list` and read **/mcp/skills/media** for source files and sound. Read **/mcp/skills/** for the editable design workflow, **/mcp/skills/gallery** for a gallery scene and **/mcp/skills/cuts** for a three-shot sequence. Through a tunnel append /skills/media, /skills/, /skills/gallery or /skills/cuts to the private HTTP(S) MCP base URL (select HTTP to copy it, or use Copy docs for the guide). These guides are also available through resources/read and these tool calls.
 
 ~~~json
 {"name":"skill_read","arguments":{"topic":"media"}}
@@ -17,13 +17,13 @@ Check `media_list` and read **/mcp/skills/media** for source files and sound. Re
 
 Build from scratch using native layers. Never use a generated full-scene image or a sequence of flattened slides as an editable design. Keep artwork separate from frames, layout and real text layers. Apply purposeful effects and inspect project_preview images at key frames. Use the guide below to look up tools, inputs and time units.
 
-Launch the native ExoMotion app to use HTTP. Read this guide at http://localhost:{port}/mcp/docs. It is generated from the running tool catalog. Use GET /mcp/tools for machine-readable JSON schemas. MCP clients can also discover this guide with resources/list and fetch its URI with resources/read. The server listens on IPv4 loopback. If localhost resolves only to IPv6 use 127.0.0.1. Use the MCP button on Home or in the editor to copy the local link or send a test ping.
+Launch the native ExoMotion app. The connection panel defaults to WS / WSS; HTTP remains available for standard MCP clients. Read this guide at http://localhost:{port}/mcp/docs. It is generated from the running tool catalog. Use GET /mcp/tools for machine-readable JSON schemas. MCP clients can also discover this guide with resources/list and fetch its URI with resources/read. The server listens on IPv4 loopback. If localhost resolves only to IPv6 use 127.0.0.1. Use the MCP button on Home or in the editor to copy the local link or send a test ping.
 
 ## Connect a remote AI
 
-Choose **MCP → Start temporary tunnel → Copy URL**. Paste the entire private URL into the MCP client's server field. No separate token, custom authorization header, OAuth or SSE is needed. Use **Copy docs** for the guide. Treat both links as passwords. Avoid logging requests or sharing screenshots of the full links. **Stop tunnel** revokes access. Starting another tunnel creates a new link.
+Choose **MCP → Start temporary tunnel → Copy URL**. Paste the entire private URL into a WS-aware client. For a standard MCP connector, select HTTP before copying the URL. No separate token, custom authorization header, OAuth or SSE is needed. Use **Copy docs** for the guide. Treat both links as passwords. Avoid logging requests or sharing screenshots of the full links. **Stop tunnel** revokes access. Starting another tunnel creates a new link.
 
-POST to the copied URL. Append /docs or /templates to that exact URL for GET requests. Read tools/list for the exact remote set. The full link grants access to list, open, edit and download projects including embedded assets. Clients can add media, delete layers and create temporary renders. Use project_manage for Trash and Restore. Permanent deletion over a tunnel requires the owner to enable it in MCP settings. Refresh tools/list after permissions change. Raw project imports, save_element, Home navigation, file APIs and permanent exports stay local. When continuing, never create, duplicate, import, or open a template unless explicitly requested. Use compact project_list to identify the existing title and ID, ask if ambiguous, then project_resume with the exact ID. Read every project_inspect page and inspect the existing media, layer_get keyframes, native 3D scenes and previews before editing. A missing match is a question, not permission to create. Use project_open only for the project the user requested. Confirm editor_get.project.id before editing. Use project_duplicate for a rollback copy.
+For HTTP, POST to the copied HTTP(S) URL and append /docs or /templates for GET requests. For WS / WSS, send JSON-RPC text messages over the socket; Copy docs still returns HTTP(S). Read tools/list for the exact remote set. The full link grants access to list, open, edit and download projects including embedded assets. Clients can add media, delete layers and create temporary renders. Use project_manage for Trash and Restore. Permanent deletion over a tunnel requires the owner to enable it in MCP settings. Refresh tools/list after permissions change. Raw project imports, save_element, Home navigation, file APIs and permanent exports stay local. When continuing, never create, duplicate, import, or open a template unless explicitly requested. Use compact project_list to identify the existing title and ID, ask if ambiguous, then project_resume with the exact ID. Read every project_inspect page and inspect the existing media, layer_get keyframes, native 3D scenes and previews before editing. A missing match is a question, not permission to create. Use project_open only for the project the user requested. Confirm editor_get.project.id before editing. Use project_duplicate for a rollback copy.
 
 ### Templates and MCP skills
 
@@ -60,18 +60,17 @@ Send JSON with Content-Type application/json to http://localhost:{port}/mcp. Eac
 
 Notifications return HTTP 202. Inspect error and result.isError even on HTTP 200. Successful calls return result.structuredContent and result.content[0].text. For a simple HTTP client, POST the inner params object to /api/tool to get the result directly. Local requests allow 64 MiB. Tunnel requests allow 1 MiB including JSON and base64. Use chunked uploads for larger inputs. The /api routes in this guide are local only.
 
-## Optional persistent WebSocket transport (ExoMotion extension)
+## Default persistent WebSocket transport (ExoMotion extension)
 
-In the MCP connections panel, choose **WS / WSS** to copy and test a persistent
-connection. Local clients use `ws://127.0.0.1:{port}/mcp/ws`. Through a private
+The MCP connections panel defaults to **WS / WSS (Recommended)**. Copy and test the selected persistent connection. Local clients use `ws://127.0.0.1:{port}/mcp/ws`. Through a private
 Cloudflare tunnel the copied URL is `wss://HOST/s/PRIVATE_KEY/mcp/ws`. The TLS
 certificate is validated and the original tunnel key, origin restrictions,
 remote tool allowlist and permanent-deletion policy still apply. Stopping the
 tunnel revokes established WebSocket sessions as well. Never log the private URL.
 
-This is ExoMotion's optional JSON-RPC-over-WebSocket extension, not the standard
+This is ExoMotion's default JSON-RPC-over-WebSocket extension, not the standard
 MCP HTTP transport; clients without explicit WebSocket support should select
-HTTP. Both endpoints remain available, so no existing integration must change.
+HTTP. Your choice is saved across launches. Upgraded libraries without an explicit HTTP opt-out use the new WS default. Both endpoints remain available, so existing HTTP integration URLs continue to work.
 Copy Docs always returns an HTTP(S) link.
 
 Send a single JSON-RPC 2.0 object as each WebSocket text message, starting with

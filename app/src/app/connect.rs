@@ -177,8 +177,33 @@ fn worker<T: Send + 'static>(
 fn auto_path() -> PathBuf {
     crate::server::projects_dir().join(".mcp-tunnel-on-launch")
 }
-fn websocket_path() -> PathBuf {
-    crate::server::projects_dir().join(".mcp-prefer-websocket")
+// A marker now records an explicit HTTP opt-out. No marker (including
+// installations upgraded from the old WebSocket opt-in) defaults to WS.
+fn http_preference_path() -> PathBuf {
+    crate::server::projects_dir().join(".mcp-prefer-http")
+}
+fn save_http_preference(path: &std::path::Path, prefer_http: bool) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    if prefer_http {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && path.is_file() => Ok(()),
+            Err(e) => Err(e),
+        }
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 fn section(ui: &mut egui::Ui, title: &str, status: &str, live: bool) {
@@ -239,7 +264,7 @@ pub(super) struct Panel {
     port: Option<u16>,
     owner: bool,
     auto: bool,
-    prefer_websocket: bool,
+    prefer_http: bool,
     tunnel: Option<Tunnel>,
     checking: Option<Receiver<Response<Option<Version>>>>,
     testing: Option<(bool, Receiver<Response<String>>)>,
@@ -266,7 +291,7 @@ impl Panel {
         #[cfg(target_os = "android")]
         let _ = port;
         self.owner = owner;
-        self.prefer_websocket = websocket_path().is_file();
+        self.prefer_http = http_preference_path().is_file();
         self.check(ctx);
         if owner {
             self.auto = auto_path().is_file();
@@ -381,7 +406,7 @@ impl Panel {
     pub(super) fn open_panel(&mut self) {
         self.has_helper = helper::binary().is_some();
         self.allow_permanent = helper::permanent_permission().is_file();
-        self.prefer_websocket = websocket_path().is_file();
+        self.prefer_http = http_preference_path().is_file();
         self.open = true;
     }
 
@@ -442,7 +467,7 @@ impl Panel {
         }
     }
     fn endpoint(&mut self, ui: &mut egui::Ui, port: u16, remote: bool, http_url: String) {
-        let url = transport_url(&http_url, self.prefer_websocket);
+        let url = transport_url(&http_url, !self.prefer_http);
         let ctx = ui.ctx().clone();
         let p = theme::palette();
         egui::Frame::new()
@@ -456,10 +481,7 @@ impl Panel {
                         RichText::new(url.split_once("/s/").map_or_else(
                             || url.clone(),
                             |(host, _)| {
-                                format!(
-                                    "{host}/…/mcp{}",
-                                    if self.prefer_websocket { "/ws" } else { "" }
-                                )
+                                format!("{host}/…/mcp{}", if self.prefer_http { "" } else { "/ws" })
                             },
                         ))
                         .font(theme::font_mono(if ui.available_width() < 200. {
@@ -519,7 +541,7 @@ impl Panel {
             {
                 self.notes[remote as usize] = None;
                 let link = remote.then_some(http_url);
-                let websocket = self.prefer_websocket;
+                let websocket = !self.prefer_http;
                 self.testing = Some((remote, worker(&ctx, move || test(port, link, websocket))));
             }
         });
@@ -535,36 +557,32 @@ impl Panel {
         card.show(ui, |ui| {
             ui.set_width(width - 26.);
             section(ui, "This device", if self.port.is_some() { "Local" } else { "Offline" }, self.port.is_some());
-            let previous = self.prefer_websocket;
+            let previous = self.prefer_http;
             ui.add_enabled_ui(self.testing.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Transport").font(theme::font_medium(12.)).color(p.text_muted));
                     egui::ComboBox::from_id_salt("mcp-transport")
                         .width(ui.available_width().max(56.))
-                        .selected_text(if self.prefer_websocket { "WS / WSS" } else { "HTTP" })
+                        .selected_text(if self.prefer_http { "HTTP" } else { "WS / WSS" })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.prefer_websocket, false, "HTTP (standard MCP)");
-                            ui.selectable_value(&mut self.prefer_websocket, true, "WS / WSS (ExoMotion)");
+                            ui.selectable_value(&mut self.prefer_http, false, "WS / WSS (Recommended)");
+                            ui.selectable_value(&mut self.prefer_http, true, "HTTP (standard MCP)");
                         }).response.on_hover_text("HTTP works with standard MCP clients. WS / WSS uses a persistent JSON-RPC connection. Both save each edit immediately.");
                 });
             });
-            if previous != self.prefer_websocket {
-                let path = websocket_path();
-                let saved = if self.prefer_websocket {
-                    std::fs::create_dir_all(path.parent().unwrap())
-                        .and_then(|_| std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map(drop))
+            if previous != self.prefer_http {
+                let path = http_preference_path();
+                if save_http_preference(&path, self.prefer_http).is_err()
+                    || path.is_file() != self.prefer_http
+                {
+                    self.prefer_http = previous;
+                    self.feedback(false, Err("Could not save MCP transport preference".into()));
                 } else {
-                    std::fs::remove_file(&path)
-                };
-                if saved.is_err() && path.is_file() != self.prefer_websocket {
-                    self.prefer_websocket=previous;
-                    self.feedback(false,Err("Could not save MCP transport preference".into()));
-                } else {
-                    self.notes=[None,None];
+                    self.notes = [None, None];
                 }
             }
-            if self.prefer_websocket {
-                hint(ui, "Requires a WS-aware client. HTTP remains available.");
+            if !self.prefer_http {
+                hint(ui, "WS-aware client required. HTTP remains available.");
             }
             if let Some(port) = self.port {
                 self.endpoint(ui, port, false, format!("http://127.0.0.1:{port}/mcp"));
@@ -1086,6 +1104,53 @@ mod tests {
     }
 
     #[test]
+    fn websocket_is_default_and_http_opt_out_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".mcp-prefer-http");
+        // A fresh Panel and a migrated library without a new HTTP marker use WS.
+        assert!(!Panel::default().prefer_http);
+        assert!(!path.is_file());
+        std::fs::write(dir.path().join(".mcp-prefer-websocket"), b"").unwrap();
+        assert!(!path.is_file());
+        save_http_preference(&path, true).unwrap();
+        assert!(path.is_file());
+        save_http_preference(&path, true).unwrap();
+        assert!(path.is_file());
+        save_http_preference(&path, false).unwrap();
+        assert!(!path.is_file());
+        save_http_preference(&path, false).unwrap();
+        assert!(!path.is_file());
+
+        // A directory isn't a valid marker; don't report a saved selection.
+        std::fs::create_dir(&path).unwrap();
+        assert!(save_http_preference(&path, true).is_err());
+        assert!(!path.is_file());
+    }
+
+    #[test]
+    fn default_transport_and_http_fallback_connect_to_native_server() {
+        crate::server::with_temporary_library(|| {
+            std::fs::create_dir_all(crate::server::projects_dir()).unwrap();
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+                .unwrap()
+                .local_addr()
+                .unwrap()
+                .port();
+            let _server = crate::server::EmbeddedServer::start(port).unwrap();
+            let mut panel = Panel::default();
+            assert_eq!(
+                test(port, None, !panel.prefer_http).unwrap(),
+                "Local WebSocket connected"
+            );
+            panel.prefer_http = true;
+            assert_eq!(
+                test(port, None, !panel.prefer_http).unwrap(),
+                "Local MCP connected"
+            );
+        });
+    }
+
+    #[test]
     fn websocket_selection_preserves_http_docs_and_private_path() {
         assert_eq!(
             transport_url("http://127.0.0.1:20343/mcp", true),
@@ -1146,6 +1211,13 @@ mod tests {
                 out.drop_without_applying_deltas();
             }
             assert!(labels.iter().any(|(s, _)| s == "Copy URL"), "{labels:?}");
+            assert!(labels.iter().any(|(s, _)| s == "WS / WSS"), "{labels:?}");
+            assert!(
+                labels
+                    .iter()
+                    .any(|(s, _)| s.contains("ws://127.0.0.1:20343/mcp/ws")),
+                "{labels:?}"
+            );
             assert_eq!(
                 labels.iter().any(|(s, _)| s == "Start temporary tunnel"),
                 helper

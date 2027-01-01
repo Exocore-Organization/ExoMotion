@@ -137,7 +137,7 @@ ZIP saves directly. On Android grant folder access to **DCIM/ExoMotion** when pr
 
 ## AI editing
 
-1. Open **MCP** on Home or in the editor. Choose **Test MCP**, then **Copy URL** for a client on this device. **Copy docs** provides instructions for the running version.
+1. Open **MCP** on Home or in the editor. WS / WSS is selected by default for compatible clients. Choose HTTP for standard MCP connectors. Choose **Test MCP**, then **Copy URL** for a client on this device. **Copy docs** provides instructions for the running version.
 2. For a trusted remote client start a temporary tunnel and copy the full private URL. Anyone with the link can access projects and assets. Keep it private and press **Stop tunnel** when done.
 3. Ask the client to duplicate the intended project, inspect media and layers, then edit the copy. For example, ask it to add an editable title, animate it over 15 frames and return still previews at the start, middle and end.
 4. Finish local drags or text entry to see incoming edits. If changes conflict choose **Open my edits as a copy** to preserve your work. **Discard and reload** replaces the draft.

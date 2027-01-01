@@ -182,7 +182,7 @@ if the helper is missing. Read the [connection guide](app/README.md#mcp-access)
 before sharing access. On Android, allow notifications to keep MCP active
 when switching apps or removing the editor from Recents. Tap the notification
 to resume editing. **Force close** ends the editor, MCP and the temporary tunnel.
-Android can still stop the service. Use **Copy URL** to connect without a separate token. **Copy docs** opens access
+Android can still stop the service. The connection panel defaults to WS / WSS for compatible clients; select HTTP for standard MCP connectors. Use **Copy URL** to connect without a separate token. **Copy docs** opens access
 to the guide. Both links include the private path and grant project access.
 
 Home checks GitHub for a newer stable release at startup. Choose **Later**

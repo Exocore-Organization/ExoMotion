@@ -1,0 +1,36 @@
+name: MCP transport QA
+on:
+  push:
+    branches: ["main", "next/mcp-ws-default"]
+    paths:
+      - "app/src/app/connect.rs"
+      - "app/src/server.rs"
+      - "app/src/server/websocket.rs"
+      - ".github/workflows/mcp-transport-qa.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mcp-transport-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  transport:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Connection panel and transport tests
+        run: cargo test --locked -p exomotion-app --lib app::connect::tests -- --test-threads=1
+      - name: Real WebSocket and HTTP interoperability
+        run: cargo test --locked -p exomotion-app --lib server::websocket::tests -- --test-threads=1

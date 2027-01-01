@@ -12,7 +12,8 @@ Desktop and Android Release use `http://localhost:20343`. Android Debug uses
 | Request | Purpose |
 | --- | --- |
 | GET /mcp | API information |
-| POST /mcp | MCP JSON-RPC |
+| WebSocket /mcp/ws | Persistent ExoMotion JSON-RPC (default selection) |
+| POST /mcp | Standard HTTP MCP JSON-RPC |
 | GET /mcp/docs | Workflow guide and tool schemas |
 | GET /mcp/tools | JSON tool definitions |
 | POST /api/tool | Short form for a tool call |
@@ -27,14 +28,14 @@ curl -sS -H 'Content-Type: application/json' \
   http://localhost:20343/mcp
 ```
 
-Use HTTP for navigation and live UI commands. Only connect trusted local
+The MCP connection panel defaults to WS / WSS for compatible clients. Select HTTP for standard MCP clients; both transports support navigation and live UI commands. The selected connection is saved across restarts. Only connect trusted local
 clients. The app binds to IPv4 loopback. Set `EXOMOTION_MCP_PORT` before
 launching to change the port.
 
 ### Temporary remote access
 
 Open the project you want to share, then choose **MCP → Start temporary
-tunnel**. Use **Test remote** after the URL appears. Choose **Copy URL** and paste the entire private link into the MCP client.
+tunnel**. Use **Test remote** after the URL appears. Choose **Copy URL** and paste the entire private link into a compatible MCP client. Select HTTP first if your client does not support ExoMotion WS / WSS.
 No extra header or token field is required. The link includes a private path.
 Keep both the URL and docs link out of messages, screenshots, browser history
 and logs. **Stop tunnel** revokes both links.

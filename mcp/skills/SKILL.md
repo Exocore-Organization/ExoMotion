@@ -66,7 +66,7 @@ Inspect the connected editor's view for `preview_mode` and `preview_resolution` 
 
 ## Incremental edits
 
-Send each ready native layer or scene edit immediately, then use the actual returned IDs for subsequent steps. Do not buffer the complete animation before editing. HTTP and the optional ExoMotion WS/WSS transport both commit successful individual calls immediately. Keep uploads/downloads chunked.
+Send each ready native layer or scene edit immediately, then use the actual returned IDs for subsequent steps. Do not buffer the complete animation before editing. HTTP and the default ExoMotion WS/WSS transport both commit successful individual calls immediately. Keep uploads/downloads chunked.
 
 
 ## Online voice-over

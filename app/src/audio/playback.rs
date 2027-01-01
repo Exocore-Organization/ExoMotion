@@ -116,8 +116,26 @@ impl Playback {
         // the time since an idle render, not time since Play was pressed.
         // Likewise a seek or async device/decode completion starts a fresh
         // clock interval instead of charging that waiting time to the clip.
-        let relocated = self.last != Some(s.playhead_sec) || self.project != s.project.id;
-        if relocated || loading || self.rebase {
+        let previous = self.predicted.or(self.last);
+        let relocated = previous != Some(s.playhead_sec)
+            || (!self.project.is_empty() && self.project != s.project.id);
+        // A silent composition is an elapsed-time clock. Its first tick must
+        // advance even when there has not been a mixer update (e.g. renderer
+        // tests or headless preview). Only an actual audible cue needs to
+        // wait for the audio device/decoder to start at the requested frame.
+        let starting_audio = relocated
+            && (cues(s).any(|cue| {
+                !self.unavailable.contains_key(&cue.media.id)
+                    && cue.offset(s.playhead_sec).is_some()
+                    && (!s.null_preview
+                        || !s.null_solo
+                        || s.preview_controller()
+                            .is_some_and(|n| s.follows_null(cue.layer, &n.id)))
+            }) || blips::signature(s).is_some());
+        if relocated {
+            self.remainder = 0.;
+        }
+        if starting_audio || loading || self.rebase {
             self.remainder = 0.;
             self.predicted = if relocated { None } else { Some(s.playhead_sec) };
             self.rebase = loading;

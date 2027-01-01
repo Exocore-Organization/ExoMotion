@@ -53,6 +53,7 @@ pub(super) struct Packs {
     query: String,
     filter: Filter,
     group_filter: Option<String>,
+    action_filter: SpriteAction,
     list_view: bool,
     task: Option<Receiver<Result<Value, String>>>,
     error: String,
@@ -107,6 +108,107 @@ impl Filter {
             _ => self.includes(path, kind),
         }
     }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum SpriteAction {
+    #[default]
+    All,
+    Idle,
+    Walk,
+    Run,
+    Jump,
+    Roll,
+    Dash,
+    Combat,
+    Hurt,
+    Other,
+}
+impl SpriteAction {
+    const OPTIONS: [Self; 9] = [Self::Idle, Self::Walk, Self::Run, Self::Jump,
+        Self::Roll, Self::Dash, Self::Combat, Self::Hurt, Self::Other];
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All actions",
+            Self::Idle => "Idle",
+            Self::Walk => "Walk",
+            Self::Run => "Run",
+            Self::Jump => "Jump",
+            Self::Roll => "Roll",
+            Self::Dash => "Dash",
+            Self::Combat => "Combat",
+            Self::Hurt => "Hurt",
+            Self::Other => "Other / unclassified",
+        }
+    }
+    fn declared(value: &str) -> Option<Self> {
+        Some(match value {
+            "idle" => Self::Idle,
+            "walk" => Self::Walk,
+            "run" => Self::Run,
+            "jump" => Self::Jump,
+            "roll" => Self::Roll,
+            "dash" => Self::Dash,
+            "combat" => Self::Combat,
+            "hurt" => Self::Hurt,
+            "other" => Self::Other,
+            _ => return None,
+        })
+    }
+    fn includes(self, item: Self) -> bool {
+        self == Self::All || self == item
+            || (self == Self::Combat && matches!(item, Self::Roll | Self::Dash | Self::Hurt))
+    }
+}
+fn is_sprite_resource(path: &str, kind: ResourceKind) -> bool {
+    path.starts_with("characters/") && kind == ResourceKind::Visual
+        && !path.to_ascii_lowercase().ends_with(".mp4")
+}
+fn sprite_action(meta: &Value, path: &str) -> SpriteAction {
+    // An explicit verified sidecar is authoritative, including "other".
+    // Old packs without one get conservative exact filename token matching.
+    if let Some(action) = meta["action"].as_str().and_then(SpriteAction::declared) {
+        return action;
+    }
+    let filename = name_for(path).to_ascii_lowercase();
+    let words = filename.split_whitespace().collect::<Vec<_>>();
+    let has = |names: &[&str]| words.iter().any(|word| names.contains(word));
+    if has(&["hurt", "damage", "knockback", "hitstun", "ko"]) { SpriteAction::Hurt }
+    else if has(&["attack", "combat", "punch", "kick", "slash", "battle"]) { SpriteAction::Combat }
+    else if has(&["dash", "dashing"]) { SpriteAction::Dash }
+    else if has(&["roll", "rolling"]) { SpriteAction::Roll }
+    else if has(&["jump", "jumping"]) { SpriteAction::Jump }
+    else if has(&["run", "running", "sprint", "sprinting"]) { SpriteAction::Run }
+    else if has(&["walk", "walking"]) { SpriteAction::Walk }
+    else if has(&["idle", "stand", "standing"]) { SpriteAction::Idle }
+    else { SpriteAction::Other }
+}
+fn sprite_title(meta: &Value, path: &str) -> String {
+    meta["displayName"].as_str().filter(|s| !s.is_empty())
+        .map(str::to_owned).unwrap_or_else(|| name_for(path))
+}
+fn sprite_matches_query(meta: &Value, path: &str, query: &str) -> bool {
+    // For labelled assets search the corrected title instead of obsolete
+    // filename semantics; keep group and category searchable in all cases.
+    let group = resource_group(path).map(group_label).unwrap_or_default();
+    let action = sprite_action(meta, path);
+    let battle = if SpriteAction::Combat.includes(action) { " combat battle" } else { "" };
+    let title = sprite_title(meta, path);
+    let ext = path.rsplit('.').next().unwrap_or("");
+    let synonyms = match action {
+        SpriteAction::Idle => "idle standing stand",
+        SpriteAction::Walk => "walk walking",
+        SpriteAction::Run => "run running sprint sprinting",
+        SpriteAction::Jump => "jump jumping",
+        SpriteAction::Roll => "roll rolling",
+        SpriteAction::Dash => "dash dashing",
+        SpriteAction::Combat => "attack fighting",
+        SpriteAction::Hurt => "hurt hit damage knockback",
+        _ => "",
+    };
+    let searchable = format!("{title} {group} {} {synonyms} {ext}{battle}", action.label())
+        .to_ascii_lowercase().replace(['-', '_'], " ");
+    query.replace(['-', '_'], " ").split_whitespace().all(|word| searchable.contains(word))
+        || (meta["displayName"].as_str().is_none() && matches_resource_query(path, query, true))
 }
 fn only_2d(row: &Value) -> bool {
     row["tags"].as_array().is_some_and(|tags| tags.iter().any(|t| t == "2d") && !tags.iter().any(|t| t == "3d"))
@@ -254,6 +356,7 @@ impl Packs {
         self.query.clear();
         self.filter = Filter::All;
         self.group_filter = None;
+        self.action_filter = SpriteAction::All;
         self.start(ctx, "template_list", json!({}));
     }
     pub(super) fn reset(&mut self) {
@@ -270,6 +373,7 @@ impl Packs {
             self.error.clear();
             self.filter = Filter::All;
             self.group_filter = None;
+            self.action_filter = SpriteAction::All;
         }
     }
     #[cfg(test)]
@@ -613,6 +717,7 @@ impl Packs {
                     self.files.clear();
                     self.filter = Filter::All;
                     self.group_filter = None;
+                    self.action_filter = SpriteAction::All;
                     self.query.clear();
                     self.start(&ctx, "template_asset_list", json!({"id":id}));
                 }
@@ -669,7 +774,8 @@ impl Packs {
             ResourceKind::World => "Add world",
         };
         let is_2d = self.rows.as_ref().is_some_and(|rows| rows.iter().any(|row| row["id"] == id && only_2d(row)));
-        let world_label=format!("Ready world · {} layers",meta["worldLayerCount"].as_u64().unwrap_or(0));
+        let world_kind = if meta["worldGrouped"] == true { "Grouped world" } else { "Ready world" };
+        let world_label=format!("{world_kind} · {} layers",meta["worldLayerCount"].as_u64().unwrap_or(0));
         let kind_label = if kind==ResourceKind::World {world_label.as_str()} else if native_path.is_some() {
             "Source · GLB preview"
         } else if source_only && preview_failed {
@@ -722,14 +828,20 @@ impl Packs {
                         if let Some(group) = resource_group(path) {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(group_label(group))
+                                    RichText::new(if is_sprite_resource(path, kind) {
+                                        let action = sprite_action(meta, path);
+                                        if action == SpriteAction::Other { group_label(group) }
+                                        else { format!("{} · {}", group_label(group), action.label()) }
+                                    } else { group_label(group) })
                                         .font(theme::font_medium(11.))
                                         .color(p.accent),
                                 ).wrap(),
                             ).on_hover_text(group);
                         }
                     }
-                    let title = if kind==ResourceKind::World {meta["worldName"].as_str().map(str::to_owned).unwrap_or_else(||name_for(path))} else {name_for(path)};
+                    let title = if kind==ResourceKind::World {meta["worldName"].as_str().map(str::to_owned).unwrap_or_else(||name_for(path))}
+                        else if is_2d && is_sprite_resource(path, kind) { sprite_title(meta, path) }
+                        else { name_for(path) };
                     ui.add(
                         egui::Label::new(
                             RichText::new(title)
@@ -800,6 +912,7 @@ impl Packs {
         };
         self.query.clear();
         self.group_filter = None;
+        self.action_filter = SpriteAction::All;
     }
 
     pub(super) fn render(&mut self, ui: &mut egui::Ui, in_3d: bool, busy: bool) -> Option<Choice> {
@@ -911,6 +1024,7 @@ impl Packs {
             self.files.clear();
             self.query.clear();
             self.group_filter = None;
+            self.action_filter = SpriteAction::All;
             self.error.clear();
             return None;
         }
@@ -1001,6 +1115,7 @@ impl Packs {
             ).clicked() && self.filter != filter {
                 self.filter = filter;
                 self.group_filter = None;
+                self.action_filter = SpriteAction::All;
             }
         };
         if is_2d {
@@ -1077,11 +1192,49 @@ impl Packs {
             }
         } else {
             self.group_filter = None;
+            self.action_filter = SpriteAction::All;
+        }
+        // Keep the character folder picker intact and add a separate compact
+        // semantic action picker only on the 2D Characters shelf.
+        let show_actions = is_2d && self.filter == Filter::Characters;
+        if show_actions {
+            let in_folder = |path: &str| self.group_filter.as_deref()
+                .is_none_or(|group| resource_group(path) == Some(group));
+            let counts = SpriteAction::OPTIONS.into_iter().map(|action| {
+                let count = assets.iter().filter(|(meta, path, kind)| {
+                    in_folder(path) && is_sprite_resource(path, *kind) && action.includes(sprite_action(meta, path))
+                }).count();
+                (action, count)
+            }).collect::<Vec<_>>();
+            ui.add_space(5.);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Action").font(theme::font_medium(12.)).color(p.text_muted));
+                egui::ComboBox::from_id_salt("offline-2d-sprite-actions")
+                    .selected_text(self.action_filter.label())
+                    .width(ui.available_width().min(420.).max(80.))
+                    .height(260.)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.action_filter, SpriteAction::All, "All actions");
+                        for (action, count) in counts {
+                            if count > 0 || action == self.action_filter {
+                                ui.selectable_value(&mut self.action_filter, action,
+                                    format!("{}  ·  {count}", action.label()));
+                            }
+                        }
+                    });
+            });
         }
         let query = self.query.trim().to_lowercase();
-        assets.retain(|(meta,path,_)| {
+        assets.retain(|(meta,path,kind)| {
+            let sprite = is_2d && is_sprite_resource(path, *kind);
             self.group_filter.as_deref().is_none_or(|group| resource_group(path) == Some(group))
-                && (matches_resource_query(path,&query,is_2d)||meta["worldName"].as_str().is_some_and(|name|name.to_lowercase().contains(&query)))
+                && (!show_actions || self.action_filter == SpriteAction::All
+                    || (sprite && self.action_filter.includes(sprite_action(meta, path))))
+                && if sprite {
+                    sprite_matches_query(meta, path, &query)
+                } else {
+                    matches_resource_query(path,&query,is_2d) || meta["worldName"].as_str().is_some_and(|name|name.to_lowercase().contains(&query))
+                }
         });
         assets.sort_by_key(|(_, path, kind)| {
             (
@@ -1287,6 +1440,12 @@ mod tests {
             let name = row["name"].as_str().unwrap().to_owned();
             let version = row["installedVersion"].as_str().unwrap().to_owned();
             let assets = crate::server::template_action("template_asset_list", &json!({"id":id})).unwrap();
+            if supplied.is_none() {
+                let authored = assets["assets"].as_array().unwrap().iter()
+                    .find(|item| item["path"] == "characters/qa/robot-run.gif").unwrap();
+                assert_eq!(authored["action"], "run");
+                assert_eq!(authored["displayName"], "Robot Run");
+            }
             let (group, walk, run) = if supplied.is_some() {
                 ("characters/sonic", "characters/sonic/animations/00-walk.gif", "characters/sonic/animations/01-run.gif")
             } else {
@@ -1305,29 +1464,77 @@ mod tests {
             ctx.set_os(egui::os::OperatingSystem::Android);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(360., 780.));
             let mut time = 0.;
-            let mut render = |packs: &mut Packs| {
+            let mut render = |packs: &mut Packs, events: Vec<egui::Event>| {
                 time += 0.12;
-                let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ui| {
+                let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }, |ui| {
                     packs.render(ui, false, false);
                 });
+                let labels = out.shapes.iter().filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => {
+                        let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+                        rect.intersects(shape.clip_rect).then(||(text.galley.text().to_owned(), rect.intersect(shape.clip_rect).center()))
+                    }
+                    _ => None,
+                }).collect::<Vec<_>>();
                 out.drop_without_applying_deltas();
+                labels
             };
             for _ in 0..240 {
-                render(&mut packs);
+                render(&mut packs, vec![]);
                 if keys.iter().all(|k| packs.thumbs.contains_key(k)) { break; }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             assert!(keys.iter().all(|k| packs.thumbs.contains_key(k)), "Cover and both actual GIF preview textures must be loaded");
             let ids = keys.iter().map(|k| packs.thumbs[k].id()).collect::<Vec<_>>();
             for _ in 0..90 {
-                render(&mut packs);
+                render(&mut packs, vec![]);
                 assert!(keys.iter().zip(&ids).all(|(k, tex)| packs.thumbs.get(k).is_some_and(|v| v.id() == *tex)),
                     "Visible cover or GIF preview disappeared during the stationary native shelf");
                 assert!(packs.thumbs.len() <= MAX_THUMBS);
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             println!("Mobile resource preview: cover and both real GIF textures remained stable for 90 frames");
+            let mut tap = |packs: &mut Packs, label: &str| {
+                let pos = render(packs, vec![]).into_iter().find(|(name, _)| name == label)
+                    .unwrap_or_else(|| panic!("Missing sprite action menu item: {label}")).1;
+                for pressed in [true, false] {
+                    render(packs, vec![egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary,
+                            pressed, modifiers: egui::Modifiers::NONE }]);
+                }
+                render(packs, vec![]);
+            };
+            // Exercise the real action filter UI with our verified fixture;
+            // a large owner's pack may have more Run poses than the fixture.
+            if supplied.is_none() {
+                tap(&mut packs, "All actions");
+                tap(&mut packs, "Run  ·  1");
+                assert_eq!(packs.action_filter, SpriteAction::Run);
+                let labels = render(&mut packs, vec![]);
+                assert!(labels.iter().any(|(name, _)| name == "Robot Run"));
+                assert!(!labels.iter().any(|(name, _)| name == "Robot Walk"));
+            }
         });
+    }
+
+    #[test]
+    fn sprite_action_filter_and_search_honor_verified_labels_over_legacy_filenames() {
+        let legacy = "characters/sonic/animations/04-spin-dash.gif";
+        let generic = "characters/sonic/animations/09-animation-09.gif";
+        let push = json!({"action":"other","displayName":"Push"});
+        let dash = json!({"action":"dash","displayName":"Spin Dash"});
+        assert_eq!(sprite_action(&Value::Null, legacy), SpriteAction::Dash);
+        assert_eq!(sprite_action(&Value::Null, generic), SpriteAction::Other);
+        assert_eq!(sprite_action(&push, legacy), SpriteAction::Other);
+        assert_eq!(sprite_action(&dash, generic), SpriteAction::Dash);
+        assert_eq!(sprite_title(&push, legacy), "Push");
+        assert!(sprite_matches_query(&dash, generic, "sonic spin dash"));
+        assert!(sprite_matches_query(&push, legacy, "sonic push"));
+        assert!(!sprite_matches_query(&push, legacy, "spin dash"));
+        assert!(sprite_matches_query(&Value::Null, "characters/sonic/animations/01-run.gif", "running"));
+        assert!(SpriteAction::Combat.includes(SpriteAction::Roll));
+        assert!(SpriteAction::Combat.includes(SpriteAction::Hurt));
+        assert!(!SpriteAction::Combat.includes(SpriteAction::Run));
     }
 
     #[test]

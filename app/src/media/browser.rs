@@ -269,7 +269,17 @@ impl Browser {
             }
             Ok(Pick::Visual(asset)) => asset.insert(ctx, s),
             Ok(Pick::Rig(rig)) => crate::server::template_add_rig(s, rig),
-            Ok(Pick::World(world)) => crate::server::template_add_world(s,world),
+            Ok(Pick::World(world)) => {
+                let result = crate::server::template_add_world(s, world);
+                if result.is_ok() {
+                    // World assembly creates ordinary embedded-image layers, but
+                    // unlike Asset::insert it does not own the egui texture cache.
+                    // Populate missing previews immediately after the transaction;
+                    // the adaptive proxy worker only resizes existing textures.
+                    crate::app::load_project_images(ctx, s, crate::playback::image_limit(ctx));
+                }
+                result
+            }
             Ok(Pick::Audio(name, bytes)) => {
                 audio::insert_prepared(s, &name, bytes, (s.playhead_sec * s.fps()).round() as u64)
             }

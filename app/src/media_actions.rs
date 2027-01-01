@@ -7,6 +7,19 @@ use crate::{
 use eframe::egui::{self, Color32, Vec2};
 use serde::{Deserialize, Serialize};
 
+/// Playback after the final GIF frame. This is native, per-layer metadata;
+/// the original imported GIF bytes and other layers stay untouched.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GifPlayback {
+    #[default]
+    Loop,
+    Once,
+}
+impl GifPlayback {
+    fn is_loop(&self) -> bool { *self == Self::Loop }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Display {
@@ -16,6 +29,8 @@ pub(crate) struct Display {
     pub label: Option<[u8; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub world_scroll: Option<crate::world_scroll::Settings>,
+    #[serde(skip_serializing_if = "GifPlayback::is_loop")]
+    pub gif_playback: GifPlayback,
 }
 impl Default for Display {
     fn default() -> Self {
@@ -25,12 +40,67 @@ impl Default for Display {
             flip_y: false,
             label: None,
             world_scroll: None,
+            gif_playback: GifPlayback::Loop,
         }
     }
 }
 impl Display {
     pub fn unchanged(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+pub(crate) fn is_gif_layer(layer: &Layer) -> bool {
+    layer.kind == LayerKind::Media
+        && layer.source.as_ref().is_some_and(|src| src.starts_with("data:image/gif;base64,"))
+}
+
+/// Use one undoable editor transaction; validation doesn't mutate anything.
+pub(crate) fn set_gif_playback(
+    s: &mut EditorState,
+    id: &str,
+    mode: GifPlayback,
+    validate_only: bool,
+) -> Result<bool, String> {
+    let layer = crate::state::find_layer(&s.layers, id).ok_or("Unknown layer ID")?;
+    if !is_gif_layer(layer) {
+        return Err("Choose an animated GIF media layer".into());
+    }
+    let changed = layer.media_display.gif_playback != mode;
+    if changed && !validate_only {
+        s.record_history();
+        crate::state::find_layer_mut(&mut s.layers, id).unwrap().media_display.gif_playback = mode;
+        s.dirty = true;
+    }
+    Ok(changed)
+}
+
+/// Compact native controls shown on selected GIF layers. No popup or modal.
+pub(crate) fn gif_playback_controls(ui: &mut egui::Ui, s: &mut EditorState) {
+    let Some(layer) = s.selected().filter(|l| is_gif_layer(l)) else { return; };
+    let id = layer.id.clone();
+    let current = layer.media_display.gif_playback;
+    let mut mode = current;
+    let p = theme::palette();
+    ui.label(egui::RichText::new("ANIMATION PLAYBACK").font(theme::font_mono_semibold(10.)).color(p.text_muted));
+    ui.horizontal(|ui| {
+        let width = ((ui.available_width() - ui.spacing().item_spacing.x) / 2.).max(48.);
+        if ui.add_sized([width, 34.], egui::Button::new("Loop").selected(current == GifPlayback::Loop)).clicked() {
+            mode = GifPlayback::Loop;
+        }
+        if ui.add_sized([width, 34.], egui::Button::new("Play once").selected(current == GifPlayback::Once)).clicked() {
+            mode = GifPlayback::Once;
+        }
+    });
+    ui.label(egui::RichText::new(match mode {
+        GifPlayback::Loop => "Repeat frames for the layer duration.",
+        GifPlayback::Once => "Keep the final pose until this layer ends.",
+    }).small().color(p.text_muted));
+    if mode != current {
+        match set_gif_playback(s, &id, mode, false) {
+            Ok(_) => { ui.ctx().request_repaint(); }
+            Err(e) => s.status = Some(e),
+        }
     }
 }
 
@@ -279,5 +349,109 @@ pub(crate) fn menu(ui: &mut egui::Ui, s: &mut EditorState) {
         if let Err(e) = apply(s, key) {
             s.status = Some(e);
         }
+    }
+}
+
+#[cfg(test)]
+mod gif_tests {
+    use super::*;
+    use exomotion_shared::project::{Project, FrameRate};
+
+    fn fixture() -> (EditorState, String) {
+        let mut bytes = Vec::new();
+        {
+            let mut writer = gif::Encoder::new(&mut bytes, 4, 4, &[255, 0, 0, 0, 255, 0]).unwrap();
+            for color in [0, 1] {
+                writer.write_frame(&gif::Frame {
+                    width:4, height:4, delay:10, buffer:vec![color;16].into(), ..Default::default()
+                }).unwrap();
+            }
+        }
+        let mut p = Project::new("gif-playback", "GIF playback", 64, 64, FrameRate { numerator:30, denominator:1 });
+        p.duration_frames = 150;
+        let mut s = EditorState::new(p, None);
+        let id = crate::media::Asset::read("Attack.gif", bytes).unwrap()
+            .insert(&egui::Context::default(), &mut s).unwrap();
+        (s,id)
+    }
+
+    #[test]
+    fn gif_play_once_archive_preserves_source_and_rendered_final_pose() {
+        let (mut s,id)=fixture();
+        let original_source=s.layers[0].source.clone();
+        assert_eq!(s.layers[0].media_display.gif_playback,GifPlayback::Loop);
+        assert_eq!(serde_json::from_value::<Display>(serde_json::json!({})).unwrap().gif_playback,GifPlayback::Loop);
+        let preview = |p:&Project, frame:u64| {
+            let mut p=p.clone();
+            p.metadata.insert(crate::state::PLAYHEAD_METADATA_KEY.into(),frame.into());
+            crate::export::preview_png(p,(64,64)).unwrap()
+        };
+        s.sync_project().unwrap();
+        let first=preview(&s.project,0);
+        let final_pose=preview(&s.project,3);
+        assert_ne!(first,final_pose);
+        assert_eq!(preview(&s.project,6),first);
+        assert!(set_gif_playback(&mut s,&id,GifPlayback::Once,false).unwrap());
+        assert_eq!(s.layers[0].source,original_source);
+        s.sync_project().unwrap();
+        let restored=crate::archive::read(&crate::archive::zip(&s.project).unwrap()).unwrap();
+        assert_eq!(preview(&restored,60),final_pose);
+        assert_eq!(preview(&restored,6),final_pose);
+        assert_eq!(preview(&restored,0),first);
+        let sheet=crate::export::contact_sheet(restored.clone(),&[60,0,3,6],64).unwrap();
+        let pixels=image::load_from_memory(&sheet.0).unwrap().into_rgba8();
+        // Same renderer seeks late → early → final, then beyond cycle.
+        for y in 0..64 {
+            for x in 0..64 {
+                assert_eq!(pixels[(x,y)],pixels[(128+x,y)]);
+                assert_eq!(pixels[(x,y)],pixels[(x,64+y)]);
+            }
+        }
+        let reopened=EditorState::new(restored,None);
+        assert_eq!(reopened.layers[0].media_display.gif_playback,GifPlayback::Once);
+        assert_eq!(reopened.layers[0].source,original_source);
+    }
+
+    #[test]
+    fn gif_loop_control_clicks_in_native_phone_layout_and_undoes() {
+        let (mut state,id)=fixture();
+        let ctx=egui::Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Android);
+        let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(360.,780.));
+        let mut clock=0.;
+        let mut draw=|s:&mut EditorState,events:Vec<egui::Event>| {
+            clock+=0.12;
+            let out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),time:Some(clock),events,..Default::default()},|ui| {
+                gif_playback_controls(ui,s);
+            });
+            let labels=out.shapes.iter().filter_map(|shape|match &shape.shape {
+                egui::Shape::Text(t)=>{
+                    let bounds=egui::Rect::from_min_size(t.pos,t.galley.size());
+                    bounds.intersects(shape.clip_rect).then(||(t.galley.text().to_owned(),bounds.intersect(shape.clip_rect).center()))
+                }
+                _=>None
+            }).collect::<Vec<_>>();
+            out.drop_without_applying_deltas();
+            labels
+        };
+        let mut tap=|s:&mut EditorState,name:&str| {
+            let labels=draw(s,vec![]);
+            let at=labels.iter().find(|(text,_)|text==name).unwrap_or_else(||panic!("Missing {name}: {labels:?}")).1;
+            for pressed in [true,false] {
+                draw(s,vec![egui::Event::PointerMoved(at),egui::Event::PointerButton{
+                    pos:at,button:egui::PointerButton::Primary,pressed,modifiers:Default::default()
+                }]);
+            }
+            draw(s,vec![]);
+        };
+        tap(&mut state,"Play once");
+        assert_eq!(state.layers[0].media_display.gif_playback,GifPlayback::Once);
+        state.undo();
+        assert_eq!(state.layers[0].media_display.gif_playback,GifPlayback::Loop);
+        state.redo();
+        assert_eq!(state.layers[0].media_display.gif_playback,GifPlayback::Once);
+        state.select_layer(Some(id));
+        tap(&mut state,"Loop");
+        assert_eq!(state.layers[0].media_display.gif_playback,GifPlayback::Loop);
     }
 }

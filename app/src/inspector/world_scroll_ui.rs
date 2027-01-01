@@ -15,6 +15,7 @@ struct Draft {
     original: Option<Settings>,
     rate_text: String,
     unit: SpeedUnit,
+    preset_target: Option<(f64, f64)>,
 }
 impl Draft {
     fn format_rate(rate: f64) -> String {
@@ -47,6 +48,7 @@ impl Draft {
             original,
             rate_text: String::new(),
             unit: SpeedUnit::Widths,
+            preset_target: None,
         };
         draft.set_rate(settings.rate);
         draft
@@ -110,6 +112,34 @@ impl Draft {
         Ok(())
     }
 
+    fn visible_preset_speed(&self, fps: f64, target: f64, cycles_per_frame: f64) -> f64 {
+        if fps > 0. && fps.is_finite() {
+            target.abs().min(fps * cycles_per_frame / f64::from(self.settings.tiles.max(1)))
+                .copysign(target)
+        } else {
+            target
+        }
+    }
+
+    fn set_preset(&mut self, fps: f64, target: f64, cycles_per_frame: f64) {
+        let visible = self.visible_preset_speed(fps, target, cycles_per_frame);
+        self.set_widths_per_sec(visible).expect("finite preset");
+        self.preset_target = (visible.abs() + 1e-9 < target.abs()).then_some((target, cycles_per_frame));
+    }
+
+    fn faster_preset_tiles(&self, fps: f64) -> Option<u8> {
+        let (target, cycles_per_frame) = self.preset_target?;
+        let repeats = (fps * cycles_per_frame / target.abs()).floor() as u8;
+        (repeats > 0 && repeats < self.settings.tiles).then_some(repeats)
+    }
+
+    fn apply_preset_target(&mut self, tiles: u8) {
+        if let Some((target, _)) = self.preset_target.take() {
+            self.settings.tiles = tiles;
+            self.set_widths_per_sec(target).expect("finite preset");
+        }
+    }
+
     fn aliases_at(&self, fps: f64) -> bool {
         fps > 0. && self.parsed_rate().is_ok_and(|rate| rate.abs() / fps >= 0.5)
     }
@@ -170,13 +200,11 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
         let body = (ui.available_height() - 43.).max(45.);
         egui::ScrollArea::vertical().id_salt(key.with("body"))
             .max_height(body).auto_shrink([false, false]).show(ui, |ui| {
-                ui.label(egui::RichText::new("Repeat the image horizontally without moving its layer. Keep the character centered; use slower rates for distant scenery.")
-                    .small().color(p.text_muted));
                 ui.horizontal(|ui| {
                     let rate = draft.parsed_rate().unwrap_or(draft.settings.rate);
                     let speed = rate.abs();
-                    if ui.selectable_label(!rate.is_sign_negative(), "← Left").clicked() { draft.set_rate(speed); }
-                    if ui.selectable_label(rate.is_sign_negative(), "Right →").clicked() { draft.set_rate(-speed); }
+                    if ui.selectable_label(!rate.is_sign_negative(), "← Left").clicked() { draft.set_rate(speed); draft.preset_target = None; }
+                    if ui.selectable_label(rate.is_sign_negative(), "Right →").clicked() { draft.set_rate(-speed); draft.preset_target = None; }
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("Travel unit");
@@ -190,9 +218,11 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
                 ui.horizontal(|ui| {
                     ui.label("Speed");
                     let width = (ui.available_width() - 65.).max(64.);
-                    ui.add_sized([width, 34.], egui::TextEdit::singleline(&mut draft.rate_text)
+                    if ui.add_sized([width, 34.], egui::TextEdit::singleline(&mut draft.rate_text)
                         .id(key.with("precise-rate")).char_limit(64)
-                        .hint_text("Signed speed"));
+                        .hint_text("Signed speed")).changed() {
+                        draft.preset_target = None;
+                    }
                     ui.label(if draft.unit == SpeedUnit::Widths { "widths/s" } else { "tiles/s" });
                 });
                 if let Ok(rate) = draft.parsed_rate() {
@@ -206,35 +236,52 @@ pub(crate) fn draw(ui: &mut egui::Ui, s: &mut EditorState) {
                 ui.label(egui::RichText::new("Quick speed · tap to apply").small().color(p.text_muted));
                 ui.horizontal_wrapped(|ui| {
                     let sign = if draft.parsed_rate().unwrap_or(draft.settings.rate).is_sign_negative() { -1. } else { 1. };
-                    // Preset values are **layer widths per second**, not tile
-                    // cycles. Changing speed never changes the picture scale.
-                    for (name, v) in [
-                        ("Still", 0.), ("Far", 0.25), ("Mid", 0.65), ("Near", 1.2),
-                        ("Fast", 2.), ("Very fast", 4.), ("Turbo", 8.),
+                    // Preset travel targets are layer widths per second.
+                    // They choose visible frame-to-frame cadence without
+                    // changing repeat count or exceeding the alias threshold.
+                    for (name, target, max_cycles_per_frame) in [
+                        ("Still", 0., 0.1), ("Far", 0.25, 0.1), ("Mid", 0.65, 0.16),
+                        ("Near", 1.2, 0.22), ("Fast", 2., 0.28),
+                        ("Very fast", 4., 0.40), ("Turbo", 8., 0.46),
                     ] {
-                        if ui.small_button(name).on_hover_text(format!("{v} layer widths/second")).clicked() {
-                            match draft.set_widths_per_sec(sign * v) {
-                                Ok(()) => { commit_draft(s, &id, &mut draft); ui.ctx().request_repaint(); }
-                                Err(e) => s.status = Some(e.into()),
-                            }
+                        let visible = draft.visible_preset_speed(fps, target, max_cycles_per_frame);
+                        if ui.small_button(name).on_hover_text(format!("{} layer widths/s at this tile count and FPS", Draft::display_rate(visible))).clicked() {
+                            draft.set_preset(fps, sign * target, max_cycles_per_frame);
+                            commit_draft(s, &id, &mut draft);
+                            ui.ctx().request_repaint();
                         }
                     }
                 });
+                if let Some((target, _)) = draft.preset_target {
+                    ui.label(egui::RichText::new(format!("For {} widths/s at this FPS, use wider repeats to keep the motion visible.", Draft::display_rate(target.abs())))
+                        .small().color(p.text_muted));
+                    if let Some(tiles) = draft.faster_preset_tiles(fps) {
+                        if ui.button(format!("Reach {} widths/s with {tiles} repeats", Draft::display_rate(target.abs())))
+                            .on_hover_text("Explicitly widen the repeating art and apply the requested preset speed.").clicked() {
+                            draft.apply_preset_target(tiles);
+                            commit_draft(s, &id, &mut draft);
+                            ui.ctx().request_repaint();
+                        }
+                    } else {
+                        ui.label(egui::RichText::new("Raise the project FPS for the full preset speed; manual values are still uncapped.").small().color(p.text_muted));
+                    }
+                }
                 ui.horizontal(|ui| {
                     ui.label("Tiles across layer");
                     let mut tiles = draft.settings.tiles;
                     if ui.add(egui::DragValue::new(&mut tiles).range(1..=world_scroll::MAX_TILES).speed(0.1)).changed() {
                         if let Err(e) = draft.set_tiles(tiles, draft.unit == SpeedUnit::Widths) { s.status = Some(e.into()); }
+                        else { draft.preset_target = None; }
                     }
                 });
                 if draft.aliases_at(fps) {
-                    ui.label(egui::RichText::new(format!("At {fps} fps, this speed crosses half a repeated tile each frame. It may look slow, still or reversed."))
+                    ui.label(egui::RichText::new(format!("At {fps} fps, this speed crosses half a repeated tile each frame. It may look slow, still or reversed (internal image patterns can also alias)."))
                         .small().color(Color32::from_rgb(224, 149, 73)));
                     let safer = draft.safer_tiles(fps);
                     if safer < draft.settings.tiles {
                         if ui.button(format!("Reduce repeats to {safer}")).on_hover_text("Explicitly change tile size but keep the travel speed.").clicked() {
                             match draft.set_tiles(safer, true) {
-                                Ok(()) => { commit_draft(s, &id, &mut draft); ui.ctx().request_repaint(); }
+                                Ok(()) => { draft.preset_target = None; commit_draft(s, &id, &mut draft); ui.ctx().request_repaint(); }
                                 Err(e) => s.status = Some(e.into()),
                             }
                         }
@@ -324,6 +371,30 @@ mod tests {
     }
 
     #[test]
+    fn world_scroll_quick_presets_are_visible_with_five_tiles() {
+        let mut draft = Draft::new(Some(Settings {
+            rate: 0.5, tiles: 5, ..Settings::default()
+        }));
+        let mut previous = 0.;
+        for (target, ratio) in [(2., 0.28), (4., 0.40), (8., 0.46)] {
+            draft.set_preset(30., target, ratio);
+            let speed = draft.widths_per_sec().unwrap();
+            assert!(speed > previous);
+            assert_eq!(draft.settings.tiles, 5);
+            assert!(!draft.aliases_at(30.));
+            previous = speed;
+        }
+        draft.set_preset(30., 4., 0.40);
+        assert_eq!(draft.parsed_rate().unwrap(), 12.);
+        assert_eq!(draft.faster_preset_tiles(30.), Some(3));
+        draft.apply_preset_target(3);
+        assert_eq!(draft.widths_per_sec().unwrap(), 4.);
+        assert_eq!(draft.settings.tiles, 3);
+        assert!(!draft.aliases_at(30.));
+        assert!(draft.preset_target.is_none());
+    }
+
+    #[test]
     fn world_scroll_width_unit_preserves_exact_existing_extreme_rate() {
         let mut draft = Draft::new(Some(Settings {
             rate: f64::MAX, tiles: 16, ..Settings::default()
@@ -383,9 +454,9 @@ mod tests {
         };
         tap(&mut state, "Very fast");
         let settings = state.layers[0].media_display.world_scroll.unwrap();
-        assert_eq!(settings.rate, 20.);
+        assert_eq!(settings.rate, 12.);
         assert_eq!(settings.tiles, 5, "Speed alone never changes the art scale");
-        tap(&mut state, "Reduce repeats to 3");
+        tap(&mut state, "Reach 4.00 widths/s with 3 repeats");
         let settings = state.layers[0].media_display.world_scroll.unwrap();
         assert_eq!(settings.rate, 12.);
         assert_eq!(settings.tiles, 3);

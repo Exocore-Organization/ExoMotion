@@ -1,14 +1,23 @@
 //! Sprite-sheet compiler exposed through the same guarded editing bridge.
 use super::*;
 use crate::sprite_animation::{self, Recipe};
+use crate::media_actions::{self, GifPlayback};
 
 pub(super) fn handles(name: &str) -> bool {
-    matches!(name, "sprite_sheet_inspect" | "sprite_sheet_detect" | "sprite_pose_add" | "sprite_animation_create")
+    matches!(name, "sprite_sheet_inspect" | "sprite_sheet_detect" | "sprite_pose_add" | "sprite_animation_create" | "sprite_playback_get" | "sprite_playback_set")
 }
 
 pub(super) fn tools() -> Vec<Value> {
     let id = json!({"type":"string","minLength":1});
     vec![
+        catalog::tool("sprite_playback_get",
+            "Read the per-layer native animated GIF playback mode (loop or once). Once holds the final pose through the layer end. Requires an existing GIF layer.",
+            &["project_id","layer_id"],
+            json!({"project_id":id,"layer_id":id})),
+        catalog::tool("sprite_playback_set",
+            "Change only this GIF layer's native playback: loop repeats the sequence; once plays it once then holds its final pose through the layer end. Affects preview, seeks and export; keeps source bytes, speed, timeline duration and other layers. validate_only leaves the project unchanged.",
+            &["project_id","layer_id","playback"],
+            json!({"project_id":id,"layer_id":id,"playback":{"type":"string","enum":["loop","once"]},"validate_only":{"type":"boolean"}})),
         catalog::tool("sprite_sheet_inspect",
             "Inspect the actual dimensions of an existing still-image atlas layer. Sprite Animator uses pixel crop rectangles [x,y,width,height].",
             &["project_id","layer_id"],
@@ -34,7 +43,7 @@ pub(super) fn tools() -> Vec<Value> {
                 "tolerance":{"type":"integer","minimum":0,"maximum":255},"hide_sheet":{"type":"boolean"},
                 "frame":{"type":"integer","minimum":0},"validate_only":{"type":"boolean"}})),
         catalog::tool("sprite_animation_create",
-            "Compile selected pixel rectangles from an existing still-image sheet in exact sequence order into a real looping GIF media layer. Repeat rectangles for holds, specify fps (1–60), integer nearest-neighbor pixel scale (1–8), and optional RGB color key plus tolerance. Preserves the source sheet, hidden by default. GIF loops for the layer's length; adjust the ordinary layer timing and speed. validate_only encodes and verifies without changing the project.",
+            "Compile selected pixel rectangles from an existing still-image sheet in exact sequence order into a real native GIF media layer. Repeat rectangles for holds, specify fps (1–60), integer nearest-neighbor pixel scale (1–8), and optional RGB color key plus tolerance. Preserves the source sheet, hidden by default. Playback defaults to loop; set playback=once to hold the final pose after the first pass. Adjust ordinary layer timing and speed. validate_only encodes and verifies without changing the project.",
             &["project_id","layer_id","frames"],
             json!({"project_id":id,"layer_id":id,"name":{"type":"string","maxLength":180},
                 "frames":{"type":"array","minItems":1,"maxItems":sprite_animation::MAX_FRAMES,
@@ -43,14 +52,30 @@ pub(super) fn tools() -> Vec<Value> {
                 "scale":{"type":"integer","minimum":1,"maximum":8},
                 "color_key":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0,"maximum":255}},
                 "tolerance":{"type":"integer","minimum":0,"maximum":255},
-                "hide_sheet":{"type":"boolean"},"frame":{"type":"integer","minimum":0},"validate_only":{"type":"boolean"}})),
+                "hide_sheet":{"type":"boolean"},"frame":{"type":"integer","minimum":0},"validate_only":{"type":"boolean"},
+                "playback":{"type":"string","enum":["loop","once"]}})),
     ]
 }
 
 pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     let project = checked_active_project(a)?;
     let mut state = workspace::editor(project)?;
-    let source_id = a["layer_id"].as_str().ok_or("Missing sprite sheet ID")?;
+    let source_id = a["layer_id"].as_str().ok_or("Missing layer ID")?;
+    if matches!(name, "sprite_playback_get" | "sprite_playback_set") {
+        let layer = crate::state::find_layer(&state.layers, source_id).ok_or("Unknown layer ID")?;
+        if !media_actions::is_gif_layer(layer) { return Err("Choose an animated GIF media layer".into()); }
+        let current = layer.media_display.gif_playback;
+        let project_id = state.project.id.clone();
+        if name == "sprite_playback_get" {
+            return Ok(json!({"project_id":project_id,"layer_id":source_id,"playback":current,"loop":current==GifPlayback::Loop}));
+        }
+        let mode: GifPlayback = serde_json::from_value(a["playback"].clone()).map_err(|_|"Invalid GIF playback mode")?;
+        let validate = a["validate_only"] == true;
+        let changed = media_actions::set_gif_playback(&mut state, source_id, mode, validate)?;
+        if changed && !validate { workspace::save(state)?; }
+        return Ok(json!({"project_id":project_id,"layer_id":source_id,"playback":mode,
+            "loop":mode==GifPlayback::Loop,"changed":changed,"committed":changed&&!validate,"source_preserved":true}));
+    }
     let image=if name=="sprite_sheet_detect" {sprite_animation::detection_source(&state,source_id)?}
         else{sprite_animation::source(&state,source_id)?};
     let dimensions = [image.width(), image.height()];
@@ -80,6 +105,7 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
             "approximate":grid.is_none(),"created_layers":0}));
     }
     let pose=name=="sprite_pose_add";
+    let playback: GifPlayback = a.get("playback").map(|value|serde_json::from_value(value.clone()).map_err(|_|"Invalid GIF playback mode")).transpose()?.unwrap_or_default();
     let frames=if pose{
         vec![serde_json::from_value(a["rect"].clone()).map_err(|e|format!("Invalid sprite pose rectangle: {e}"))?]
     }else{
@@ -97,7 +123,7 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     }else{sprite_animation::encode(&image, &recipe)?};
     drop(image);
     let mut result = json!({"project_id":state.project.id,"source_layer_id":source_id,
-        "format":if pose{"image/png"}else{"image/gif"},"loop":!pose,"frame_count":recipe.frames.len(),"fps":if pose{0}else{recipe.fps},
+        "format":if pose{"image/png"}else{"image/gif"},"loop":!pose&&playback==GifPlayback::Loop,"playback":if pose{None}else{Some(playback)},"frame_count":recipe.frames.len(),"fps":if pose{0}else{recipe.fps},
         "dimensions":encoded.dimensions,"period_ms":encoded.period_ms,"bytes":encoded.bytes.len(),
         "committed":false,"source_preserved":true});
     if a["validate_only"] == true { return Ok(result); }
@@ -109,6 +135,11 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     let hide = a["hide_sheet"].as_bool().unwrap_or(true);
     let label = a["name"].as_str().unwrap_or(if pose{"Sprite pose"}else{"Sprite animation"});
     let id = sprite_animation::insert(&eframe::egui::Context::default(),&mut state,source_id,label,encoded,hide)?;
+    if !pose {
+        // Creation is already one history transaction. Apply initial mode
+        // before saving so undo never creates an intermediate looping layer.
+        crate::state::find_layer_mut(&mut state.layers, &id).unwrap().media_display.gif_playback = playback;
+    }
     workspace::save(state)?;
     result["layer_id"] = json!(id);
     result["committed"] = json!(true);
@@ -147,4 +178,29 @@ pub(super) fn exercise(tool: &mut impl FnMut(&'static str, Value) -> Value) {
     assert!(layer["source"].as_str().unwrap().starts_with("data:image/gif;base64,"));
     assert_eq!(created["dimensions"],json!([8,8]));
     assert_eq!(tool("layer_get",json!({"project_id":p,"layer_id":src}))["visible"],false);
+
+    let id = created["layer_id"].clone();
+    let source_uri = layer["source"].clone();
+    assert_eq!(tool("sprite_playback_get",json!({"project_id":p,"layer_id":id}))["playback"], "loop");
+    let preview=|tool:&mut dyn FnMut(&'static str,Value)->Value,frame| {
+        tool("frame_preview",json!({"project_id":p,"frame":frame,"max_size":64}))["data_url"].clone()
+    };
+    let first=preview(tool,0);
+    let last=preview(tool,3);
+    assert_ne!(first,last,"Two source poses must render differently");
+    assert_eq!(preview(tool,6),first,"Loop wraps on the next cycle");
+    let planned=tool("sprite_playback_set",json!({"project_id":p,"layer_id":id,"playback":"once","validate_only":true}));
+    assert_eq!(planned["changed"],true);
+    assert_eq!(planned["committed"],false);
+    assert_eq!(tool("sprite_playback_get",json!({"project_id":p,"layer_id":id}))["playback"],"loop");
+    assert_eq!(tool("sprite_playback_set",json!({"project_id":p,"layer_id":id,"playback":"once"}))["committed"],true);
+    // Every MCP call reloads the real persisted project. Seek late directly,
+    // then backward to the source start: preview and export share the decoder.
+    assert_eq!(preview(tool,60),last);
+    assert_eq!(preview(tool,6),last);
+    assert_eq!(preview(tool,0),first);
+    assert_eq!(tool("layer_get",json!({"project_id":p,"layer_id":id}))["source"],source_uri);
+    assert_eq!(tool("sprite_playback_get",json!({"project_id":p,"layer_id":id}))["playback"],"once");
+    assert_eq!(tool("sprite_playback_set",json!({"project_id":p,"layer_id":id,"playback":"loop"}))["committed"],true);
+    assert_eq!(preview(tool,6),first);
 }

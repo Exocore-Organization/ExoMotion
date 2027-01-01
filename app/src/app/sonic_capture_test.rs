@@ -166,14 +166,14 @@ fn workspace_sonic_pack_screenshots() {
                 assert!(category_labels.iter().any(|(text,_)|text == label),"2D category chip {label} must remain visible at width {}",size.x);
             }
             for (filter,filename,prefix_path) in [("Characters","characters","characters/"),("Locations","locations","worlds/"),("Audio","audio","audio/")] {
-                if !assets.iter().any(|a|a["path"].as_str().is_some_and(|path|path.starts_with(prefix_path)||filter=="Locations"&&path.starts_with("special-stages/")) && (a["canStageMedia"]==true||a["canStageRig"]==true)){continue;}
+                if !assets.iter().any(|a|a["path"].as_str().is_some_and(|path|path.starts_with(prefix_path)||filter=="Locations"&&path.starts_with("special-stages/")) && (a["canStageMedia"]==true||a["canStageRig"]==true||a["canStageWorld"]==true)){continue;}
                 capture.tap(&mut app,filter);
                 let button=if filter=="Audio"{"Add audio"}else{"Add media"};
                 // Characters may contain rigs as well as ordinary GIFs.
                 let mut found=false;
                 for _ in 0..160{
                     let labels=capture.render(&mut app,false,vec![],None);
-                    if labels.iter().any(|(s,_)|s==button||filter=="Characters"&&s=="Add editable rig"){found=true;break;}
+                    if labels.iter().any(|(s,_)|s==button||filter=="Characters"&&s=="Add editable rig"||filter=="Locations"&&s=="Add world"){found=true;break;}
                     std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 assert!(found,"No usable native {filter} assets");
@@ -194,10 +194,11 @@ fn workspace_sonic_pack_screenshots() {
                         "Audio"=>("audio/original-sfx/","Original SFX","sfx-only",true),
                         _=>continue,
                     };
-                    let total=assets.iter().filter(|asset|
+                    let world_count=assets.iter().filter(|a|a["path"].as_str().is_some_and(|path|path.starts_with(folder)) && a["canStageWorld"]==true).count();
+                    let total=if world_count>0 {world_count}else{assets.iter().filter(|asset|
                         asset["path"].as_str().is_some_and(|path|path.starts_with(folder))
                         && (asset["canStageMedia"]==true || asset["canStageRig"]==true)
-                    ).count();
+                    ).count()};
                     if total==0 {continue;}
                     if !capture.select_folder(&mut app,display,total) {
                         assert!(!required,"Native ComboBox could not select the actual {display} group");
@@ -209,7 +210,7 @@ fn workspace_sonic_pack_screenshots() {
                     capture.await_label(&mut app,&format!("{total} assets"));
                     if filter!="Audio" {
                         app.editor.as_mut().unwrap().media_browser.clear_pack_previews_for_capture();
-                        capture.await_preview(&mut app,3); // verified cover + two actual resource thumbnails
+                        capture.await_preview(&mut app,if world_count>0 {2}else{3}); // verified cover + actual resource thumbnails
                     }
                     let labels=capture.render(&mut app,false,vec![],Some(&out.join(format!("{prefix}-{shot}-{}.jpg",size.x as u32))));
                     let contains=|name:&str| labels.iter().any(|(s,_)|s==name);
@@ -222,6 +223,21 @@ fn workspace_sonic_pack_screenshots() {
                         assert!(!labels.iter().any(|(s,_)|s=="Reference Mixes" || s.contains("0.00 MB")));
                     }
                 }
+            }
+            if supplied.is_none() {
+                capture.tap(&mut app,"Locations");
+                let count=app.editor.as_ref().unwrap().layers.len();
+                capture.tap(&mut app,"Add world");
+                for _ in 0..240 {
+                    capture.render(&mut app,false,vec![],None);
+                    if app.editor.as_ref().unwrap().layers.len()==count+2 {break;}
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                let state=app.editor.as_mut().unwrap();
+                assert_eq!(state.layers.len(),count+2,"One tap must add the complete ready world");
+                assert!(state.layers[count].media_display.world_scroll.is_some());
+                state.undo();
+                assert_eq!(state.layers.len(),count);
             }
         }
     });

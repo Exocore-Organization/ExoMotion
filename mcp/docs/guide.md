@@ -40,6 +40,7 @@ Ask whether the user wants an original edit from scratch or a downloadable templ
 {"name":"template_download","arguments":{"id":"ChoruOfficial/org.exocore.animation"}}
 {"name":"template_skill_read","arguments":{"id":"ChoruOfficial/org.exocore.animation"}}
 {"name":"template_asset_list","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw"}}
+{"name":"template_world_add","arguments":{"id":"Local/your-pack","path":"worlds/green-hill/world.exoworld","project_id":"PROJECT","validate_only":true}}
 {"name":"template_asset_download","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw","path":"characters/accessories/bob_hair.glb","stage_model":true}}
 {"name":"template_asset_read","arguments":{"id":"ChoruOfficial/org.exocore.ang-ilaw","path":"characters/manifest.json"}}
 {"name":"template_open","arguments":{"id":"ChoruOfficial/org.exocore.animation"}}

@@ -7,6 +7,7 @@ pub(super) enum Pick {
     Visual(Asset),
     Model(String, crate::spatial::Model),
     Rig(crate::server::PreparedRig),
+    World(crate::server::PreparedWorld),
     Audio(String, crate::audio::Prepared),
     Library(Vec<Item>),
 }
@@ -17,6 +18,7 @@ pub(super) enum ResourceKind {
     Visual,
     Audio,
     Rig,
+    World,
 }
 impl ResourceKind {
     pub(super) fn from_path(path: &str) -> Option<Self> {
@@ -26,6 +28,7 @@ impl ResourceKind {
             "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "mp4" => Some(Self::Visual),
             "mp3" | "m4a" => Some(Self::Audio),
             "exojoint" => Some(Self::Rig),
+            "exoworld" => Some(Self::World),
             _ => None,
         }
     }
@@ -49,7 +52,7 @@ impl Picker {
         self.next().map(|result| {
             result.and_then(|item| match item {
                 Pick::Visual(asset) => Ok(asset),
-                Pick::Audio(..) | Pick::Library(_) | Pick::Model(..) | Pick::Rig(_) => {
+                Pick::Audio(..) | Pick::Library(_) | Pick::Model(..) | Pick::Rig(_) | Pick::World(_) => {
                     Err("Choose a photo or video".into())
                 }
             })
@@ -87,8 +90,8 @@ impl Picker {
                 if ResourceKind::from_path(&path) != Some(kind) {
                     return Err("Unsupported resource".into());
                 }
-                if matches!(kind, ResourceKind::Audio | ResourceKind::Rig) && scene.is_some() {
-                    return Err("Insert audio or a 2D rig on the main timeline".into());
+                if matches!(kind, ResourceKind::Audio | ResourceKind::Rig | ResourceKind::World) && scene.is_some() {
+                    return Err("Insert audio, 2D rigs and ready worlds on the main timeline".into());
                 }
                 let picked = match kind {
                     ResourceKind::Model => {
@@ -107,6 +110,10 @@ impl Picker {
                         } else {
                             Pick::Visual(asset)
                         }
+                    }
+                    ResourceKind::World => {
+                        let world=super::template_resources::retry_pack(||crate::server::template_cached_world_open(&id,&path))?;
+                        Pick::World(world)
                     }
                     ResourceKind::Rig => {
                         let rig = super::template_resources::retry_pack(|| {

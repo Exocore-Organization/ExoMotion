@@ -4,7 +4,7 @@ Read project_list / project_resume and all relevant layers if continuing existin
 
 Use native world_scroll_set, then inspect world_scroll_get and actual preview frames:
 
-- rate: signed source tile cycles per second. Positive = scenery moves left (runner moves right); negative = right; zero = still.
+- rate: any finite signed source tile cycles per second (no arbitrary speed ceiling). Positive = scenery moves left (runner moves right); negative = right; zero = still. Finite f64 rate and existing f32 time/UV precision apply. NaN and infinity are rejected.
 - phase: starting offset as a fraction from 0 to 1.
 - tiles: 1–16 across the existing displayed image box; tile height remains unchanged.
 - pixel_snap: quantize phase to source texels for pixel-style motion; use integer-scaled art.
@@ -18,4 +18,4 @@ Example far layer:
 {"name":"world_scroll_get","arguments":{"project_id":"$PROJECT","layer_id":"$A"}}
 ```
 
-Use 0.35 for mid scenery, 0.6–1.2 for ground, tuned to the specific tile width and gait. Inspect the wrap boundary; ensure sources are truly tileable. A mismatched seam will remain visible, so crop or author compatible edges. Use precise editable transform keys for scene geography or custom staged jumps. World Scroll is only a 2D image/GIF clock, not physics or a game engine. It has no external asset-fetching behavior.
+Use 0.35 for mid scenery, 0.6–1.2 for ordinary ground, or much larger rates for fast motion, tuned to the specific tile width and gait. Very high rates can alias at the project FPS: a repeat moving exactly a whole tile every frame may look still, and more than half a tile per frame may appear reversed. Use the Fast and Very fast presets (0.30 and 0.45 cycles per frame) as starting points or set the desired numeric rate and inspect real frames. Inspect the wrap boundary; ensure sources are truly tileable. A mismatched seam will remain visible, so crop or author compatible edges. Use precise editable transform keys for scene geography or custom staged jumps. World Scroll is only a 2D image/GIF clock, not physics or a game engine. It has no external asset-fetching behavior.

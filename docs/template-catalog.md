@@ -179,3 +179,45 @@ starts at the playhead and must fit the remaining project duration. MCP:
 returns an upload ID; then use `exojoint_validate` and `exojoint_compile` with
 the target project ID. Reference-only packages cannot compile. GIFs/SFX and
 audio remain normal media clips with native timeline timing.
+
+### Ready 2D world resources
+
+A private or downloaded pack may index one `worlds/<stage>/world.exoworld`
+(or `special-stages/<stage>/world.exoworld`) for one-tap editable scenery.
+This UTF-8 JSON file is declarative, schema version 1, with **1–8 still-image
+layers in bottom-to-top order**. Every path is exact, pack-relative, and
+listed in the actual verified asset index. Helper source images can live
+under `layers/` and are hidden from the dedicated 2D resource shelf; the
+ready-world card uses the indexed thumbnail and adds all layers at once.
+
+```json
+{
+  "schemaVersion": 1,
+  "name": "Green Hill",
+  "thumbnail": "worlds/green-hill/layers/preview.webp",
+  "layers": [
+    {"name":"Sky","path":"worlds/green-hill/layers/sky.webp","position":[0.5,0.5],"scale":[1.0,1.0]},
+    {"name":"Ground","path":"worlds/green-hill/layers/ground.webp","position":[0.5,0.875],"scale":[1.0,0.25],
+     "scroll":{"rate":0.4,"phase":0,"tiles":2,"pixel_snap":true}}
+  ]
+}
+```
+
+Positions and dimensions are normalized to the composition; media fit is
+Stretch, not Contain. Scroll settings are the existing native World Scroll
+parameters, with positive rate moving left and negative rate right. The
+manifest must fit 64 KiB; referenced still images are limited to 16 MiB
+total encoded source and 16 megapixels total before insertion. Hashes and
+image dimensions are checked on Add. No code, URLs, absolute paths,
+unindexed files or arbitrary external resources can execute or be opened.
+
+Home → Templates → install the complete pack, then editor Add → Packs →
+Locations → Add world. The preset becomes independent editable native
+image layers behind existing artwork, at the playhead through the remaining
+timeline. A failed image validation leaves the previous project unchanged;
+Undo removes the entire added world as one operation. Other indexed images
+remain accessible via Images unless kept in helper source folders. MCP:
+discover `canStageWorld` and `worldName` in `template_asset_list`; use
+`template_world_add({id,path,project_id,start_frame,end_frame,validate_only})`.
+All edits target the exact active project and are committed only when the
+full native assembly validates.

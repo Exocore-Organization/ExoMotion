@@ -5,14 +5,13 @@ use crate::state::{self, EditorState, Layer, LayerKind};
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
-pub(crate) const MAX_RATE: f32 = 8.;
 pub(crate) const MAX_TILES: u8 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     /// Positive rates move the landscape left, negative rates move it right.
-    pub rate: f32,
+    pub rate: f64,
     pub phase: f32,
     pub tiles: u8,
     pub pixel_snap: bool,
@@ -24,8 +23,8 @@ impl Default for Settings {
 }
 impl Settings {
     pub fn validate(self) -> Result<(), String> {
-        if !self.rate.is_finite() || self.rate.abs() > MAX_RATE {
-            return Err("World Scroll rate must be between -8 and 8 tiles/sec".into());
+        if !self.rate.is_finite() {
+            return Err("World Scroll rate must be a finite number (tiles/sec)".into());
         }
         if !self.phase.is_finite() || !(0. ..=1.).contains(&self.phase) {
             return Err("World Scroll phase must be a fraction from 0 to 1".into());
@@ -36,14 +35,16 @@ impl Settings {
         Ok(())
     }
 
-    /// Calculate with double precision, wrapping before conversion to f32.
-    /// Random access and backward scrubbing never accumulate phase drift.
+    /// Wrap the exact represented binary product before adding the phase.
+    /// Even a finite rate whose product would overflow f64 is safe; random
+    /// access never walks through wraps or accumulates state.
     pub fn phase_at(self, seconds: f32) -> f32 {
         if self.validate().is_err() || !seconds.is_finite() {
             return 0.;
         }
-        let p = (f64::from(self.phase) + f64::from(seconds.max(0.)) * f64::from(self.rate))
-            .rem_euclid(1.) as f32;
+        let travel = product_fraction(self.rate.abs(), f64::from(seconds.max(0.)));
+        let signed = if self.rate.is_sign_negative() { -travel } else { travel };
+        let p = (f64::from(self.phase) + signed).rem_euclid(1.) as f32;
         if p >= 1. { 0. } else { p }
     }
 
@@ -75,6 +76,42 @@ impl Settings {
             Some((x, uv))
         }).collect()
     }
+}
+
+/// Integer significand and binary exponent for a finite non-negative f64.
+/// This also handles subnormals and zero without forming an infinite value.
+fn float_parts(value: f64) -> (u64, i32) {
+    let bits = value.to_bits();
+    let significand = bits & ((1_u64 << 52) - 1);
+    let exponent = ((bits >> 52) & 0x7ff) as i32;
+    if exponent == 0 {
+        (significand, -1074)
+    } else {
+        (significand | (1_u64 << 52), exponent - 1023 - 52)
+    }
+}
+
+/// Fractional part of the product of two finite non-negative binary floats.
+/// Two 53-bit significands fit exactly in a bounded 106-bit product. Integer
+/// wraps are discarded before conversion to f64, preserving the fractional
+/// phase at extreme rates without multiplication overflow or per-wrap work.
+fn product_fraction(a: f64, b: f64) -> f64 {
+    let (ma, ea) = float_parts(a);
+    let (mb, eb) = float_parts(b);
+    let exponent = ea + eb;
+    if exponent >= 0 || ma == 0 || mb == 0 {
+        return 0.;
+    }
+    let fraction_bits = (-exponent) as u32;
+    let product = u128::from(ma) * u128::from(mb);
+    let remainder = if fraction_bits < 128 {
+        product & ((1_u128 << fraction_bits) - 1)
+    } else {
+        product
+    };
+    // Extremely tiny products may round to zero, well below the f32 UV
+    // resolution. They never cause an overflow or unbounded allocation.
+    remainder as f64 * 2_f64.powi(exponent)
 }
 
 /// Still images and looping GIFs use the same native media picture path.
@@ -148,7 +185,7 @@ mod tests {
     #[test]
     fn world_scroll_tiles_cover_box_exactly_and_wrap() {
         for tiles in [1, 2, 16] {
-            for rate in [-2., 0., 0.5, 8.] {
+            for rate in [-f64::MAX, -12_345.5, -2., 0., 0.5, 8., 256.75, f64::MAX] {
                 let cfg = Settings { rate, tiles, phase: 0.37, pixel_snap: false };
                 for t in [0., 0.02, 1., 315., 12000.] {
                     let s = cfg.segments(t, 128);
@@ -170,6 +207,33 @@ mod tests {
     }
 
     #[test]
+    fn world_scroll_unbounded_rate_is_deterministic_and_overflow_safe() {
+        // Exact fractional product even though travel spans trillions of
+        // repeats. No iterating over those wraps.
+        let cfg = Settings { rate: 1_000_000_000_001.5, phase: 0.25, tiles: 16, pixel_snap: false };
+        assert!(cfg.validate().is_ok());
+        assert_eq!(cfg.phase_at(0.125), 0.4375);
+        assert_eq!(cfg.phase_at(1.125), 0.9375);
+        assert_eq!(cfg.phase_at(0.125), 0.4375);
+        let reversed = Settings { rate: -cfg.rate, ..cfg };
+        assert_eq!(reversed.phase_at(0.125), 0.0625);
+        assert_eq!(reversed.phase_at(1.125), 0.5625);
+        let wrapped = Settings { rate: 128.5, ..cfg };
+        assert_eq!(wrapped.phase_at(2.), wrapped.phase_at(0.));
+        for rate in [f64::MAX, -f64::MAX] {
+            let huge = Settings { rate, ..cfg };
+            assert!(huge.validate().is_ok());
+            // A naive rate*t overflows; the exact binary inputs have no
+            // fractional product here, so the authored phase is retained.
+            assert_eq!(huge.phase_at(2.), 0.25);
+            assert_eq!(huge.phase_at(f32::MAX), 0.25);
+            assert!(huge.segments(10., 768).len() <= usize::from(MAX_TILES) + 1);
+        }
+        assert!(Settings { rate: f64::INFINITY, ..cfg }.validate().is_err());
+        assert!(Settings { rate: f64::NEG_INFINITY, ..cfg }.validate().is_err());
+    }
+
+    #[test]
     fn world_scroll_preserves_source_and_native_roundtrip() {
         let mut s = EditorState::new(Project::new("world", "World", 320, 180,
             FrameRate { numerator: 30, denominator: 1 }), None);
@@ -178,13 +242,13 @@ mod tests {
         l.source = Some(source.into());
         let id = l.id.clone();
         s.layers.push(l);
-        let cfg = Settings { rate: -0.5, phase: 0.2, tiles: 4, pixel_snap: false };
+        let cfg = Settings { rate: -123_456.789_123, phase: 0.2, tiles: 4, pixel_snap: false };
         assert!(configure(&mut s, &id, Some(cfg), true).unwrap());
         assert_eq!(s.layers[0].media_display.world_scroll, None);
         assert!(configure(&mut s, &id, Some(cfg), false).unwrap());
         assert_eq!(s.layers[0].source.as_deref(), Some(source));
         assert!(!configure(&mut s, &id, Some(cfg), false).unwrap());
-        assert!(configure(&mut s, &id, Some(Settings { rate: f32::NAN, ..cfg }), false).is_err());
+        assert!(configure(&mut s, &id, Some(Settings { rate: f64::NAN, ..cfg }), false).is_err());
         s.sync_project().unwrap();
         let saved = crate::archive::read(&crate::archive::zip(&s.project).unwrap()).unwrap();
         let layer: Layer = serde_json::from_value(saved.metadata[state::LAYERS_METADATA_KEY][0].clone()).unwrap();
@@ -230,7 +294,8 @@ mod tests {
         l.source = Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes.into_inner())).into());
         let id = l.id.clone();
         s.layers.push(l);
-        configure(&mut s, &id, Some(Settings { rate: 0.5, phase: 0., tiles: 1, pixel_snap: true }), false).unwrap();
+        // The previous 8-tiles/s cap would refuse this actual render.
+        configure(&mut s, &id, Some(Settings { rate: 100.5, phase: 0., tiles: 1, pixel_snap: true }), false).unwrap();
         let original = s.layers[0].source.clone();
         // Simulate a device whose actual maximum texture side is 2048.
         let gpu = egui::Context::default();

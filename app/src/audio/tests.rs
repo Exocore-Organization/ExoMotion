@@ -14,7 +14,7 @@ fn start(player: &mut Playback, s: &mut EditorState) {
     let begin = std::time::Instant::now();
     loop {
         player.update(Some(s));
-        if player.pending.is_none() {
+        if !player.loading() {
             break;
         }
         assert!(begin.elapsed().as_secs() < 60);
@@ -148,13 +148,13 @@ fn audio_mixer_tracks_rate_changes_pause_seek_mute_and_shared_reload() {
     let key = player.voices[&id].key.clone();
     let samples = player.clips[&key].audio.clone();
     assert_eq!(src.by_ref().take(4410 * 2).count(), 4410 * 2);
-    assert!((player.advance(&s, 0.02) - 0.1).abs() < 0.001);
+    assert_eq!(player.advance(&s, 0.02), 0.);
     s.seek(0.1);
     s.layers[0].speed = 2.;
     s.layers[0].speed_keyframes = vec![keyframe(0., 1.), keyframe(0.1, 2.)];
     player.update(Some(&mut s));
     assert_eq!(src.by_ref().take(2205 * 2).count(), 2205 * 2);
-    assert!((player.voices[&id].source.position().unwrap() - 0.2).abs() < 0.001);
+    assert!((player.voices[&id].source.position().unwrap() - 0.25).abs() < 0.001);
     s.layers[0].speed = 1.;
     s.layers[0].speed_keyframes.clear();
     s.seek(0.4);
@@ -321,6 +321,80 @@ fn timing_playback_accumulates_subframes() {
         s.seek(t);
         assert_eq!(s.frame(s.playhead_sec), n / 2);
     }
+}
+
+#[test]
+fn timing_audio_start_holds_nonzero_playhead_through_delayed_open_and_prefetch() {
+    let mut s = state(SILENT);
+    let id = audio::extract(&mut s).unwrap();
+    s.seek(0.25);
+    let (mut player, mut src) = mixer(&s);
+    // Simulate the asynchronous platform device open without requiring
+    // hardware, and don't count idle or decoder time as playback time.
+    let output = player.output.take().unwrap();
+    let (ready, wait) = mpsc::sync_channel(1);
+    player.opening = Some((std::time::Instant::now(), wait));
+    s.playing = true;
+    assert_eq!(player.advance(&s, 30.), 0.25);
+    player.update(Some(&mut s));
+    assert!(player.loading());
+    assert_eq!(player.advance(&s, 2.), 0.25);
+    assert!(ready.send(Ok(output)).is_ok());
+    player.update(Some(&mut s));
+    start(&mut player, &mut s);
+    assert!((player.voices[&id].source.position().unwrap() - 0.25).abs() < 0.001);
+    // The mixer can pull 400ms of audio before the first UI presentation.
+    assert_eq!(src.by_ref().take(17640 * 2).count(), 17640 * 2);
+    let prefetched = player.voices[&id].source.position().unwrap();
+    assert!(prefetched > 0.60);
+    let first = player.advance(&s, 1.);
+    assert_eq!(first, 0.25);
+    s.advance_playback(first);
+    player.update(Some(&mut s));
+    let next = player.advance(&s, 1. / 60.);
+    assert_eq!(s.frame(next), 16);
+    s.advance_playback(next);
+    player.update(Some(&mut s));
+    assert_eq!(player.voices[&id].source.position().unwrap(), prefetched);
+
+    // A genuine seek is exact even when the source is already buffered
+    // beyond it, and restarts the visual clock at the selected position.
+    s.seek(0.55);
+    assert_eq!(player.advance(&s, 5.), 0.55);
+    player.update(Some(&mut s));
+    assert!((player.voices[&id].source.position().unwrap() - 0.55).abs() < 0.001);
+    assert_eq!(player.advance(&s, 1.), 0.55);
+    player.update(Some(&mut s));
+    assert_eq!(s.frame(player.advance(&s, 1. / 60.)), 34);
+}
+
+#[test]
+fn timing_sonic_starter_audio_when_supplied() {
+    let Some(path) = std::env::var_os("EXOMOTION_SONIC_AUDIO_STARTER") else {
+        return;
+    };
+    let project = crate::archive::read(&std::fs::read(path).unwrap()).unwrap();
+    let mut s = EditorState::new(project, None);
+    let (id, at) = cues(&s)
+        .find_map(|c| {
+            let at = c.start + 1. / s.fps();
+            (at < c.end).then(|| (c.layer.id.clone(), at))
+        })
+        .expect("starter contains a playable audio clip");
+    s.seek(at);
+    let source_offset = cues(&s)
+        .find(|c| c.layer.id == id)
+        .unwrap()
+        .offset(at)
+        .unwrap();
+    let (mut player, _src) = mixer(&s);
+    s.playing = true;
+    assert_eq!(player.advance(&s, 10.), at);
+    start(&mut player, &mut s);
+    assert!((player.voices[&id].source.position().unwrap() - source_offset).abs() < 0.001);
+    assert_eq!(player.advance(&s, 1.5), at);
+    player.update(Some(&mut s));
+    assert_eq!(s.frame(player.advance(&s, 1. / s.fps())), s.frame(at) + 1);
 }
 
 #[test]

@@ -84,7 +84,7 @@ impl Filter {
         match self {
             Self::All => true,
             Self::Characters => matches!(kind, ResourceKind::Model | ResourceKind::Rig) && path.starts_with("characters/"),
-            Self::Worlds => kind == ResourceKind::Model && path.starts_with("worlds/"),
+            Self::Worlds => (kind==ResourceKind::Model && path.starts_with("worlds/")) || (kind==ResourceKind::World && (path.starts_with("worlds/")||path.starts_with("special-stages/"))),
             Self::Props => kind == ResourceKind::Model && path.starts_with("props/"),
             Self::Images => kind == ResourceKind::Visual,
             Self::Audio => kind == ResourceKind::Audio,
@@ -97,7 +97,7 @@ impl Filter {
     fn includes_2d(self, path: &str, kind: ResourceKind) -> bool {
         match self {
             Self::Characters => matches!(kind, ResourceKind::Visual | ResourceKind::Rig) && path.starts_with("characters/"),
-            Self::Worlds => kind == ResourceKind::Visual && (path.starts_with("worlds/") || path.starts_with("special-stages/")),
+            Self::Worlds => matches!(kind,ResourceKind::Visual|ResourceKind::World) && (path.starts_with("worlds/") || path.starts_with("special-stages/")),
             Self::Props => kind == ResourceKind::Visual && path.starts_with("props/"),
             _ => self.includes(path, kind),
         }
@@ -595,13 +595,16 @@ impl Packs {
         };
         let native_path = glb_counterpart(path).filter(|candidate| has_path(candidate));
         let has_source = blend_counterpart(path).is_some_and(|candidate| has_path(&candidate));
-        let preview_path = native_path.as_deref().unwrap_or(path);
+        let preview_path = if kind==ResourceKind::World {
+            meta["worldThumbnail"].as_str().unwrap_or(path)
+        } else {native_path.as_deref().unwrap_or(path)};
         let source_only = path.ends_with(".blend") && native_path.is_none();
         let preview_failed = self.failed.contains(&thumb_key(id, version, preview_path));
         let ext = path.rsplit('.').next().unwrap_or("").to_ascii_uppercase();
         let source = match kind {
             ResourceKind::Model => Some(Preview::Model),
             ResourceKind::Visual if ext != "MP4" => Some(Preview::Image),
+            ResourceKind::World => Some(Preview::Image),
             _ => None,
         };
         let icon = match kind {
@@ -609,6 +612,7 @@ impl Packs {
             ResourceKind::Visual => Icon::Media,
             ResourceKind::Audio => Icon::Music,
             ResourceKind::Rig => Icon::Parent,
+            ResourceKind::World => Icon::Media,
         };
         let action = match kind {
             ResourceKind::Model if native_path.is_some() => "Use GLB",
@@ -619,9 +623,11 @@ impl Packs {
             ResourceKind::Visual => "Add media",
             ResourceKind::Audio => "Add audio",
             ResourceKind::Rig => "Add editable rig",
+            ResourceKind::World => "Add world",
         };
         let is_2d = self.rows.as_ref().is_some_and(|rows| rows.iter().any(|row| row["id"] == id && only_2d(row)));
-        let kind_label = if native_path.is_some() {
+        let world_label=format!("Ready world · {} layers",meta["worldLayerCount"].as_u64().unwrap_or(0));
+        let kind_label = if kind==ResourceKind::World {world_label.as_str()} else if native_path.is_some() {
             "Source · GLB preview"
         } else if source_only && preview_failed {
             "Source · GLB needed"
@@ -637,9 +643,10 @@ impl Packs {
                 ResourceKind::Visual => "Image",
                 ResourceKind::Audio => "Audio",
                 ResourceKind::Rig => "2D joint rig",
+                ResourceKind::World => "Ready world",
             }
         };
-        let fits = kind == ResourceKind::Model
+        let fits = kind == ResourceKind::Model || kind==ResourceKind::World
             || meta["sizeBytes"].as_u64().unwrap_or(u64::MAX) <=
                 if kind == ResourceKind::Rig { 32 << 20 } else { crate::media::LIMIT as u64 };
         let enabled = !busy && self.task.is_none() && fits && !(source_only && preview_failed);
@@ -668,7 +675,7 @@ impl Packs {
                     painter.galley(badge.left_top() + egui::vec2(6., 3.5), fmt, p.text_on_art);
                 };
                 let text_and_add = |ui: &mut egui::Ui, chosen: &mut bool| {
-                    if is_2d {
+                    if is_2d && kind!=ResourceKind::World {
                         if let Some(group) = resource_group(path) {
                             ui.add(
                                 egui::Label::new(
@@ -679,7 +686,7 @@ impl Packs {
                             ).on_hover_text(group);
                         }
                     }
-                    let title = name_for(path);
+                    let title = if kind==ResourceKind::World {meta["worldName"].as_str().map(str::to_owned).unwrap_or_else(||name_for(path))} else {name_for(path)};
                     ui.add(
                         egui::Label::new(
                             RichText::new(title)
@@ -690,10 +697,10 @@ impl Packs {
                     )
                     .on_hover_text(path);
                     ui.label(
-                        RichText::new(format!(
+                        RichText::new(if kind==ResourceKind::World {kind_label.to_owned()} else {format!(
                             "{kind_label}  ·  {}",
                             resource_size(meta["sizeBytes"].as_u64().unwrap_or_default())
-                        ))
+                        )})
                         .size(11.)
                         .color(p.text_muted),
                     );
@@ -975,6 +982,8 @@ impl Packs {
                     });
                 });
         }
+        let world_groups=self.files.iter().filter(|r|r["canStageWorld"]==true)
+            .filter_map(|r|resource_group(r["path"].as_str()?)).collect::<HashSet<_>>();
         let mut assets: Vec<(Value, String, ResourceKind)> = self
             .files
             .iter()
@@ -982,7 +991,12 @@ impl Packs {
                 let path = row["path"].as_str()?;
                 let kind = ResourceKind::from_path(path)?;
                 if row["downloaded"] != true
-                    || (in_3d && matches!(kind, ResourceKind::Audio | ResourceKind::Rig))
+                    || (in_3d && matches!(kind, ResourceKind::Audio | ResourceKind::Rig | ResourceKind::World))
+                    || (kind==ResourceKind::World && row["canStageWorld"]!=true)
+                    || (!in_3d && is_2d && kind!=ResourceKind::World && (
+                        path.contains("/layers/") || path.contains("/sources/")
+                        || (self.filter!=Filter::Images && resource_group(path).is_some_and(|group|world_groups.contains(group)))
+                    ))
                     || (path.ends_with(".blend") && self.filter != Filter::Sources)
                     || !(if is_2d { self.filter.includes_2d(path, kind) } else { self.filter.includes(path, kind) })
                 {
@@ -1022,9 +1036,9 @@ impl Packs {
             self.group_filter = None;
         }
         let query = self.query.trim().to_lowercase();
-        assets.retain(|(_,path,_)| {
+        assets.retain(|(meta,path,_)| {
             self.group_filter.as_deref().is_none_or(|group| resource_group(path) == Some(group))
-                && matches_resource_query(path,&query,is_2d)
+                && (matches_resource_query(path,&query,is_2d)||meta["worldName"].as_str().is_some_and(|name|name.to_lowercase().contains(&query)))
         });
         assets.sort_by_key(|(_, path, kind)| {
             (
@@ -1040,6 +1054,7 @@ impl Packs {
                         ResourceKind::Audio => 1,
                         ResourceKind::Model => 2,
                         ResourceKind::Rig => 0,
+                        ResourceKind::World => 0,
                     }
                 },
                 path.ends_with(".blend"),
@@ -1161,6 +1176,9 @@ mod tests {
         assert_eq!(resource_group("props/ring.webp"),Some("props"));
         assert_eq!(resource_group("docs/guide.md"),None);
         assert!(Filter::Worlds.includes_2d(special,ResourceKind::Visual));
+        assert_eq!(ResourceKind::from_path("worlds/qa/world.exoworld"),Some(ResourceKind::World));
+        assert!(Filter::Worlds.includes_2d("worlds/qa/world.exoworld",ResourceKind::World));
+        assert!(!Filter::Images.includes_2d("worlds/qa/world.exoworld",ResourceKind::World));
         assert!(!Filter::Worlds.includes(special,ResourceKind::Visual));
         assert!(matches_resource_query(sonic,"sonic walk",true));
         assert!(matches_resource_query("characters/sonic/animations/04-spin-dash.gif","spin-dash",true));

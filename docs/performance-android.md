@@ -6,6 +6,8 @@ The reproducible failure on the development host was synchronous work. Import de
 
 The desktop and Android file picker now prepares the audio on its existing worker. Direct inserts can transfer one decoded recording up to 16 MiB into the playback cache. Larger and reopened clips use a shared background decoder with two queued requests, a single pending job per player, bounded results and packet cancellation. Pausing, leaving the clip or switching projects invalidates obsolete work. A dedicated thread owns device open and teardown. The editor polls with a five-second startup timeout. Hardware opening is limited to two owners across playback and audition. Active recordings still use whole decoded PCM, capped at 16,777,216 samples per player. The input limit remains 20 MiB. This is not streaming playback.
 
+The presentation clock discards time spent idle, opening the audio device or waiting for the initial decode. It resumes from the selected frame rather than using Rodio's sample-pull cursor as the audible hardware clock. Buffered samples must not move the timeline ahead or repeatedly restart a voice. Genuine seeks reschedule at the exact source offset; persistent mixer lag may recover by rescheduling a voice. The deterministic mixer regression simulates delayed device startup and 400 ms of read-ahead. Physical output latency still depends on the platform audio buffer and requires a device test.
+
 Markers are sorted at load and insertion. Painting jumps to the first on-screen marker and stops at the right edge. The selected audio strip reuses its stored waveform. Waveform generation still finishes before insertion.
 
 ### Desktop measurements

@@ -14,6 +14,9 @@ struct Playing {
     source: device::Voice,
     key: String,
     speed: f32,
+    source_in_ms: u64,
+    start_sec: f32,
+    behind_ticks: u8,
 }
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -85,11 +88,14 @@ pub struct Playback {
     blips_key: Option<u64>,
     blips: Option<(device::Voice, f32)>,
     last: Option<f32>,
+    predicted: Option<f32>,
     remainder: f64,
+    rebase: bool,
+    waiting: bool,
 }
 impl Playback {
     pub(crate) fn loading(&self) -> bool {
-        self.pending.is_some() || self.opening.is_some()
+        self.pending.is_some() || self.opening.is_some() || self.waiting
     }
     /// Only release decoded buffers without a live voice. Never truncate a clip.
     pub(crate) fn trim_inactive(&mut self) {
@@ -99,41 +105,32 @@ impl Playback {
     pub(crate) fn subframe(&self) -> f32 {
         self.remainder as f32
     }
-    // Prefer the device clock while a continuous clip is running. A seek always wins.
+    // The native mixer cursor is the position of samples *requested* by the
+    // device, not the audible hardware position. Android may pull an entire
+    // buffer at once when starting a stream. Let the editor's elapsed clock
+    // advance the timeline; using that prefetch cursor as the presentation
+    // clock makes the very first displayed frames leap ahead of the user.
     pub fn advance(&mut self, s: &EditorState, dt: f32) -> f32 {
-        if (self.opening.is_some() || self.pending.is_some())
-            && self.voices.is_empty()
-            && self.blips.is_none()
-        {
+        let loading = self.loading() && self.voices.is_empty() && self.blips.is_none();
+        // Play may be toggled before this pass (keyboard/MCP), so dt can be
+        // the time since an idle render, not time since Play was pressed.
+        // Likewise a seek or async device/decode completion starts a fresh
+        // clock interval instead of charging that waiting time to the clip.
+        let relocated = self.last != Some(s.playhead_sec) || self.project != s.project.id;
+        if relocated || loading || self.rebase {
+            self.remainder = 0.;
+            self.predicted = if relocated { None } else { Some(s.playhead_sec) };
+            self.rebase = loading;
             return s.playhead_sec;
         }
-        if self.last == Some(s.playhead_sec) && s.project.id == self.project {
-            for cue in cues(s) {
-                if !cue.layer.speed_keyframes.is_empty() {
-                    continue;
-                }
-                if let Some(v) = self.voices.get(&cue.layer.id) {
-                    if let Some(pos) = v.source.position() {
-                        let time = cue.layer.start_sec
-                            + (pos - cue.clip.source_in_ms as f32 * 0.001) / v.speed;
-                        if time > s.playhead_sec && (time - s.playhead_sec - dt).abs() < 1.0 {
-                            let frame = (time as f64 * s.fps() as f64 + 1e-5).floor();
-                            self.remainder = (time as f64 - frame / s.fps() as f64).max(0.);
-                            return frame as f32 / s.fps();
-                        }
-                    }
-                }
-            }
-        }
         // Preserve subframe time on displays faster than the composition.
-        if self.last.is_some_and(|last| last != s.playhead_sec) {
-            self.remainder = 0.;
-        }
-        let elapsed = self.remainder + dt as f64;
+        let elapsed = self.remainder + if dt.is_finite() { dt.max(0.) as f64 } else { 0. };
         let fps = s.fps() as f64;
         let frames = (elapsed * fps + 1e-7).floor();
-        self.remainder = elapsed - frames / fps;
-        (s.frame(s.playhead_sec) as f64 + frames) as f32 / s.fps()
+        self.remainder = (elapsed - frames / fps).max(0.);
+        let next = (s.frame(s.playhead_sec) as f64 + frames) as f32 / s.fps();
+        self.predicted = Some(next);
+        next
     }
     pub fn update(&mut self, s: Option<&mut EditorState>) {
         let Some(s) = s else {
@@ -189,11 +186,28 @@ impl Playback {
             self.blips = None;
             self.blips_key = None;
             self.last = None;
+            self.predicted = None;
             self.remainder = 0.;
+            self.rebase = false;
+            self.waiting = false;
             self.unavailable.clear();
             return;
         }
         let playhead = s.playhead_sec;
+        let first = self.last.is_none();
+        // A real seek (including a loop restart) is different from an
+        // ordinary clock tick. Always reschedule at the exact requested
+        // source offset, even when it is closer than the drift tolerance.
+        let seek = self
+            .predicted
+            .take()
+            .or(self.last)
+            .is_some_and(|at| at != playhead);
+        self.last = Some(playhead);
+        self.waiting = false;
+        if seek {
+            self.remainder = 0.;
+        }
         // Do not leave stale voices sounding when a clip is hidden, muted, removed or trimmed.
         let active: Vec<_> = cues(s)
             .filter(|cue| {
@@ -210,6 +224,10 @@ impl Playback {
                 Some((cue, offset))
             })
             .collect();
+        let has_audio = !active.is_empty() || blips::signature(s).is_some();
+        if (first || seek) && has_audio {
+            self.rebase = true;
+        }
         if self.pending.as_ref().is_some_and(|job| {
             !active
                 .iter()
@@ -223,7 +241,7 @@ impl Playback {
                     .iter()
                     .any(|(cue, _)| cue.layer.id == *id && v.key == cue.media.id)
         });
-        if self.output.is_none() && (!active.is_empty() || blips::signature(s).is_some()) {
+        if self.output.is_none() && has_audio {
             if self.output_failed {
                 return;
             }
@@ -257,9 +275,9 @@ impl Playback {
         } else {
             self.opening = None;
         }
-        let mut error = self.update_blips(s).err();
+        let mut error = self.update_blips(s, seek).err();
         for (cue, offset) in active {
-            if let Err(msg) = self.update_voice(&cue, offset) {
+            if let Err(msg) = self.update_voice(&cue, offset, seek) {
                 // An unsupported video soundtrack must not silence other clips
                 // or force the decoder to retry on every preview frame.
                 self.unavailable
@@ -270,20 +288,16 @@ impl Playback {
         if error.is_some() {
             s.status = error;
         }
-        self.last = Some(playhead);
     }
-    fn update_blips(&mut self, s: &EditorState) -> Result<(), String> {
+    fn update_blips(&mut self, s: &EditorState, seek: bool) -> Result<(), String> {
         let key = blips::signature(s);
         let now = s.playhead_sec;
         let drift = self.blips.as_ref().is_some_and(|(source, end)| {
             now < *end
                 && source
                     .position()
-                    .is_some_and(|time| (time - now).abs() > 0.12)
+                    .is_some_and(|time| time < now - 0.12)
         });
-        let seek = self
-            .last
-            .is_some_and(|last| now < last || now - last > 0.12);
         if self.blips_key == key && !drift && !seek {
             return Ok(());
         }
@@ -299,16 +313,25 @@ impl Playback {
         }
         Ok(())
     }
-    fn update_voice(&mut self, c: &Cue<'_>, offset: f32) -> Result<(), String> {
+    fn update_voice(&mut self, c: &Cue<'_>, offset: f32, seek: bool) -> Result<(), String> {
         let id = &c.layer.id;
         let speed = c.layer.speed.clamp(0.25, 4.);
         let gain = (c.layer.volume / 100.).clamp(0., 2.);
         if let Some(v) = self.voices.get_mut(id) {
-            let drift = v
+            // Positive lead is expected while the OS fills its audio buffer.
+            // Recreating the voice for every prefetch would repeatedly cut
+            // and replay sound. Recover only from a persistent lag, or a
+            // genuine seek/trim (exact source offset then takes precedence).
+            let behind = v
                 .source
                 .position()
-                .is_some_and(|p| (p - offset).abs() > 0.12 * speed.max(1.));
-            if !drift {
+                .is_some_and(|p| p < offset - 0.12 * speed.max(1.));
+            v.behind_ticks = if behind { v.behind_ticks.saturating_add(1) } else { 0 };
+            if !seek
+                && v.source_in_ms == c.clip.source_in_ms
+                && v.start_sec == c.layer.start_sec
+                && v.behind_ticks < 4
+            {
                 if speed != v.speed {
                     v.source.speed(speed);
                     v.speed = speed;
@@ -343,7 +366,7 @@ impl Playback {
                             cancel,
                         })
                     }
-                    Err(mpsc::TrySendError::Full(_)) => {}
+                    Err(mpsc::TrySendError::Full(_)) => self.waiting = true,
                     Err(_) => return Err("Audio worker unavailable".into()),
                 }
                 return Ok(());
@@ -389,6 +412,9 @@ impl Playback {
                 source,
                 key: key.clone(),
                 speed,
+                source_in_ms: c.clip.source_in_ms,
+                start_sec: c.layer.start_sec,
+                behind_ticks: 0,
             },
         );
         Ok(())

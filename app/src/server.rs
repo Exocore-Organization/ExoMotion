@@ -1201,6 +1201,14 @@ fn timeline_set_playhead(args: &Value) -> Result<Value, String> {
 
 /// UI and MCP invoke precisely the same template implementation and validation.
 pub(crate) use exojoint::PreparedRig;
+pub(crate) use templates::PreparedWorld;
+pub(crate) fn template_cached_world_open(id:&str,path:&str)->Result<PreparedWorld,String>{
+    templates::cached_world_open(id,path)
+}
+pub(crate) fn template_add_world(state:&mut crate::state::EditorState,world:PreparedWorld)->Result<String,String>{
+    templates::add_world_ui(state,world)
+}
+
 pub(crate) fn template_cached_rig_open(id: &str, path: &str) -> Result<PreparedRig, String> {
     exojoint::prepare_rig(templates::cached_rig_open(id, path)?)
 }

@@ -2126,7 +2126,7 @@ pub(super) fn tools() -> Vec<Value> {
     let id = json!({"id":{"type":"string","minLength":1,"maxLength":201}});
     vec![
         catalog::tool("template_list","List cached skill-only guides and editable resource packs, versions, tags and installation status. Optionally filter by kind, tag, or search query. When continuing an existing project, offer guides without creating a new project.",&[],json!({"kind":{"type":"string","enum":["skills","resources"]},"tag":{"type":"string","enum":["animation","skills","2d","3d"]},"query":{"type":"string","maxLength":200}})),
-        catalog::tool("template_import_local","Install a private verified folder-format pack offline from a completed media_upload ZIP (root exo-folder.json and its named folder). Requires a user-authorized local import. Keeps resources in the private template registry; accepts only a bounded upload ID, never arbitrary paths or URLs. Reimport to repair or update. No projects created or network requested.",&["upload_id"],json!({"upload_id":{"type":"string","minLength":1,"maxLength":100}})),
+        catalog::tool("template_import_local","Install a private verified folder-format pack offline from a completed media_upload ZIP (root exo-folder.json and one or more named folders, up to 16 verified packs). Requires a user-authorized local import. Keeps resources in the private template registry; accepts only a bounded upload ID, never arbitrary paths or URLs. Reimport to repair or update. No projects created or network requested.",&["upload_id"],json!({"upload_id":{"type":"string","minLength":1,"maxLength":100}})),
         catalog::tool("template_refresh","Refresh the public Google Drive repository index and GitHub exo.json with optional exo-folder.json and exo-skills.json companion manifests. Downloads only metadata; read warnings if an index or source is unavailable.",&[],json!({})),
         catalog::tool("template_get","Read metadata including pack kind, supported tags and whether it has a project for one ID from template_list.",&["id"],id.clone()),
         catalog::tool("template_download","Download or update only the selected item: a verified guide for Skills Only, or all indexed resources in one transactional offline pack or legacy ZIP. Reuses unchanged verified files by default; force=true redownloads every selected pack file to repair it even if the version is unchanged. Atomically replaces the installed generation only on successful validation and preserves editable projects and prior valid pack on failure.",&["id"],json!({"id":{"type":"string","minLength":1,"maxLength":201},"force":{"type":"boolean","description":"Explicitly redownload the selected full pack; do not reuse installed files."}})),
@@ -2546,6 +2546,65 @@ mod tests {
         let pack=ready_local(root.path(),id).unwrap();
         assert!(pack_files_local(root.path(),&pack,true).is_ok());
         assert!(project_from_payload(&pack,&pack.payload(root.path())).is_ok());
+    }
+
+    #[test]
+    fn private_zip_collection_validates_all_before_installing() {
+        let root = tempfile::tempdir().unwrap();
+        let (r1, files1) = folder_fixture();
+        let (mut r2, mut files2) = folder_fixture();
+        r2.entry.id.push_str(".second");
+        r2.entry.folder.push_str("-second");
+        r2.entry.name.push_str(" Second");
+        let index = serde_json::to_vec(&json!({"schemaVersion":1,"id":r2.entry.id,"version":r2.entry.version,"files":[descriptor("docs/sample.md",&files2["docs/sample.md"])]})).unwrap();
+        r2.entry.asset_index = Some(descriptor("assets.json", &index));
+        files2.insert("assets.json".into(), index);
+        assert!(r2.valid());
+        let make = |corrupt: bool| {
+            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let opts = zip::write::FileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            writer.start_file("exo-folder.json", opts).unwrap();
+            writer.write_all(&serde_json::to_vec(&json!({"schemaVersion":1,"templates":[&r1.entry,&r2.entry]})).unwrap()).unwrap();
+            for (r, files) in [(&r1, &files1), (&r2, &files2)] {
+                for (path, data) in files {
+                    writer.start_file(format!("{}/{}", r.entry.folder,path), opts).unwrap();
+                    if corrupt && r.entry.id == r2.entry.id && path == "docs/sample.md" {
+                        writer.write_all(&vec![b'x';data.len()]).unwrap();
+                    } else {
+                        writer.write_all(data).unwrap();
+                    }
+                }
+            }
+            let mut file = tempfile::tempfile().unwrap();
+            file.write_all(&writer.finish().unwrap().into_inner()).unwrap();
+            file
+        };
+        assert!(local_import::zip(root.path(), make(true)).unwrap_err().contains("no new packs installed"));
+        assert!(installed(root.path()).is_empty());
+        let result = local_import::zip(root.path(), make(false)).unwrap();
+        assert_eq!(result["installedCount"], 2);
+        for row in result["templates"].as_array().unwrap() {
+            let pack = ready_local(root.path(), row["id"].as_str().unwrap()).unwrap();
+            assert!(pack_files_local(root.path(), &pack, true).is_ok());
+        }
+        assert_eq!(installed(root.path()).len(), 2);
+        assert!(local_import::zip(root.path(), make(true)).is_err());
+        assert_eq!(installed(root.path()).len(), 2);
+    }
+
+    #[test]
+    fn private_zip_collection_actual_fixture() {
+        let Ok(path) = std::env::var("EXOMOTION_COLLECTION_FIXTURE") else { return; };
+        let root = tempfile::tempdir().unwrap();
+        let file = fs::File::open(path).unwrap();
+        let result = local_import::zip(root.path(), file).unwrap();
+        let rows = result["templates"].as_array().unwrap();
+        assert_eq!(rows.len(), 11);
+        for row in rows {
+            let pack = ready_local(root.path(), row["id"].as_str().unwrap()).unwrap();
+            assert!(pack_files_local(root.path(), &pack, true).is_ok());
+        }
+        assert_eq!(installed(root.path()).len(), 11);
     }
 
     #[test]

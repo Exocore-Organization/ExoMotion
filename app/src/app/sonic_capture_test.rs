@@ -401,6 +401,13 @@ fn workspace_make_gif_from_real_pack_pngs() {
             // pack index is loading. Wait for real available cards before tap.
             capture.await_label(&mut app,"Add media");
             if size.x<500. {capture.tap(&mut app,"List");}
+            // Real mixed packs may list pre-made GIFs first. Find still PNG
+            // poses through the visible search just as an editor would scroll
+            // or search to the still-image cards.
+            if path.is_some() {
+                capture.tap(&mut app,"Search resources…");
+                capture.render(&mut app,false,vec![egui::Event::Text("png".into())],None);
+            }
             capture.await_label(&mut app,"Select");
             let initial=out.as_ref().map(|p|p.join(format!("sprite-select-available-{}.jpg",size.x as u32)));
             capture.render(&mut app,false,vec![],initial.as_deref());

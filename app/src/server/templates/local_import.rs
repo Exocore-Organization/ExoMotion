@@ -25,23 +25,100 @@ fn copy_exact(input: impl Read, limit: u64, out: &Path) -> Result<(), String> {
     dest.sync_all().map_err(io_error)
 }
 
-fn record(manifest: &[u8]) -> Result<Record, String> {
-    let mut entries = parse_manifest(manifest)?;
-    if entries.len() != 1 {
-        return Err("Choose a manifest containing exactly one private folder pack".into());
+const COLLECTION_LIMIT: usize = 16;
+
+fn records(manifest: &[u8]) -> Result<Vec<Record>, String> {
+    let entries = parse_manifest(manifest)?;
+    if entries.is_empty() || entries.len() > COLLECTION_LIMIT {
+        return Err("Choose a collection containing 1–16 private folder packs".into());
     }
-    let entry = entries.pop().unwrap();
-    if !entry.is_folder() {
+    if entries.iter().any(|entry| !entry.is_folder()) {
         return Err("A private pack must use the verified folder format".into());
     }
     let revision = format!("{:x}", Sha256::digest(manifest))[..40].to_owned();
-    Ok(Record {
+    Ok(entries.into_iter().map(|entry| Record {
         source: SOURCE.into(),
         repository: REPOSITORY.into(),
-        revision,
+        revision: revision.clone(),
         entry,
         generation: None,
-    })
+    }).collect())
+}
+
+fn record(manifest: &[u8]) -> Result<Record, String> {
+    let mut targets = records(manifest)?;
+    if targets.len() != 1 {
+        return Err("Use a ZIP to import multiple private folder packs".into());
+    }
+    Ok(targets.pop().unwrap())
+}
+
+// Stage and authenticate every pack before any is committed. Each generation
+// remains independently transactional; disk errors during publication report
+// precisely how many succeeded. No nested archives or arbitrary extraction.
+fn install_records(
+    root: &Path,
+    targets: Vec<Record>,
+    mut copy: impl FnMut(&Record, &str, u64, &Path) -> Result<(), String>,
+) -> Result<Value, String> {
+    let _guard = lock(root)?;
+    let existing = installed(root);
+    let additions = targets.iter().filter(|t| !existing.iter().any(|r| r.id() == t.id())).count();
+    if existing.iter().filter(|r| r.is_local()).count() + additions > TEMPLATE_LIMIT {
+        return Err("Private template count limit exceeded; remove an unused pack first".into());
+    }
+    let mut staged = Vec::with_capacity(targets.len());
+    for target in targets {
+        let previous = existing.iter().find(|r| r.id() == target.id()).cloned();
+        if let Some(old) = &previous {
+            if semver::Version::parse(&target.entry.version).map_err(io_error)?
+                < semver::Version::parse(&old.entry.version).map_err(io_error)?
+            {
+                return Err(format!("Cannot downgrade installed private pack: {}", target.entry.name));
+            }
+        }
+        let stage = tempfile::tempdir_in(root).map_err(io_error)?;
+        let prefix = format!("{REPOSITORY}://{}/", target.entry.folder);
+        let progress = Progress::new(&target.id());
+        if let Ok(mut last) = LAST_DOWNLOAD.lock() {
+            *last = Some(progress.clone());
+        }
+        let mut fetch = |url: &str, size: u64, out: &Path| {
+            let relative = url.strip_prefix(&prefix).ok_or("Invalid local pack member")?;
+            if !relative_path(relative) {
+                return Err("Invalid local pack path".into());
+            }
+            copy(&target, relative, size, out)
+        };
+        if let Err(error) = stage_complete_pack(&target, stage.path(), None, root, &mut fetch, &progress) {
+            progress.phase("failed");
+            return Err(format!("{}: {error}; no new packs installed", target.entry.name));
+        }
+        staged.push((target, previous, stage, progress));
+    }
+    let count = staged.len();
+    let mut rows = Vec::with_capacity(count);
+    for (target, previous, stage, progress) in staged {
+        if let Ok(mut last) = LAST_DOWNLOAD.lock() {
+            *last = Some(progress.clone());
+        }
+        progress.phase("installing");
+        match commit_pack(root, target, previous, stage.path()) {
+            Ok(target) => {
+                progress.phase("complete");
+                rows.push(row(root, &target, Some(&target)));
+            }
+            Err(error) => {
+                progress.phase("failed");
+                return Err(format!("Installed {} of {count} packs: {error}. Reimport to retry remaining packs.", rows.len()));
+            }
+        }
+    }
+    if count == 1 {
+        return Ok(rows.pop().unwrap());
+    }
+    Ok(json!({"name": format!("{} private packs", count), "local":true,
+        "packReady":true,"status":"installed","installedCount":count,"templates":rows}))
 }
 
 fn install_record(
@@ -49,40 +126,7 @@ fn install_record(
     target: Record,
     mut copy: impl FnMut(&str, u64, &Path) -> Result<(), String>,
 ) -> Result<Value, String> {
-    let _guard = lock(root)?;
-    let previous = installed(root).into_iter().find(|r| r.id() == target.id());
-    if let Some(old) = &previous {
-        if semver::Version::parse(&target.entry.version).map_err(io_error)?
-            < semver::Version::parse(&old.entry.version).map_err(io_error)?
-        {
-            return Err("Cannot downgrade the installed private pack".into());
-        }
-    } else if installed(root).iter().filter(|r| r.is_local()).count() >= TEMPLATE_LIMIT {
-        return Err("Private template count limit exceeded; remove an unused pack first".into());
-    }
-    let stage = tempfile::tempdir_in(root).map_err(io_error)?;
-    let prefix = format!("{REPOSITORY}://{}/", target.entry.folder);
-    let progress = Progress::new(&target.id());
-    if let Ok(mut last) = LAST_DOWNLOAD.lock() {
-        *last = Some(progress.clone());
-    }
-    let result = (|| {
-        let mut fetch = |url: &str, size: u64, out: &Path| {
-            let relative = url.strip_prefix(&prefix).ok_or("Invalid local pack member")?;
-            if !relative_path(relative) {
-                return Err("Invalid local pack path".into());
-            }
-            copy(relative, size, out)
-        };
-        // Always authenticate every selected source member, including existing
-        // unchanged bytes. A bad/incomplete selected file must not look OK.
-        stage_complete_pack(&target, stage.path(), None, root, &mut fetch, &progress)?;
-        progress.phase("installing");
-        let target = commit_pack(root, target, previous, stage.path())?;
-        Ok(row(root, &target, Some(&target)))
-    })();
-    progress.phase(if result.is_ok() { "complete" } else { "failed" });
-    result
+    install_records(root, vec![target], |_, relative, limit, out| copy(relative, limit, out))
 }
 
 pub(super) fn folder(root: &Path, source: &Path) -> Result<Value, String> {
@@ -203,10 +247,9 @@ pub(super) fn zip(root: &Path, mut source: fs::File) -> Result<Value, String> {
             return Err("Oversized local template manifest".into());
         }
     }
-    let target = record(&manifest)?;
-    let folder = target.entry.folder.clone();
-    install_record(root, target, move |relative, limit, out| {
-        let name = format!("{folder}/{relative}");
+    let targets = records(&manifest)?;
+    install_records(root, targets, move |target, relative, limit, out| {
+        let name = format!("{}/{relative}", target.entry.folder);
         let file = archive.by_index(*names.get(&name).ok_or_else(|| format!("Missing private pack member: {relative}"))?)
             .map_err(io_error)?;
         if file.size() != limit {

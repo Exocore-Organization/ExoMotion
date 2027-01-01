@@ -17,11 +17,13 @@ struct Input {
     uri: Arc<str>,
     size: [u32; 2],
     fps: f64,
+    gif_playback: crate::media_actions::GifPlayback,
 }
 
 impl Input {
     fn same(&self, other: &Self) -> bool {
-        self.size == other.size && self.fps == other.fps && Arc::ptr_eq(&self.uri, &other.uri)
+        self.size == other.size && self.fps == other.fps
+            && self.gif_playback == other.gif_playback && Arc::ptr_eq(&self.uri, &other.uri)
     }
 }
 
@@ -106,6 +108,7 @@ impl Posters {
             uri: media.uri.clone(),
             size,
             fps: 30.,
+            gif_playback: Default::default(),
         };
         let decoder = if media.kind == MediaKind::Video {
             match device::Decoder::new(&source, ctx, false) {
@@ -258,6 +261,7 @@ fn collect(s: &EditorState, limit: u32, solo: bool) -> Result<(Vec<Request>, boo
                     uri: media.uri.clone(),
                     size,
                     fps,
+                    gif_playback: layer.media_display.gif_playback,
                 },
                 original: [w, h],
                 seconds,

@@ -356,6 +356,7 @@ pub(super) fn analyze(
         size: dimensions,
         fps,
         uri: src.uri.clone(),
+        gif_playback: Default::default(),
     };
     let size = vec2(dimensions[0] as f32, dimensions[1] as f32);
     let mut track = Track {
@@ -535,6 +536,7 @@ mod tests {
             size: [128, 96],
             fps: 10.,
             uri: format!("data:image/gif;base64,{}", STANDARD.encode(bytes)).into(),
+            gif_playback: Default::default(),
         }
     }
 

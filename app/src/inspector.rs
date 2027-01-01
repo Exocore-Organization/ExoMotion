@@ -586,6 +586,7 @@ fn layer_actions(ui: &mut egui::Ui, state: &mut EditorState) {
     if camera && ui.button("Camera Options").clicked() {
         state.tab = InspectorTab::Camera;
     }
+    crate::media_actions::gif_playback_controls(ui, state);
     if theme::is_exocore() {
         let is_model = state.selected().is_some_and(|l| l.model.is_some());
         if audio && exocore_action_row(ui,Icon::Star,"Presets") { state.tab=InspectorTab::Presets; return; }
@@ -4262,6 +4263,7 @@ fn speed(ui: &mut egui::Ui, state: &mut EditorState) {
         ui.label("Select a layer in the timeline first.");
         return;
     }
+    crate::media_actions::gif_playback_controls(ui, state);
     let before = state.edit_snapshot(ui);
     let playhead_sec = state.playhead_sec;
     let fps = state.fps();

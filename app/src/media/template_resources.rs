@@ -37,6 +37,10 @@ enum Preview {
     Image,
     Model,
 }
+// At most one preview decode is active. 24 small GPU textures cover ordinary
+// phone and desktop viewports without caching an entire large resource pack.
+const MAX_THUMBS: usize = 24;
+
 struct ThumbTask {
     key: String,
     rx: Receiver<Result<egui::ColorImage, String>>,
@@ -54,6 +58,7 @@ pub(super) struct Packs {
     error: String,
     thumbs: HashMap<String, egui::TextureHandle>,
     lru: VecDeque<String>,
+    visible_thumbs: HashSet<String>, // admitted visible keys from the last UI pass
     failed: HashSet<String>,
     thumb: Option<ThumbTask>,
 }
@@ -241,6 +246,7 @@ impl Packs {
         // Discard texture results and negative thumbnail cache from old generations.
         self.thumbs.clear();
         self.lru.clear();
+        self.visible_thumbs.clear();
         self.failed.clear();
         self.thumb = None;
         self.selected = None;
@@ -254,6 +260,7 @@ impl Packs {
         if self.task.is_none() {
             self.thumbs.clear();
             self.lru.clear();
+            self.visible_thumbs.clear();
             self.failed.clear();
             self.thumb = None;
             self.rows = None;
@@ -269,6 +276,7 @@ impl Packs {
     pub(super) fn clear_previews_for_capture(&mut self) {
         self.thumbs.clear();
         self.lru.clear();
+        self.visible_thumbs.clear();
         self.failed.clear();
         self.thumb = None;
     }
@@ -315,21 +323,7 @@ impl Packs {
         if let Some(task) = self.thumb.take() {
             match task.rx.try_recv() {
                 Ok(Ok(image)) => {
-                    const MAX_THUMBS: usize = 18;
-                    while self.thumbs.len() >= MAX_THUMBS {
-                        if let Some(old) = self.lru.pop_front() {
-                            self.thumbs.remove(&old);
-                        } else {
-                            break;
-                        }
-                    }
-                    let tex = ctx.load_texture(
-                        format!("Pack preview {}", task.key),
-                        image,
-                        egui::TextureOptions::LINEAR,
-                    );
-                    self.lru.push_back(task.key.clone());
-                    self.thumbs.insert(task.key, tex);
+                    self.store_preview(ctx, task.key, image);
                 }
                 Ok(Err(error)) => {
                     #[cfg(test)]
@@ -348,6 +342,37 @@ impl Packs {
             }
         }
     }
+    fn store_preview(&mut self, ctx: &egui::Context, key: String, image: egui::ColorImage) {
+        if self.thumbs.contains_key(&key) {
+            return;
+        }
+        // A worker can finish just as the user scrolls. Never evict a texture
+        // still on-screen merely to admit a now-offscreen pending result.
+        while self.thumbs.len() >= MAX_THUMBS {
+            let Some(index) = self.lru.iter().position(|old| !self.visible_thumbs.contains(old)) else {
+                return;
+            };
+            let Some(old) = self.lru.remove(index) else { return; };
+            self.thumbs.remove(&old);
+        }
+        let tex = ctx.load_texture(
+            format!("Pack preview {key}"),
+            image,
+            egui::TextureOptions::LINEAR,
+        );
+        self.lru.push_back(key.clone());
+        self.thumbs.insert(key, tex);
+    }
+
+    fn begin_visible_pass(&mut self, ui: &egui::Ui) {
+        self.poll(ui.ctx());
+        // Egui can run invisible sizing passes. Those must not erase the
+        // actual viewport's pins or make background jobs evict live artwork.
+        if ui.is_visible() {
+            self.visible_thumbs.clear();
+        }
+    }
+
     fn request_preview(
         &mut self,
         ctx: &egui::Context,
@@ -419,13 +444,28 @@ impl Packs {
         source: Option<Preview>,
         icon: Icon,
     ) {
+        // The scroll view lays out every card, including hundreds of clipped
+        // ones. Only genuinely visible art may touch the LRU. Otherwise a
+        // cached offscreen card becomes "recent" every frame and pushes the
+        // header cover / first visible GIFs out in a perpetual decode loop.
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
         let p = theme::palette();
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 9, p.viewport);
         let key = thumb_key(id, version, path);
+        let can_preview = source.is_some() && !self.failed.contains(&key);
+        let admitted = (can_preview || self.thumbs.contains_key(&key))
+            && (self.visible_thumbs.contains(&key) || self.visible_thumbs.len() < MAX_THUMBS);
+        if admitted {
+            self.visible_thumbs.insert(key.clone());
+        }
         if let Some(tex) = self.thumbs.get(&key) {
-            self.lru.retain(|k| k != &key);
-            self.lru.push_back(key);
+            if admitted {
+                self.lru.retain(|k| k != &key);
+                self.lru.push_back(key);
+            }
             let size = tex.resolution_vec2();
             let pad = if matches!(source, Some(Preview::Model)) {
                 8.
@@ -447,7 +487,10 @@ impl Packs {
                 egui::Rect::from_center_size(rect.center(), Vec2::splat(34.)),
                 p.text_muted,
             );
-            if ui.is_rect_visible(rect) {
+            // Very large viewports may expose more cards than our cache cap.
+            // Admit in stable draw order rather than endlessly decoding and
+            // evicting the same visible cards. Scrolling exposes the rest.
+            if admitted {
                 if let Some(source) = source {
                     self.request_preview(ui.ctx(), id, version, path, source);
                 }
@@ -762,7 +805,7 @@ impl Packs {
     pub(super) fn render(&mut self, ui: &mut egui::Ui, in_3d: bool, busy: bool) -> Option<Choice> {
         let p = theme::palette();
         let ctx = ui.ctx().clone();
-        self.poll(&ctx);
+        self.begin_visible_pass(ui);
         if self.rows.is_none() && self.task.is_none() {
             self.refresh(&ctx);
         }
@@ -1157,6 +1200,136 @@ impl Packs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn test_image() -> egui::ColorImage {
+        egui::ColorImage::from_rgba_unmultiplied(
+            [2, 2],
+            &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255],
+        )
+    }
+
+    #[test]
+    fn cached_thumbnails_remain_pinned_when_clipped_cards_are_laid_out() {
+        let ctx = egui::Context::default();
+        let mut packs = Packs::default();
+        let cover = thumb_key("qa", "1", "@cover");
+        let walk = thumb_key("qa", "1", "00-walk.gif");
+        let run = thumb_key("qa", "1", "01-run.gif");
+        packs.store_preview(&ctx, cover.clone(), test_image());
+        packs.store_preview(&ctx, walk.clone(), test_image());
+        for i in 0..MAX_THUMBS - 2 {
+            packs.store_preview(&ctx, thumb_key("qa", "1", &format!("offscreen-{i}")), test_image());
+        }
+        assert_eq!(packs.thumbs.len(), MAX_THUMBS);
+        let cover_id = packs.thumbs[&cover].id();
+        let walk_id = packs.thumbs[&walk].id();
+
+        // The missing second visible GIF is already decoding when the full
+        // native shelf is laid out (many clipped rows below the viewport).
+        let (tx, rx) = mpsc::sync_channel(1);
+        packs.thumb = Some(ThumbTask { key: run.clone(), rx });
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(360., 780.));
+        let render = |packs: &mut Packs| {
+            let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                packs.begin_visible_pass(ui);
+                let rect = |x, y| egui::Rect::from_min_size(egui::pos2(x, y), Vec2::new(80., 80.));
+                packs.art(ui, rect(12., 16.), "qa", "1", "@cover", Some(Preview::Cover), Icon::Template);
+                packs.art(ui, rect(12., 170.), "qa", "1", "00-walk.gif", Some(Preview::Image), Icon::Media);
+                packs.art(ui, rect(110., 170.), "qa", "1", "01-run.gif", Some(Preview::Image), Icon::Media);
+                for i in 0..76 {
+                    packs.art(ui, rect(12., 900. + i as f32 * 100.), "qa", "1",
+                        &format!("offscreen-{i}"), Some(Preview::Image), Icon::Media);
+                }
+            });
+            out.drop_without_applying_deltas();
+        };
+        render(&mut packs);
+        assert_eq!(packs.visible_thumbs, HashSet::from([cover.clone(), walk.clone(), run.clone()]));
+        assert_eq!(packs.lru.back(), Some(&walk));
+        tx.send(Ok(test_image())).unwrap();
+        render(&mut packs);
+        let run_id = packs.thumbs[&run].id();
+        for _ in 0..90 {
+            render(&mut packs);
+            assert_eq!(packs.thumbs[&cover].id(), cover_id);
+            assert_eq!(packs.thumbs[&walk].id(), walk_id);
+            assert_eq!(packs.thumbs[&run].id(), run_id);
+            assert_eq!(packs.thumbs.len(), MAX_THUMBS);
+            assert!(packs.thumb.is_none(), "A stationary viewport must not keep regenerating thumbnails");
+        }
+    }
+
+    #[test]
+    fn fully_visible_cache_does_not_evict_live_images_for_late_offscreen_result() {
+        let ctx = egui::Context::default();
+        let mut packs = Packs::default();
+        for i in 0..MAX_THUMBS {
+            let key = format!("visible/{i}");
+            packs.store_preview(&ctx, key.clone(), test_image());
+            packs.visible_thumbs.insert(key);
+        }
+        let before = packs.thumbs.iter().map(|(key, tex)| (key.clone(), tex.id())).collect::<HashMap<_, _>>();
+        packs.store_preview(&ctx, "late/offscreen".into(), test_image());
+        let after = packs.thumbs.iter().map(|(key, tex)| (key.clone(), tex.id())).collect::<HashMap<_, _>>();
+        assert_eq!(before, after);
+        assert_eq!(packs.thumbs.len(), MAX_THUMBS);
+    }
+
+    #[test]
+    fn private_pack_mobile_preview_stays_visible_across_many_frames() {
+        crate::server::with_temporary_library(|| {
+            let supplied = std::env::var_os("EXOMOTION_SONIC_PACK_FIXTURE").map(std::path::PathBuf::from);
+            let row = if let Some(path) = supplied.as_ref() {
+                crate::server::template_import_local_path(path).unwrap()
+            } else {
+                crate::server::seed_private_capture_pack().unwrap()
+            };
+            let id = row["id"].as_str().unwrap().to_owned();
+            let name = row["name"].as_str().unwrap().to_owned();
+            let version = row["installedVersion"].as_str().unwrap().to_owned();
+            let assets = crate::server::template_action("template_asset_list", &json!({"id":id})).unwrap();
+            let (group, walk, run) = if supplied.is_some() {
+                ("characters/sonic", "characters/sonic/animations/00-walk.gif", "characters/sonic/animations/01-run.gif")
+            } else {
+                ("characters/qa", "characters/qa/robot-walk.gif", "characters/qa/robot-run.gif")
+            };
+            let keys = [thumb_key(&id, &version, "@cover"), thumb_key(&id, &version, walk), thumb_key(&id, &version, run)];
+            let mut packs = Packs {
+                rows: Some(vec![row]),
+                selected: Some((id.clone(), name, version)),
+                files: assets["assets"].as_array().unwrap().clone(),
+                filter: Filter::Characters,
+                group_filter: Some(group.into()),
+                ..Default::default()
+            };
+            let ctx = egui::Context::default();
+            ctx.set_os(egui::os::OperatingSystem::Android);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(360., 780.));
+            let mut time = 0.;
+            let mut render = |packs: &mut Packs| {
+                time += 0.12;
+                let out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ui| {
+                    packs.render(ui, false, false);
+                });
+                out.drop_without_applying_deltas();
+            };
+            for _ in 0..240 {
+                render(&mut packs);
+                if keys.iter().all(|k| packs.thumbs.contains_key(k)) { break; }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            assert!(keys.iter().all(|k| packs.thumbs.contains_key(k)), "Cover and both actual GIF preview textures must be loaded");
+            let ids = keys.iter().map(|k| packs.thumbs[k].id()).collect::<Vec<_>>();
+            for _ in 0..90 {
+                render(&mut packs);
+                assert!(keys.iter().zip(&ids).all(|(k, tex)| packs.thumbs.get(k).is_some_and(|v| v.id() == *tex)),
+                    "Visible cover or GIF preview disappeared during the stationary native shelf");
+                assert!(packs.thumbs.len() <= MAX_THUMBS);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            println!("Mobile resource preview: cover and both real GIF textures remained stable for 90 frames");
+        });
+    }
+
     #[test]
     fn private_2d_folder_labels_filters_and_sizes_preserve_exact_identity() {
         let sonic = "characters/sonic/animations/00-walk.gif";

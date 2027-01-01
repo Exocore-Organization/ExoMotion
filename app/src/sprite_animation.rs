@@ -134,7 +134,7 @@ pub(crate) fn encode(source: &RgbaImage, recipe: &Recipe) -> Result<Encoded, Str
     Ok(Encoded { bytes, dimensions: size, period_ms: tick(recipe.frames.len(), recipe.fps) * 10 })
 }
 
-/// Compile one selected pose into actual lossless WebP. Unlike GIF,
+/// Compile one selected pose into actual lossless PNG. Unlike GIF,
 /// preserve partial alpha and intentional pixel colors exactly.
 pub(crate) fn encode_pose(source:&RgbaImage, crop:[u32;4], scale:u32,
     color_key:Option<[u8;3]>, tolerance:u8)->Result<Encoded,String>{
@@ -151,7 +151,7 @@ pub(crate) fn encode_pose(source:&RgbaImage, crop:[u32;4], scale:u32,
         pixels=imageops::resize(&pixels,dimensions[0],dimensions[1],imageops::FilterType::Nearest);
     }
     let mut bytes=std::io::Cursor::new(Vec::new());
-    image::DynamicImage::ImageRgba8(pixels).write_to(&mut bytes,image::ImageFormat::WebP)
+    image::DynamicImage::ImageRgba8(pixels).write_to(&mut bytes,image::ImageFormat::Png)
         .map_err(|e|format!("Encode sprite pose: {e}"))?;
     let bytes=bytes.into_inner();
     if bytes.len()>crate::media::LIMIT{return Err("Generated pose exceeds native media limit".into());}
@@ -240,7 +240,7 @@ mod tests {
         let output=encode_pose(&im,[2,1,2,2],3,Some([20,240,60]),0).unwrap();
         assert_eq!(output.dimensions,[6,6]);
         assert_eq!(output.period_ms,0);
-        let decoded=image::load_from_memory_with_format(&output.bytes,image::ImageFormat::WebP).unwrap().into_rgba8();
+        let decoded=image::load_from_memory_with_format(&output.bytes,image::ImageFormat::Png).unwrap().into_rgba8();
         assert_eq!(decoded.get_pixel(0,0).0,[201,31,72,117]);
         assert_eq!(decoded.get_pixel(2,2).0,[201,31,72,117]);
         assert_eq!(decoded.get_pixel(4,1)[3],0);

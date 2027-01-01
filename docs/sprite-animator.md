@@ -9,10 +9,12 @@ On phones Sprite Picker is a full-screen native workspace, replacing the ordinar
 - Ordered, repeatable frames with editable order and source-loop preview.
 - Configurable 1–60 FPS, 1–8× nearest-neighbor scale and optional color key.
 - Bottom-center anchoring for unequal crop sizes. Uniform origin-aligned cells are best for pixel characters.
-- Add pose inserts one real lossless WebP still and keeps the sprite selector open by default, with the same source, candidates, page and sequence. Open pose jumps to the most recently added still, or turn off Keep selecting to exit automatically. Create GIF inserts a real looping GIF layer with native transform, duration and speed. The original sheet is preserved and hidden by default.
+- Add pose inserts one real lossless PNG still and keeps the sprite selector open by default, with the same source, candidates, page and sequence. Open pose jumps to the most recently added still, or turn off Keep selecting to exit automatically. Create GIF inserts a real looping GIF layer with native transform, duration and speed. The original sheet is preserved and hidden by default.
 - MCP sprite_sheet_inspect / sprite_sheet_detect / sprite_pose_add / sprite_animation_create (guarded by exact project IDs, validation-only option).
 - Detection supports 8 megapixels and 2048 candidates, with pre-decode dimension checks. The detector never auto-generates hundreds of timeline layers.
 - 256 frames, 1024 px max output side, 16 megapixels cumulative frame pixels, 20 MiB media limit. GIF supports binary transparency; color keying is explicit, not a neural background remover.
 - Sprite sheet crop/order drafts are local UI state, not a live procedural character format. The committed GIF is embedded with the original project media; unhide the preserved sheet to create another selection.
 
 See [the MCP sprite guide](../mcp/skills/sprites.md).
+
+The live loop preview and Speed control use 1× = 12 fps (0.5× = 6 fps, 2× = 24 fps). Exact FPS remains available in Advanced. World Scroll speed is independent, measured in source tile cycles per second, so a stationary running character can loop against independently moving scenery.

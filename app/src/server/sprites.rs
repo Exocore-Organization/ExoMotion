@@ -25,7 +25,7 @@ pub(super) fn tools() -> Vec<Value> {
                 "min_pixels":{"type":"integer","minimum":1,"maximum":10000},
                 "min_side":{"type":"integer","minimum":1,"maximum":128}})),
         catalog::tool("sprite_pose_add",
-            "Insert one selected source-pixel [x,y,width,height] rectangle as an actual lossless WebP image layer. Optional nearest-neighbor scale and RGB key. Source sheet preserved, hidden by default. Use sprite_sheet_detect to discover suggestions or provide an exact manual rectangle. No joint-rig generation. validate_only encodes without timeline changes.",
+            "Insert one selected source-pixel [x,y,width,height] rectangle as an actual lossless PNG image layer. Optional nearest-neighbor scale and RGB key. Source sheet preserved, hidden by default. Use sprite_sheet_detect to discover suggestions or provide an exact manual rectangle. No joint-rig generation. validate_only encodes without timeline changes.",
             &["project_id","layer_id","rect"],
             json!({"project_id":id,"layer_id":id,
                 "rect":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"integer","minimum":0,"maximum":8192}},
@@ -97,7 +97,7 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     }else{sprite_animation::encode(&image, &recipe)?};
     drop(image);
     let mut result = json!({"project_id":state.project.id,"source_layer_id":source_id,
-        "format":if pose{"image/webp"}else{"image/gif"},"loop":!pose,"frame_count":recipe.frames.len(),"fps":if pose{0}else{recipe.fps},
+        "format":if pose{"image/png"}else{"image/gif"},"loop":!pose,"frame_count":recipe.frames.len(),"fps":if pose{0}else{recipe.fps},
         "dimensions":encoded.dimensions,"period_ms":encoded.period_ms,"bytes":encoded.bytes.len(),
         "committed":false,"source_preserved":true});
     if a["validate_only"] == true { return Ok(result); }
@@ -133,7 +133,7 @@ pub(super) fn exercise(tool: &mut impl FnMut(&'static str, Value) -> Value) {
     let still=tool("sprite_pose_add",json!({"project_id":p,"layer_id":src,"rect":[4,0,4,4],"scale":2,"hide_sheet":false}));
     assert_eq!(still["committed"],true);
     let pose=tool("layer_get",json!({"project_id":p,"layer_id":still["layer_id"]}));
-    assert!(pose["source"].as_str().unwrap().starts_with("data:image/webp;base64,"));
+    assert!(pose["source"].as_str().unwrap().starts_with("data:image/png;base64,"));
 
     let args=json!({"project_id":p,"layer_id":src,"frames":[[4,0,4,4],[0,0,4,4]],"fps":10,"scale":2});
     let mut validate = args.clone();

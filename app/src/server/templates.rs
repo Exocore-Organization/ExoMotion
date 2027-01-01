@@ -9,7 +9,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     io::{Cursor, Read},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -1802,6 +1802,67 @@ fn stage_complete_pack(
     progress.phase("verifying");
     validate_starter(r, stage)
 }
+// Optional semantic labels for indexed 2D sprite artwork. Keep metadata in an
+// ordinary indexed sidecar so old pack readers can still install the identical
+// content and new readers can describe it without renaming any source files.
+const SPRITE_ACTION_INDEX: &str = "characters/action-index.json";
+const MAX_SPRITE_ACTION_INDEX_BYTES: u64 = 256 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpriteActionIndex {
+    schema_version: u32,
+    assets: Vec<SpriteActionEntry>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpriteActionEntry {
+    path: String,
+    display_name: String,
+    action: String,
+}
+fn parse_sprite_action_index(
+    bytes: &[u8],
+    files: &[FileDescriptor],
+) -> Result<HashMap<String, SpriteActionEntry>, String> {
+    if bytes.len() as u64 > MAX_SPRITE_ACTION_INDEX_BYTES {
+        return Err("Oversized sprite action index".into());
+    }
+    let index: SpriteActionIndex = serde_json::from_slice(bytes)
+        .map_err(|_| "Invalid sprite action index")?;
+    if index.schema_version != 1 || index.assets.len() > files.len() {
+        return Err("Invalid sprite action index version or size".into());
+    }
+    let known: HashSet<&str> = files.iter().filter(|d| {
+        d.path.starts_with("characters/")
+            && resource_media_mime(&d.path).is_some_and(|mime| mime.starts_with("image/"))
+    }).map(|d| d.path.as_str()).collect();
+    let mut entries = HashMap::new();
+    for entry in index.assets {
+        if !known.contains(entry.path.as_str())
+            || entry.display_name.trim().is_empty()
+            || entry.display_name.chars().count() > 96
+            || entry.display_name.chars().any(char::is_control)
+            || !matches!(entry.action.as_str(),
+                "idle" | "walk" | "run" | "jump" | "roll" | "dash" | "combat" | "hurt" | "other")
+            || entries.contains_key(&entry.path)
+        {
+            return Err("Invalid or duplicate indexed sprite action".into());
+        }
+        entries.insert(entry.path.clone(), entry);
+    }
+    Ok(entries)
+}
+fn sprite_action_index(root: &Path, r: &Record, files: &[FileDescriptor]) -> HashMap<String, SpriteActionEntry> {
+    let Some(d) = files.iter().find(|d| d.path == SPRITE_ACTION_INDEX
+        && d.size_bytes <= MAX_SPRITE_ACTION_INDEX_BYTES) else { return HashMap::new(); };
+    // Optional display metadata must not prevent browsing a valid legacy pack.
+    // Verify bytes against the installed asset index before trusting any label.
+    read_verified(&r.payload(root).join(".optional"), d)
+        .ok().and_then(|bytes| parse_sprite_action_index(&bytes, files).ok())
+        .unwrap_or_default()
+}
+
 fn local_resource(
     root: &Path,
     r: &Record,
@@ -2198,11 +2259,16 @@ pub(super) fn call(name: &str, args: &Value) -> Result<Value, String> {
             let _guard = lock(&root)?;
             let r = ready_local(&root, id)?;
             let files = pack_files_local(&root, &r, false)?;
+            let sprite_actions = sprite_action_index(&root, &r, &files);
             let assets=files.iter().map(|d|{
                 let mut asset=json!({"path":d.path,"sizeBytes":d.size_bytes,"sha256":d.sha256,
                     "downloaded":true,"canStageModel":d.path.ends_with(".glb")||d.path.ends_with(".blend"),
                     "canStageMedia":resource_media_mime(&d.path).is_some() && d.size_bytes<=crate::media::LIMIT as u64,
                     "canStageRig":d.path.to_ascii_lowercase().ends_with(".exojoint") && d.size_bytes<=32<<20});
+                if let Some(label) = sprite_actions.get(&d.path) {
+                    asset["displayName"] = json!(label.display_name);
+                    asset["action"] = json!(label.action);
+                }
                 if d.path.ends_with(".exoworld") {
                     match world::describe(&root,&r,&files,&d.path) {
                         Ok(info)=>asset.as_object_mut().unwrap().extend(info.as_object().unwrap().clone()),
@@ -2584,6 +2650,14 @@ Original geometric test art, not game assets.
             ("props/qa/marker.png".to_owned(),make_png(64,64,|x,y| if (12..52).contains(&x)&&(12..52).contains(&y) {[244,194,96,255]} else {[0,0,0,0]})),
             ("audio/sfx/test-tone.mp3".to_owned(),include_bytes!("tests/voice-test-tone.mp3").to_vec()),
         ]);
+        let mut resources = resources;
+        resources.insert(SPRITE_ACTION_INDEX.to_owned(), serde_json::to_vec(&json!({
+            "schemaVersion":1,
+            "assets":[
+                {"path":"characters/qa/robot-run.gif","displayName":"Robot Run","action":"run"},
+                {"path":"characters/qa/robot-walk.gif","displayName":"Robot Walk","action":"walk"}
+            ]
+        })).map_err(io_error)?);
         let index=serde_json::to_vec(&json!({"schemaVersion":1,"id":r.entry.id,"version":r.entry.version,"files":resources.iter().map(|(path,data)|descriptor(path,data)).collect::<Vec<_>>() })).map_err(io_error)?;
         r.entry.asset_index=Some(descriptor("assets.json",&index));
         files.remove("docs/sample.md");
@@ -3283,6 +3357,27 @@ Original geometric test art, not game assets.
         assert_ne!(fixed.payload(root.path()), repaired.payload(root.path()));
         assert!(!repaired.payload(root.path()).exists());
     }
+    #[test]
+    fn optional_sprite_action_index_only_accepts_indexed_images_and_unique_safe_labels() {
+        let path = "characters/sonic/animations/04-spin-dash.gif";
+        let files = vec![descriptor(path, b"gif"), descriptor("characters/sonic/notes.md", b"note")];
+        let label = json!({"path":path,"displayName":"Push","action":"other"});
+        let encode = |assets: Vec<Value>| serde_json::to_vec(&json!({"schemaVersion":1,"assets":assets})).unwrap();
+        let index = parse_sprite_action_index(&encode(vec![label.clone()]), &files).unwrap();
+        assert_eq!(index[path].display_name, "Push");
+        assert_eq!(index[path].action, "other");
+        for invalid in [
+            vec![label.clone(), label.clone()],
+            vec![json!({"path":"../../outside.gif","displayName":"Push","action":"other"})],
+            vec![json!({"path":"characters/sonic/notes.md","displayName":"Push","action":"other"})],
+            vec![json!({"path":path,"displayName":"Bad\\nName","action":"unknown"})],
+            vec![json!({"path":path,"displayName":"Bad\nName","action":"other"})],
+        ] {
+            assert!(parse_sprite_action_index(&encode(invalid), &files).is_err());
+        }
+        assert!(parse_sprite_action_index(&vec![b' '; MAX_SPRITE_ACTION_INDEX_BYTES as usize + 1], &files).is_err());
+    }
+
     #[test]
     fn complete_pack_rejects_oversized_index_before_resource_download() {
         let (r, _) = folder_fixture();

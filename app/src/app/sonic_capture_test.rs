@@ -393,7 +393,11 @@ fn workspace_make_gif_from_real_pack_pngs() {
             app.editor=Some(state);
             app.page=ProjectPage::Editor;
             capture.tap(&mut app,"Open pack");
+            // The composer is deliberately disabled while the async verified
+            // pack index is loading. Wait for real available cards before tap.
+            capture.await_label(&mut app,"Add media");
             capture.tap(&mut app,"Make your own GIF");
+            capture.await_label(&mut app,"0 frames selected");
             capture.tap(&mut app,"Characters");
             let entered=out.as_ref().map(|p|p.join(format!("sprite-frame-picker-{}.jpg",size.x as u32)));
             let labels=capture.render(&mut app,false,vec![],entered.as_deref());

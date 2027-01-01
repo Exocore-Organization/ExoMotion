@@ -848,7 +848,7 @@ impl Packs {
                     painter.galley(badge.left_top() + egui::vec2(6., 3.5), fmt, p.text_on_art);
                 };
                 let text_and_add = |ui: &mut egui::Ui, chosen: &mut bool| {
-                    if is_2d && kind!=ResourceKind::World {
+                    if is_2d && kind!=ResourceKind::World && !frame_mode {
                         if let Some(group) = resource_group(path) {
                             ui.add(
                                 egui::Label::new(
@@ -875,15 +875,15 @@ impl Packs {
                         .truncate(),
                     )
                     .on_hover_text(path);
-                    ui.label(
+                    if !frame_mode { ui.label(
                         RichText::new(if kind==ResourceKind::World {kind_label.to_owned()} else {format!(
                             "{kind_label}  ·  {}",
                             resource_size(meta["sizeBytes"].as_u64().unwrap_or_default())
                         )})
                         .size(11.)
                         .color(p.text_muted),
-                    );
-                    ui.add_space(4.);
+                    ); }
+                    ui.add_space(if frame_mode {1.} else {4.});
                     *chosen |= ui
                         .add_enabled(
                             enabled,
@@ -907,7 +907,7 @@ impl Packs {
                 if self.list_view {
                     ui.horizontal_top(|ui| {
                         let thumb_w = 86_f32.min(ui.available_width() * 0.32);
-                        draw_art(self, ui, thumb_w, 84., &mut chosen);
+                        draw_art(self, ui, thumb_w, if frame_mode {56.} else {84.}, &mut chosen);
                         ui.vertical(|ui| {
                             ui.set_width(ui.available_width());
                             text_and_add(ui, &mut chosen);
@@ -915,7 +915,7 @@ impl Packs {
                     });
                 } else {
                     let w = ui.available_width();
-                    draw_art(self, ui, w, (w * 0.87).clamp(104., 178.), &mut chosen);
+                    draw_art(self, ui, w, if frame_mode { (w*0.60).clamp(48.,85.) } else { (w * 0.87).clamp(104., 178.) }, &mut chosen);
                     ui.add_space(5.);
                     text_and_add(ui, &mut chosen);
                 }
@@ -979,8 +979,7 @@ impl Packs {
                     if ui.button("Clear").clicked() { self.selected_frames.clear(); }
                 });
             });
-            ui.label(RichText::new("Tap PNG frames in the order you want them to play.").size(11.).color(p.text_muted));
-            ui.add(egui::TextEdit::singleline(&mut self.frame_name).hint_text("Animation name").char_limit(64).desired_width(ui.available_width()));
+            ui.label(RichText::new("Tap frames in playback order.").size(11.).color(p.text_muted));
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Speed").font(theme::font_medium(12.)).color(p.text));
                 let mut speed = self.frame_fps.max(1) as f32 / 12.;
@@ -988,11 +987,12 @@ impl Packs {
                     self.frame_fps = (speed * 12.).round().clamp(1.,60.) as u32;
                 }
             });
-            if !self.selected_frames.is_empty() {
-                if ui.button(if self.review_frames {"Hide frame order"} else {"Review frame order"}).clicked() {
-                    self.review_frames = !self.review_frames;
-                }
-                if self.review_frames {
+            if ui.button(if self.review_frames {"Hide frame order / name"} else {"Review frame order / name"}).clicked() {
+                self.review_frames = !self.review_frames;
+            }
+            if self.review_frames {
+                ui.add(egui::TextEdit::singleline(&mut self.frame_name).hint_text("Animation name").char_limit(64).desired_width(ui.available_width()));
+                if !self.selected_frames.is_empty() {
                     let paths = self.selected_frames.clone();
                     egui::ScrollArea::horizontal().id_salt("pack-frame-order").max_height(96.).show(ui, |ui| {
                         ui.horizontal_top(|ui| {
@@ -1132,6 +1132,7 @@ impl Packs {
         });
         if back {
             self.selected = None;
+            self.clear_frame_selection();
             self.files.clear();
             self.query.clear();
             self.group_filter = None;
@@ -1139,6 +1140,9 @@ impl Packs {
             self.error.clear();
             return None;
         }
+        if self.selecting_frames && !in_3d {
+            ui.label(RichText::new(format!("{} · PNG to GIF",name)).font(theme::font_semibold(13.)).color(p.text));
+        } else {
         ui.add_space(8.);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::new(66., 46.), egui::Sense::hover());
@@ -1164,6 +1168,7 @@ impl Packs {
                 );
             });
         });
+        }
         ui.add_space(8.);
         if !in_3d { if let Some(choice)=self.frame_builder(ui,&id,&version,busy) {return Some(choice);} }
         ui.add_space(7.);
@@ -1213,6 +1218,7 @@ impl Packs {
         ui.add_space(7.);
         // Dedicated 2D packs have a compact wrapping filter row: Audio and
         // all primary options remain visible to touch users without swiping.
+        let selecting_frames = self.selecting_frames;
         let mut category = |ui: &mut egui::Ui, filter: Filter| {
             let active = self.filter == filter;
             if ui.add(
@@ -1235,7 +1241,7 @@ impl Packs {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6., 6.);
                 for filter in [Filter::All, Filter::Characters, Filter::Worlds, Filter::Audio, Filter::Props, Filter::Images] {
-                    category(ui,filter);
+                    if !selecting_frames || filter != Filter::Audio { category(ui,filter); }
                 }
             });
         } else {

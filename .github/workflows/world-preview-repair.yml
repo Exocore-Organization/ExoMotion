@@ -1,0 +1,53 @@
+name: Ready-world image preview regression
+on:
+  push:
+    branches: ["next/world-preview-repair"]
+permissions:
+  contents: read
+concurrency:
+  group: world-preview-repair
+  cancel-in-progress: true
+jobs:
+  world-preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Build real native UI test harness
+        run: |
+          mkdir -p target/world-preview
+          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/world-preview/build.jsonl
+          python3 - <<'PY'
+          import json, shutil
+          with open("target/world-preview/build.jsonl") as f:
+              records = [json.loads(line) for line in f if line.startswith("{")]
+          tests = [r["executable"] for r in records if r.get("reason")=="compiler-artifact" and r.get("executable")]
+          assert len(tests)==1, tests
+          shutil.copyfile(tests[0], "target/world-preview/exomotion-native-tests")
+          PY
+          chmod +x target/world-preview/exomotion-native-tests
+      - name: Exercise live ready-world insertion on mobile and desktop viewports
+        run: |
+          export EXO_WORKSPACE_SCREENSHOTS="$PWD/target/world-preview/captures"
+          target/world-preview/exomotion-native-tests workspace_sonic_pack_screenshots --nocapture
+          target/world-preview/exomotion-native-tests private_ready_world_atomic_native_insert_undo_and_archive_roundtrip --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: world-preview-native-tests
+          path: |
+            target/world-preview/exomotion-native-tests
+            target/world-preview/captures/*.jpg
+          if-no-files-found: error

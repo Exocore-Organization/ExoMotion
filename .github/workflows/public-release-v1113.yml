@@ -1,0 +1,93 @@
+name: ExoMotion v1.1.13 release packages
+on:
+  push:
+    branches: ["main"]
+    paths: [".github/workflows/public-release-v1113.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build Windows x64 and check the executable
+        shell: pwsh
+        run: |
+          rustup update stable
+          rustup default stable
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          ./scripts/package-exe.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-windows-x64
+          path: target/dist/ExoMotion.exe
+          if-no-files-found: error
+
+  android-release-unsigned:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [64bit, 32bit, x86, x86_64]
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build optimized unsigned ${{ matrix.arch }} release APK
+        run: |
+          rustup update stable
+          rustup default stable
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash scripts/package-apk.sh --setup --preview --release --unsigned-release --arch=${{ matrix.arch }}
+          mkdir -p target/release-qa
+          cp target/dist/preview/ExoMotion-${{ matrix.arch }}-release-unsigned.apk target/release-qa/
+          cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" target/release-qa/
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging target/release-qa/*.apk > target/release-qa/manifest.txt
+          (cd target/release-qa && sha256sum *.apk *.jar manifest.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-release-unsigned-${{ matrix.arch }}
+          path: target/release-qa/
+          if-no-files-found: error
+
+  linux-deb:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, i386]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native and i386 build dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-multilib pkg-config dpkg-dev xz-utils \
+            libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev \
+            libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev \
+            libasound2-dev:i386 libxkbcommon-dev:i386 libwayland-dev:i386 libx11-dev:i386 \
+            libx11-xcb-dev:i386 libxcursor-dev:i386 libxi-dev:i386 libxrandr-dev:i386 \
+            libegl-dev:i386 libgles-dev:i386 libc6-dev-i386
+      - name: Build and verify the ${{ matrix.arch }} Debian package
+        run: |
+          rustup update stable
+          rustup default stable
+          if [ '${{ matrix.arch }}' = i386 ]; then rustup target add i686-unknown-linux-gnu; fi
+          bash scripts/package-deb.sh --preview --arch=${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-linux-${{ matrix.arch }}
+          path: target/dist/preview/exomotion_*_${{ matrix.arch }}.deb
+          if-no-files-found: error

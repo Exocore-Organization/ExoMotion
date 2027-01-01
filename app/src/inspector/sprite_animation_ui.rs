@@ -510,7 +510,7 @@ fn controls(ui:&mut egui::Ui,s:&mut EditorState,id:&str,d:&mut Draft) {
     preview(ui,&tex,dim,d);
     ui.text_edit_singleline(&mut d.name);
     ui.checkbox(&mut d.hide,"Hide original sheet (keep source)");
-    if ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Add selected pose · still WebP").min_size(Vec2::new(ui.available_width(),32.))).clicked(){
+    if ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Add selected pose · PNG").min_size(Vec2::new(ui.available_width(),32.))).clicked(){
         if add_pose(ui,s,id,d){return;}
     }
     if ui.add_enabled(!d.recipe.frames.is_empty(),egui::Button::new("Create looping GIF layer").min_size(Vec2::new(ui.available_width(),36.))).clicked(){

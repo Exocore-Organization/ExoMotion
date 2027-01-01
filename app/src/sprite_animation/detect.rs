@@ -342,7 +342,7 @@ mod tests{
                 let preserved=state.active_layers().iter().find(|l|l.id==source).unwrap();
                 assert!(!preserved.visible);
                 assert_eq!(preserved.source,saved_source);
-                assert!(state.selected().unwrap().source.as_ref().unwrap().starts_with("data:image/webp"));
+                assert!(state.selected().unwrap().source.as_ref().unwrap().starts_with("data:image/png"));
             }
         }
         assert_eq!(total,547);

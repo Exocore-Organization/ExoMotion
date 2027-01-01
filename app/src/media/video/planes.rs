@@ -165,6 +165,7 @@ impl<'a> Batch<'a> {
                 uri: media.uri.clone(),
                 size,
                 fps: self.fps,
+                gif_playback: Default::default(),
             };
             let key = (id.to_owned(), index);
             if pool

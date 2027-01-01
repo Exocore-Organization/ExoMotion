@@ -414,15 +414,21 @@ mod gif_tests {
 
     #[test]
     fn gif_loop_control_clicks_in_native_phone_layout_and_undoes() {
+        for workspace in [theme::WorkspaceTheme::Classic, theme::WorkspaceTheme::Exocore] {
         let (mut state,id)=fixture();
+        state.tab=crate::state::InspectorTab::LayerActions;
+        state.inspector_open=true;
         let ctx=egui::Context::default();
         ctx.set_os(egui::os::OperatingSystem::Android);
+        theme::apply_workspace(&ctx, theme::ThemeMode::Dark, None, workspace);
         let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,Vec2::new(360.,780.));
         let mut clock=0.;
         let mut draw=|s:&mut EditorState,events:Vec<egui::Event>| {
             clock+=0.12;
             let out=ctx.run_ui(egui::RawInput{screen_rect:Some(screen),time:Some(clock),events,..Default::default()},|ui| {
-                gif_playback_controls(ui,s);
+                // Exercise the actual native inspector routing, including
+                // the Classic compact mobile layer-action implementation.
+                crate::inspector::draw(ui,s);
             });
             let labels=out.shapes.iter().filter_map(|shape|match &shape.shape {
                 egui::Shape::Text(t)=>{
@@ -453,5 +459,6 @@ mod gif_tests {
         state.select_layer(Some(id));
         tap(&mut state,"Loop");
         assert_eq!(state.layers[0].media_display.gif_playback,GifPlayback::Loop);
+        }
     }
 }

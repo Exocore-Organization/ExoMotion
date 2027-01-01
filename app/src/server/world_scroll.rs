@@ -14,11 +14,11 @@ pub(super) fn tools() -> Vec<Value> {
             &["project_id","layer_id"],
             json!({"project_id":id,"layer_id":id})),
         catalog::tool("world_scroll_set",
-            "Set a non-destructive scrolling image/GIF layer. Continuous clip-local horizontal UV loop, no duplicated layers or keyframes. Positive rate moves scenery left, negative rate right, in source tiles per second; rate 0 holds. Any finite rate is accepted without an arbitrary speed cap, but extremely fast motion can alias at the project FPS. Tiles is the number of repetitions across the existing image box. Use different rates for parallax; leave character layers unscrolled. Use a seamless source tile and fit it to the frame. Phase from 0 to 1, pixel_snap quantizes source movement. enabled=false restores original media; validate_only does not save. Preview actual frames.",
+            "Set a non-destructive scrolling image/GIF layer. Continuous clip-local horizontal UV loop, no duplicated layers or keyframes. Positive rate moves scenery left, negative rate right, in source tiles per second; rate 0 holds. Any finite rate is accepted without an arbitrary speed cap, but extremely fast motion can alias at the project FPS. Tiles is the number of repetitions across the existing image box. Use different rates for parallax; leave character layers unscrolled. Use a seamless source tile and fit it to the frame. Phase from 0 to 1, pixel_snap quantizes source movement. camera_extend=true (default) repeats the scenery horizontally beyond the original bounds only through an active 2D camera; false preserves the original box. enabled=false restores original media; validate_only does not save. Preview actual frames.",
             &["project_id","layer_id"],
             json!({"project_id":id,"layer_id":id,"rate":{"type":"number"},
                 "phase":{"type":"number","minimum":0,"maximum":1},"tiles":{"type":"integer","minimum":1,"maximum":16},
-                "pixel_snap":{"type":"boolean"},"enabled":{"type":"boolean"},"validate_only":{"type":"boolean"}})),
+                "pixel_snap":{"type":"boolean"},"camera_extend":{"type":"boolean"},"enabled":{"type":"boolean"},"validate_only":{"type":"boolean"}})),
     ]
 }
 
@@ -42,8 +42,9 @@ pub(super) fn call(name: &str, a: &Value) -> Result<Value, String> {
     if let Some(n) = a["phase"].as_f64() { cfg.phase = n as f32; }
     if let Some(n) = a["tiles"].as_u64() { cfg.tiles = u8::try_from(n).map_err(|_| "Invalid tile count")?; }
     if let Some(b) = a["pixel_snap"].as_bool() { cfg.pixel_snap = b; }
+    if let Some(b) = a["camera_extend"].as_bool() { cfg.camera_extend = b; }
     let settings = if a["enabled"] == false { None } else { Some(cfg) };
-    if settings.is_none() && ["rate","phase","tiles","pixel_snap"].iter().any(|k| a.get(*k).is_some()) {
+    if settings.is_none() && ["rate","phase","tiles","pixel_snap","camera_extend"].iter().any(|k| a.get(*k).is_some()) {
         return Err("Use enabled=false without other World Scroll settings".into());
     }
     let validate = a["validate_only"] == true;
@@ -81,6 +82,9 @@ pub(super) fn exercise(tool: &mut impl FnMut(&'static str, Value) -> Value) {
     assert!(tool("world_scroll_get",json!({"project_id":p,"layer_id":id}))["settings"].is_null());
     assert_eq!(tool("world_scroll_set",json!({"project_id":p,"layer_id":id,"rate":100.5,"pixel_snap":true}))["committed"], true);
     assert_eq!(tool("world_scroll_get",json!({"project_id":p,"layer_id":id}))["settings"]["rate"], 100.5);
+    assert_eq!(tool("world_scroll_get",json!({"project_id":p,"layer_id":id}))["settings"]["camera_extend"], true);
+    assert_eq!(tool("world_scroll_set",json!({"project_id":p,"layer_id":id,"camera_extend":false}))["committed"], true);
+    assert_eq!(tool("world_scroll_get",json!({"project_id":p,"layer_id":id}))["settings"]["camera_extend"], false);
     assert_eq!(tool("layer_get", json!({"project_id":p,"layer_id":id}))["source"], src);
     let a = tool("frame_preview",json!({"project_id":p,"frame":0,"max_size":64}));
     let b = tool("frame_preview",json!({"project_id":p,"frame":30,"max_size":64}));

@@ -24,8 +24,8 @@ const THUMB_CACHE_BYTES: u64 = 24 * 1024 * 1024;
 const SKILL_BYTES: u64 = 128 * 1024;
 const SOURCE_LIMIT: usize = 16;
 const TEMPLATE_LIMIT: usize = 256;
-const FOLDER_FILES: usize = 515; // native project + 512 assets + thumbnail + guide
-const OPTIONAL_FILES: usize = 512;
+const OPTIONAL_FILES: usize = 1024; // complete pack resources; still bounded by per-file and cumulative byte limits
+const FOLDER_FILES: usize = OPTIONAL_FILES + 3; // native project + assets + thumbnail + guide
 const OPTIONAL_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// An in-process snapshot of one whole-pack transaction. The currently
@@ -3376,6 +3376,23 @@ Original geometric test art, not game assets.
             assert!(parse_sprite_action_index(&encode(invalid), &files).is_err());
         }
         assert!(parse_sprite_action_index(&vec![b' '; MAX_SPRITE_ACTION_INDEX_BYTES as usize + 1], &files).is_err());
+    }
+
+    #[test]
+    fn complete_pack_accepts_more_than_512_indexed_resources_but_still_bounds_count() {
+        let (r, _) = folder_fixture();
+        let index_bytes = |count: usize| {
+            let files = (0..count).map(|i| FileDescriptor {
+                path: format!("characters/qa/pose-{i}.png"),
+                size_bytes: 1,
+                sha256: "a".repeat(64),
+            }).collect::<Vec<_>>();
+            serde_json::to_vec(&json!({"schemaVersion":1,"id":r.entry.id,"version":r.entry.version,"files":files})).unwrap()
+        };
+        assert_eq!(parse_asset_index(&r, &index_bytes(650)).unwrap().len(), 650);
+        assert_eq!(parse_asset_index(&r, &index_bytes(OPTIONAL_FILES)).unwrap().len(), OPTIONAL_FILES);
+        assert!(parse_asset_index(&r, &index_bytes(OPTIONAL_FILES + 1)).is_err());
+        assert_eq!(FOLDER_FILES, OPTIONAL_FILES + 3);
     }
 
     #[test]

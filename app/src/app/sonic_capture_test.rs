@@ -940,3 +940,83 @@ fn workspace_five_agent_milkshake_promo(){
         drop(server);
     });
 }
+
+#[test]
+fn workspace_editor_fox_native_capture(){
+    crate::server::with_temporary_library(||{
+        let result=crate::server::test_mcp("project_create",json!({"title":"ExoMotion Fox Studio","width":960,"height":540,"fps":30}));
+        let project=result["structuredContent"]["id"].as_str().unwrap().to_owned();
+        for (name,kind,text,position,scale,color) in [
+            ("Background","shape","",[0.5,0.5],[1.,1.],[18,36,29,255]),
+            ("Title","text","FOX STUDIO",[0.5,0.40],[0.78,0.22],[218,245,166,255]),
+            ("Subtitle","text","EXOMOTION / LIVE WORKSPACE",[0.5,0.63],[0.75,0.09],[164,211,172,255])
+        ] {
+            let added=crate::server::test_mcp("layer_add",json!({"project_id":project,"kind":kind,"shape":"Rectangle","name":name,"text":text,"color":color,"start_frame":0,"end_frame":120}));
+            assert_eq!(added["isError"],false);
+            let id=&added["structuredContent"]["layer"]["id"];
+            let edited=crate::server::test_mcp("layer_update",json!({"project_id":project,"layer_id":id,"properties":{"position":position,"scale":scale,"color":color}}));
+            assert_eq!(edited["isError"],false);
+        }
+        let (p,_)=crate::server::snapshot(crate::server::active_project).unwrap();
+        // Use actual independent HTTP and WS connections, not a synthetic UI status.
+        use std::{io::{Read,Write},net::{TcpListener,TcpStream},time::Duration};
+        use tungstenite::Message;
+        let port=TcpListener::bind(("127.0.0.1",0)).unwrap().local_addr().unwrap().port();
+        let server=crate::server::EmbeddedServer::start(port).unwrap();
+        let stream=TcpStream::connect(("127.0.0.1",port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let (mut socket,_)=tungstenite::client(format!("ws://127.0.0.1:{port}/mcp/ws"),stream).unwrap();
+        let init=json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"Fox QA WS","version":"test"}}});
+        socket.send(Message::Text(init.to_string().into())).unwrap();
+        let _:Value=serde_json::from_str(socket.read().unwrap().into_text().unwrap().as_str()).unwrap();
+        let http=|body:&str,session:&str|{
+            let mut stream=TcpStream::connect(("127.0.0.1",port)).unwrap();stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Type: application/json\r\n{session}Content-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            let mut text=String::new();stream.read_to_string(&mut text).unwrap();text
+        };
+        let http_init=http(&init.to_string(),"");
+        let header=http_init.lines().find(|l|l.starts_with("Mcp-Session-Id: ")).unwrap();
+        let session=format!("{header}\r\n");
+        let out=std::env::var_os("EXO_FOX_CAPTURE").map(PathBuf::from);
+        if let Some(dir)=&out{std::fs::create_dir_all(dir).unwrap();}
+        crate::server::pet::set_visible(true).unwrap();
+        for size in [Vec2::new(390.,844.),Vec2::new(1280.,800.)]{
+            let mut app=MotionApp::default();let mut capture=Capture::new(size);
+            app.workspace_theme=theme::WorkspaceTheme::Exocore;app.theme_mode=theme::ThemeMode::Dark;
+            app.apply_theme(&capture.ctx);
+            app.page=ProjectPage::Editor;app.project_name="ExoMotion Fox Studio".into();
+            app.editor=Some(EditorState::new(p.clone(),None));
+            let states=[("thinking","Reviewing the layers","FOX · THINKING"),("idea","Found a motion idea","FOX · IDEA"),("coding","Writing effect code","FOX · CODING"),("editing","Adjusting native layers","FOX · EDITING"),("done","Verified preview and timeline","FOX · DONE"),("sleeping","Resting until the next edit","FOX · ASLEEP")];
+            if size.x<500. && out.is_some(){capture.deferred=Some(Vec::new());capture.frame_dt=1./30.;}
+            let mut frame_number=0;
+            for (index,(phase,message,label)) in states.into_iter().enumerate(){
+                let rpc=json!({"jsonrpc":"2.0","id":2+index,"method":"tools/call","params":{"name":"pet_update","arguments":{"project_id":project,"phase":phase,"message":message}}});
+                let response=if index%2==0{
+                    socket.send(Message::Text(rpc.to_string().into())).unwrap();
+                    socket.read().unwrap().into_text().unwrap().to_string()
+                }else{http(&rpc.to_string(),&session).split_once("\r\n\r\n").unwrap().1.to_owned()};
+                let update:Value=serde_json::from_str(&response).unwrap();
+                assert_eq!(update["result"]["isError"],false,"{update}");
+                assert_eq!(update["result"]["structuredContent"]["phase"],phase);
+                let labels=capture.render(&mut app,false,vec![],None);
+                assert!(labels.iter().any(|(s,_)|s==label),"pet state missing: {label}");
+                let shot=out.as_ref().map(|d|d.join(format!("fox-{}-{}.jpg",size.x as u32,phase)));
+                if size.x<500. && capture.deferred.is_some(){
+                    for _ in 0..30{
+                        let path=out.as_ref().unwrap().join(format!("fox-frame-{frame_number:04}.jpg"));
+                        capture.render(&mut app,false,vec![],Some(&path));frame_number+=1;
+                    }
+                }
+                capture.render(&mut app,false,vec![],shot.as_deref());
+            }
+            capture.flush_deferred();
+            assert_eq!(app.editor.as_ref().unwrap().project.id,project);
+        }
+        let original=crate::server::test_mcp("project_get",json!({}))["structuredContent"].clone();
+        assert_eq!(original,serde_json::to_value(p).unwrap(),"The fox must not mutate the project");
+        crate::server::pet::set_visible(false).unwrap();
+        assert!(!crate::server::pet::visible());
+        crate::server::pet::set_visible(true).unwrap();
+        socket.close(None).unwrap();drop(server);
+    });
+}

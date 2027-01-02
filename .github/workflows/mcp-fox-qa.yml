@@ -1,0 +1,71 @@
+name: Fox companion native and ARM64 QA
+on:
+  push:
+    branches: ["next/fox-companion"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: fox-companion
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Test real native fox and MCP mixed transports
+        run: |
+          mkdir -p target/fox-qa
+          export EXO_FOX_CAPTURE="$PWD/target/fox-qa"
+          cargo test --locked -p exomotion-app --lib fox -- --test-threads=1 --nocapture
+          cargo test --locked -p exomotion-app --lib mixed_transport_presence_sessions_and_cleanup -- --test-threads=1 --nocapture
+          cargo test --locked -p exomotion-app --lib mcp_all_tools_over_http -- --test-threads=1
+          ffmpeg -v error -y -framerate 30 -i target/fox-qa/fox-frame-%04d.jpg -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart target/fox-qa/ExoMotion-Fox-Native.mp4
+          ffprobe -v error -show_entries stream=width,height,nb_frames,r_frame_rate:format=duration -of json target/fox-qa/ExoMotion-Fox-Native.mp4
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ExoMotion-fox-native-qa
+          path: |
+            target/fox-qa/fox-390-*.jpg
+            target/fox-qa/fox-1280-*.jpg
+            target/fox-qa/ExoMotion-Fox-Native.mp4
+          if-no-files-found: warn
+  arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile Android overlay and native ARM64
+        run: |
+          rustup update stable
+          rustup default stable
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$NDK_VERSION"
+          bash scripts/package-apk.sh --setup --preview --release --unsigned-release --arch=64bit
+          mkdir -p target/fox-apk
+          cp target/dist/preview/ExoMotion-64bit-release-unsigned.apk target/fox-apk/
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging target/fox-apk/*.apk > target/fox-apk/manifest.txt
+          (cd target/fox-apk && sha256sum *.apk manifest.txt > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExoMotion-fox-ARM64-unsigned
+          path: target/fox-apk/
+          if-no-files-found: error

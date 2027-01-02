@@ -589,6 +589,7 @@ impl Panel {
                 if let Err(e)=crate::server::presence::set_visible(show){self.feedback(false,Err(e));}
             }
             hint(ui,"Colored, non-interactive MCP pointers are visible only in the editor.");
+            crate::server::pet::settings_ui(ui);
             if show {
                 if let Err(e)=crate::server::presence::cursor_curve_ui(ui) {self.feedback(false,Err(e));}
             }

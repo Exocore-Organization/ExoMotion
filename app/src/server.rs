@@ -21,6 +21,7 @@ mod skills;
 pub(crate) use library::placeholder;
 mod live;
 pub(crate) mod presence;
+pub(crate) mod pet;
 pub(crate) mod tunnel;
 
 #[cfg(target_os = "android")]
@@ -555,6 +556,7 @@ fn tool_catalog() -> Value {
     list.as_array_mut().unwrap().extend(templates::tools());
     list.as_array_mut().unwrap().extend(voice::tools());
     list.as_array_mut().unwrap().extend(presence::tools());
+    list.as_array_mut().unwrap().extend(pet::tools());
     for tool in list.as_array_mut().unwrap() {
         if tool["name"].as_str().is_some_and(active_id_guarded) {
             tool["inputSchema"]["properties"]["project_id"] = json!({"type":"string","description":"Optional exact active project ID. Always send for resumed project edits; mismatches are rejected."});
@@ -598,6 +600,9 @@ fn guide(port: u16) -> String {
         .unwrap();
         if presence::handles(name) {
             writeln!(guide,"{}\n",json!({"name":name,"arguments":presence::example(name)})).unwrap();
+        } else if pet::handles(name) {
+            let args = if name == "pet_update" { json!({"phase":"thinking","message":"Reviewing the timeline"}) } else { json!({}) };
+            writeln!(guide,"{}\n",json!({"name":name,"arguments":args})).unwrap();
         } else if custom_fx::handles(name) {
             writeln!(
                 guide,
@@ -1439,10 +1444,14 @@ fn rpc_response(request: Value, port: u16, remote: bool, session: Option<&str>) 
             let peer=params.pointer("/_meta/exomotionPresence").and_then(Value::as_str).or(session);
             let response = if presence::handles(name) {
                 presence::call(name,args,peer,remote)
+            } else if pet::handles(name) {
+                pet::call(name,args,peer,remote)
             } else {
+                let operation=pet::begin(name,args,peer,remote);
                 presence::observe(peer,remote,name,args,None);
                 let result=live::run(name,args);
                 if let Ok(ref value)=result{presence::observe(peer,remote,name,args,Some(value));}
+                if let Some(op)=operation{op.finish(result.is_ok());}
                 result
             };
             let response = if remote {

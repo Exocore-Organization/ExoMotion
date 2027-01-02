@@ -540,3 +540,25 @@ slot cannot be allocated. A pointer disappears after 35 seconds of
 inactivity; idle presence tokens expire after 120 seconds. Rejoin if
 needed. Keep private tunnel authorization enabled; WSS and HTTPS are the
 existing Cloudflare TLS-terminated endpoints, not a new public server.
+
+## Live fox companion
+
+ExoMotion shows an original animated fox by default. It observes actual MCP
+operations through both HTTP(S) and WS(S). Use `pet_update` only for concise,
+truthful task-level reports (thinking, idea, coding, editing, rendering,
+done, error, sleeping), optionally supplying the active project ID. Example:
+
+```json
+{"name":"pet_update","arguments":{"phase":"thinking","message":"Reviewing the existing layers"}}
+```
+
+After verifying the requested work, report `done`. A successful individual
+tool is not task completion. `pet_status` reads the aggregate state; no raw
+arguments, result contents, credentials or session tokens are exposed. The
+fox sleeps after inactivity, wakes for real work, and watches local editing.
+It is an editor-only UI, not a project layer or exported image. Users may hide
+it from Settings or the MCP panel. External floating is off by default and
+requires local user opt-in; Android asks for Display over other apps and
+existing MCP background notification permission. The floating overlay outside
+ExoMotion displays generic phase labels, never agent text or other-app content.
+Desktop floating uses a separate always-on-top window where supported.

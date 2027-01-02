@@ -189,6 +189,7 @@ impl MotionApp {
         report["sync"] = json!(self.remote.sync);
         if self.remote.reused_port.is_some(){
             report["presence_request"]=crate::server::presence::display_request();
+            report["pet_request"]=crate::server::pet::display_request();
         }
         report["document"] = json!(self.remote.document);
         report["wait"] = json!(true);
@@ -236,11 +237,15 @@ impl MotionApp {
         // return immediately, so leave the 750 ms fallback deadline in place.
         if !reply.is_null() {
             self.remote.next = Some(
-                Instant::now() + Duration::from_millis(if reply["wake"] == true || reply.get("presence").is_some() { 0 } else { 90 }),
+                Instant::now() + Duration::from_millis(if reply["wake"] == true || reply.get("presence").is_some() || reply.get("pet").is_some() { 0 } else { 90 }),
             );
         }
         if let Some(value)=reply.get("presence"){
             crate::server::presence::sync_display(value);
+            ctx.request_repaint();
+        }
+        if let Some(value)=reply.get("pet"){
+            crate::server::pet::sync_display(value);
             ctx.request_repaint();
         }
         self.apply_view(ctx, reply);

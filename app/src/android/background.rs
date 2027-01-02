@@ -166,3 +166,17 @@ impl ServiceTunnel {
         Ok(())
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_exomotion_EditorActivity_petPhase(env:JNIEnv,_:JObject)->jni::sys::jstring{
+    let state=server::pet::snapshot(None);
+    env.new_string(state["phase"].as_str().unwrap_or("sleeping")).map(JString::into_raw).unwrap_or(std::ptr::null_mut())
+}
+#[no_mangle]
+pub extern "system" fn Java_com_exomotion_EditorActivity_petPixels(mut env:JNIEnv,_:JObject,phase:JString,frame:jni::sys::jint)->jni::sys::jintArray{
+    let name:String=match env.get_string(&phase){Ok(s)=>s.into(),Err(_)=>return std::ptr::null_mut()};
+    let pixels=server::pet::pixels(&name,frame.max(0)as u32).into_iter().map(|x|x as i32).collect::<Vec<_>>();
+    let Ok(array)=env.new_int_array(pixels.len()as i32)else{return std::ptr::null_mut()};
+    if env.set_int_array_region(&array,0,&pixels).is_err(){return std::ptr::null_mut();}
+    array.into_raw()
+}

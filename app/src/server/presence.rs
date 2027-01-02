@@ -270,12 +270,14 @@ pub(super) fn exists(key: &str, remote: bool) -> bool {
     peers.iter().any(|p| p.key == key && p.remote == remote)
 }
 pub(super) fn remove(key: &str, remote: bool) {
+    super::pet::remove(key,remote);
     if let Ok(mut peers) = PEERS.lock() {
         peers.retain(|p| !(p.remote == remote && p.key == key));
     }
     changed();
 }
 pub(super) fn clear_scope(remote: bool) {
+    super::pet::clear_scope(remote);
     if let Ok(mut peers) = PEERS.lock() {
         peers.retain(|p| p.remote != remote);
     }

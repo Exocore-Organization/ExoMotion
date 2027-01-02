@@ -146,6 +146,46 @@ public final class EditorActivity extends NativeActivity {
     private static native String tunnelCommand(int action);
     private static final int CONTROL = IBinder.FIRST_CALL_TRANSACTION;
     private static final int STATUS = CONTROL + 1;
+    private static final int PET = CONTROL + 2;
+    static native String petPhase();
+    static native int[] petPixels(String phase, int frame);
+    private boolean pendingPetPermission;
+    private File petMarker() { return new File(getFilesDir(), "exo-fox-overlay-enabled"); }
+    public boolean isOutsidePetEnabled() {
+        return petMarker().isFile() && android.provider.Settings.canDrawOverlays(this);
+    }
+    public void setOutsidePet(boolean enabled) {
+        runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            if (!enabled) { petMarker().delete(); pendingPetPermission=false; sendPetVisibility(false); return; }
+            if (!android.provider.Settings.canDrawOverlays(this)) {
+                try {
+                    pendingPetPermission=true;
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:"+getPackageName())));
+                } catch (RuntimeException e) {
+                    pendingPetPermission=false;
+                    Toast.makeText(this,"Floating fox permission unavailable",Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
+            enableOutsidePet();
+        });
+    }
+    private void enableOutsidePet() {
+        try {
+            petMarker().createNewFile();
+            requested=true;
+            explicitNotificationRequest=true;
+            startKeepAlive();
+        } catch (IOException e) {
+            Toast.makeText(this,"Could not remember floating fox setting",Toast.LENGTH_SHORT).show();
+        }
+    }
+    private void sendPetVisibility(boolean outside) {
+        if (mcp==null) return;
+        try { transact(PET,outside?1:0); } catch(RemoteException ignored) {}
+    }
     private static final String DESCRIPTOR = "com.exomotion.McpService";
     private volatile IBinder mcp;
     private boolean bound, requested = true, foreground, starting, explicitNotificationRequest;
@@ -154,6 +194,7 @@ public final class EditorActivity extends NativeActivity {
             mcp = binder;
             refreshService();
             if (requested) startKeepAlive();
+            sendPetVisibility(!resumed && isOutsidePetEnabled());
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             mcp = null;
@@ -242,6 +283,11 @@ public final class EditorActivity extends NativeActivity {
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
+        sendPetVisibility(false);
+        if (pendingPetPermission) {
+            pendingPetPermission=false;
+            if (android.provider.Settings.canDrawOverlays(this)) enableOutsidePet();
+        }
         updater.resumed();
         if (mcp != null) refreshService();
         if (requested) startKeepAlive();
@@ -249,6 +295,7 @@ public final class EditorActivity extends NativeActivity {
 
     @Override protected void onPause() {
         resumed = false;
+        sendPetVisibility(isOutsidePetEnabled());
         checkpoint();
         super.onPause();
     }
@@ -323,6 +370,8 @@ public final class EditorActivity extends NativeActivity {
         private static final String CHANNEL = "mcp";
         private static final String STOP = "org.exocore.exomotion.FORCE_CLOSE";
         private volatile boolean online, running;
+        private PetOverlay pet;
+        private boolean petOutside;
         private final ExportFiles exports = new ExportFiles(this);
         private final EffectFiles effectFiles = new EffectFiles(this);
         public String effectsScan() { return effectFiles.scan(); }
@@ -346,16 +395,22 @@ public final class EditorActivity extends NativeActivity {
             super.onCreate();
             configureStorage(this);
             online = startListener(this);
+            pet = new PetOverlay(this);
         }
         private final Binder control = new Binder() {
             @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
                     throws RemoteException {
-                if (code != CONTROL && code != STATUS) return super.onTransact(code, data, reply, flags);
+                if (code != CONTROL && code != STATUS && code != PET) return super.onTransact(code, data, reply, flags);
                 if (Binder.getCallingUid() != android.os.Process.myUid()) throw new SecurityException();
                 data.enforceInterface(DESCRIPTOR);
                 int action = data.readInt();
+                if (code == PET) {
+                    new android.os.Handler(getMainLooper()).post(() -> { petOutside=action==1; if(pet!=null) {if(petOutside && running) pet.show(); else pet.hide();} });
+                    reply.writeNoException(); reply.writeString("ok"); return true;
+                }
                 if (code == STATUS && action == -1) {
                     running = false;
+                    new android.os.Handler(getMainLooper()).post(() -> {if(pet!=null)pet.hide();});
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
                 }
@@ -373,6 +428,7 @@ public final class EditorActivity extends NativeActivity {
                 stopListener();
             }
             running = false;
+            if(pet!=null)pet.hide();
             stopForeground(STOP_FOREGROUND_REMOVE);
         }
 
@@ -418,6 +474,7 @@ public final class EditorActivity extends NativeActivity {
                         .build();
                 startForeground(82, note);
                 running = true;
+                if(petOutside && pet!=null)pet.show();
             } catch (RuntimeException e) {
                 running = false;
                 stopSelf(id);

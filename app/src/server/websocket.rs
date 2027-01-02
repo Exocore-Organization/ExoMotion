@@ -432,6 +432,15 @@ mod tests {
             assert_ne!(v["result"]["structuredContent"]["color"],a["color"]);
             let both=tool(&mut ws,4,"presence_list",json!({"project_id":project}));
             assert_eq!(both["agents"].as_array().unwrap().len(),2);
+            let fox=tool(&mut ws,7,"pet_update",json!({"project_id":project,"phase":"thinking","message":"Checking timing"}));
+            assert_eq!(fox["phase"],"thinking");
+            let fox_update=post("POST",json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"pet_update","arguments":{"project_id":project,"phase":"idea","message":"An idea from HTTP"}}}),&header);
+            let fx:Value=serde_json::from_str(fox_update.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(fx["result"]["structuredContent"]["phase"],"idea");
+            let observed=tool(&mut ws,9,"pet_status",json!({"project_id":project}));
+            assert_eq!(observed["phase"],"idea");
+            let bridge=crate::server::poll_view(json!({"pet_request":null,"editor":{"project_id":project},"busy":true})).unwrap();
+            assert_eq!(bridge["pet"]["phase"],"idea");
             let done=post("DELETE",Value::Null,&header);
             assert!(done.starts_with("HTTP/1.1 204"));
             let remaining=tool(&mut ws,5,"presence_list",json!({"project_id":project}));

@@ -577,3 +577,15 @@ pub(crate) fn effects_export(bytes: &[u8], name: &str) -> Result<(), String> {
         Ok(())
     })
 }
+
+pub(crate) fn outside_pet_enabled()->bool{
+    with_activity("Fox overlay unavailable",|env,activity|{
+        env.call_method(activity,"isOutsidePetEnabled","()Z",&[])?.z()
+    }).unwrap_or(false)
+}
+pub(crate) fn set_outside_pet(enable:bool)->Result<(),String>{
+    with_activity("Could not change fox overlay",|env,activity|{
+        env.call_method(activity,"setOutsidePet","(Z)V",&[JValue::Bool(enable as u8)])?;
+        Ok(())
+    })
+}

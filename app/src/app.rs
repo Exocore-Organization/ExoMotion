@@ -2339,6 +2339,7 @@ fn draw_settings_drawer(
                                                 });
                                         });
 
+                                    crate::server::pet::settings_ui(ui);
                                     for label in [
                                         "About",
                                         "Privacy Settings",
@@ -3057,6 +3058,7 @@ impl MotionApp {
         if self.page==ProjectPage::Editor {
             if let Some(state)=&self.editor {
                 crate::server::presence::paint(ctx,rect,&state.project.id,self.remote.reused_port.is_some());
+                crate::server::pet::paint(ctx,rect,&state.project.id,self.remote.reused_port.is_some(),self.feed.reduced);
             }
         }
     }
@@ -4080,6 +4082,8 @@ impl eframe::App for MotionApp {
             crate::pixel_effects::clear_sources(&ctx);
             self.home_ui(root_ui, &ctx);
         }
+        #[cfg(not(target_os = "android"))]
+        crate::server::pet::desktop_overlay(&ctx,self.remote.reused_port.is_some(),self.feed.reduced);
         self.persist_preferences();
         // Inspector and canvas gestures can change the project after stage paint.
         if let Some(s) = self.editor.as_mut().filter(|s| s.dirty) {

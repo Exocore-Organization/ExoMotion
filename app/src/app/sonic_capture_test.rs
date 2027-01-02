@@ -986,12 +986,12 @@ fn workspace_editor_fox_native_capture(){
             app.apply_theme(&capture.ctx);
             app.page=ProjectPage::Editor;app.project_name="ExoMotion Fox Studio".into();
             app.editor=Some(EditorState::new(p.clone(),None));
-            let states=[("thinking","Reviewing the layers","FOX · THINKING"),("idea","Found a motion idea","FOX · IDEA"),("coding","Writing effect code","FOX · CODING"),("editing","Adjusting native layers","FOX · EDITING"),("done","Verified preview and timeline","FOX · DONE"),("sleeping","Resting until the next edit","FOX · ASLEEP")];
+            let states=[("thinking","Reviewing the layers","FOX · THINKING"),("idea","Found a motion idea","FOX · IDEA"),("coding","Writing effect code","FOX · CODING"),("editing","Adjusting native layers","FOX · EDITING"),("rendering","Reviewing the render","FOX · RENDERING"),("done","Verified preview and timeline","FOX · DONE"),("sleeping","Resting until the next edit","FOX · ASLEEP")];
             if size.x<500. && out.is_some(){capture.deferred=Some(Vec::new());capture.frame_dt=1./30.;}
             let mut frame_number=0;
             for (index,(phase,message,label)) in states.into_iter().enumerate(){
                 let rpc=json!({"jsonrpc":"2.0","id":2+index,"method":"tools/call","params":{"name":"pet_update","arguments":{"project_id":project,"phase":phase,"message":message}}});
-                let response=if index%2==0||phase=="sleeping"{
+                let response=if index%2==0||matches!(phase,"done"|"sleeping"){
                     socket.send(Message::Text(rpc.to_string().into())).unwrap();
                     socket.read().unwrap().into_text().unwrap().to_string()
                 }else{http(&rpc.to_string(),&session).split_once("\r\n\r\n").unwrap().1.to_owned()};
@@ -1008,6 +1008,20 @@ fn workspace_editor_fox_native_capture(){
                     }
                 }
                 capture.render(&mut app,false,vec![],shot.as_deref());
+            }
+            // A real local pointer gesture wakes the sleeping companion. The
+            // click lives in a quiet margin and never becomes a project edit.
+            let pos=egui::Pos2::new(5.,size.y*0.82);
+            let watch=out.as_ref().map(|d|d.join(format!("fox-{}-watching.jpg",size.x as u32)));
+            let labels=capture.render(&mut app,false,vec![egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:true,modifiers:egui::Modifiers::NONE}],watch.as_deref());
+            assert!(labels.iter().any(|(s,_)|s=="FOX · WATCHING"),"Fox should notice local interaction");
+            capture.render(&mut app,false,vec![egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed:false,modifiers:egui::Modifiers::NONE}],None);
+            if size.x<500. && capture.deferred.is_some(){
+                for _ in 0..30{
+                    let path=out.as_ref().unwrap().join(format!("fox-frame-{frame_number:04}.jpg"));
+                    capture.render(&mut app,false,vec![],Some(&path));frame_number+=1;
+                }
             }
             capture.flush_deferred();
             assert_eq!(app.editor.as_ref().unwrap().project.id,project);

@@ -378,7 +378,8 @@ pub(crate) fn paint(ctx:&egui::Context,rect:Rect,project:&str,remote:bool,reduce
     let size=if mobile{64.}else{76.};
     let width=if mobile{142.}else{190.};
     let x=rect.right()-width-8.;
-    let y=rect.top()+if mobile{52.}else{75.};
+    // Leave the editor tabs, camera/zoom controls and top toolbar visible.
+    let y=rect.top()+if mobile{(rect.height()*0.17).clamp(128.,164.)}else{132.};
     let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("editor-fox-pet"))).with_clip_rect(rect);
     let bounce=if reduced||phase=="sleeping"{0.}else{(time as f32*2.8).sin()*1.4};
     let sprite=Rect::from_min_size(Pos2::new(x+width-size-7.,y+bounce),Vec2::splat(size));

@@ -940,3 +940,5 @@ fn workspace_five_agent_milkshake_promo(){
         drop(server);
     });
 }
+
+include!("wikang_capture_test.rs");

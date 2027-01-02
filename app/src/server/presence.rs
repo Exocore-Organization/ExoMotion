@@ -1105,3 +1105,10 @@ mod tests {
         remove(&two, true);
     }
 }
+
+// Local test-only configuration using the production cursor curve persistence.
+#[cfg(test)]
+pub(crate) fn qa_save_smooth_s() {
+    save_cursor_curve(CursorCurve{control:[0.76,0.,0.24,1.]}).unwrap();
+    assert_eq!(cursor_curve().control,[0.76,0.,0.24,1.]);
+}

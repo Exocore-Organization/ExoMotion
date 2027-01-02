@@ -1,0 +1,46 @@
+name: Native Wikang Bayan Smooth S QA harness
+on:
+  push:
+    branches: ["next/wikang-s-capture"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wikang-s-qa
+  cancel-in-progress: true
+jobs:
+  capture-harness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config ffmpeg libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev libegl-dev libgles-dev libgl1-mesa-dri mesa-vulkan-drivers
+          rustup update stable
+          rustup default stable
+      - name: Build native harness (owner project is only supplied locally)
+        run: |
+          mkdir -p target/wikang-qa
+          cargo test --locked -p exomotion-app --lib --no-run --message-format=json > target/wikang-qa/build.jsonl
+          python3 - <<'PY'
+          import json,shutil
+          rows=[json.loads(line) for line in open('target/wikang-qa/build.jsonl') if line.startswith('{')]
+          tests=[r['executable'] for r in rows if r.get('reason')=='compiler-artifact' and r.get('executable')]
+          assert len(tests)==1,tests
+          shutil.copyfile(tests[0],'target/wikang-qa/exomotion-native-tests')
+          PY
+          chmod +x target/wikang-qa/exomotion-native-tests
+          cargo test --locked -p exomotion-app --lib workspace_wikang_s_curve_recording -- --test-threads=1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wikimedia-native-capture-harness
+          path: target/wikang-qa/exomotion-native-tests
+          if-no-files-found: error

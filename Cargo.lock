@@ -924,7 +924,7 @@ dependencies = [
 
 [[package]]
 name = "exomotion-app"
-version = "1.1.14"
+version = "1.1.15"
 dependencies = [
  "android-activity",
  "base64 0.23.1",
@@ -969,14 +969,14 @@ dependencies = [
 
 [[package]]
 name = "exomotion-health"
-version = "1.1.14"
+version = "1.1.15"
 dependencies = [
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "exomotion-raster"
-version = "1.1.14"
+version = "1.1.15"
 dependencies = [
  "bytemuck",
  "epaint",
@@ -986,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "exomotion-shared"
-version = "1.1.14"
+version = "1.1.15"
 dependencies = [
  "serde",
  "serde_json",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "exomotion-tools"
-version = "1.1.14"
+version = "1.1.15"
 dependencies = [
  "exomotion-shared",
  "image",

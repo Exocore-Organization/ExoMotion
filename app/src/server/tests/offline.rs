@@ -527,7 +527,14 @@ fn mcp_all_tools_over_http() {
     let agent=tool("presence_join",json!({"name":"QA","project_id":restored["id"]}));
     let token=&agent["presence_token"];
     tool("presence_move",json!({"presence_token":token,"project_id":restored["id"],"x":0.42,"y":0.64}));
-    assert_eq!(tool("presence_list",json!({"project_id":restored["id"]}))["agents"].as_array().unwrap().len(),1);
+    let pointers=tool("presence_list",json!({"project_id":restored["id"]}));
+    let pointers=pointers["agents"].as_array().unwrap();
+    assert_eq!(pointers.iter().filter(|p|p["identity"]=="session"&&p["name"]=="QA").count(),1);
+    assert_eq!(pointers.iter().filter(|p|p["identity"]=="session").count(),1);
+    // The earlier genuine stateless edits can leave one shared activity
+    // cursor until its idle timeout. It is not an extra named session.
+    assert!(pointers.iter().filter(|p|p["identity"]=="shared_activity").count()<=1);
+    assert!(pointers.iter().all(|p|p["project_id"]==restored["id"]));
     assert_eq!(tool("pet_update",json!({"presence_token":token,"phase":"idea","project_id":restored["id"]}))["phase"],"idea");
     assert_eq!(tool("pet_status",json!({"project_id":restored["id"]}))["phase"],"idea");
     tool("presence_leave",json!({"presence_token":token}));

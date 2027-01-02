@@ -31,7 +31,7 @@ final class PetOverlay {
     void show() {
         if (view!=null || !enabled.isFile() || !Settings.canDrawOverlays(service) || manager==null) return;
         try {
-            params=new WindowManager.LayoutParams(dp(158),dp(112),
+            params=new WindowManager.LayoutParams(dp(158),dp(128),
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                     android.graphics.PixelFormat.TRANSLUCENT);
@@ -51,7 +51,8 @@ final class PetOverlay {
     }
     private final class FoxView extends View {
         private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        private Bitmap sprite=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888);
+        private static final int SPRITE_SIDE=144;
+        private Bitmap sprite=Bitmap.createBitmap(SPRITE_SIDE,SPRITE_SIDE,Bitmap.Config.ARGB_8888);
         private long nextState=0,epoch=SystemClock.elapsedRealtime();
         private String phase="sleeping"; private int frame=-1;
         private float startX,startY;private int baseX,baseY;private boolean dragged;
@@ -77,19 +78,19 @@ final class PetOverlay {
             int nextFrame=(int)((now-epoch)/83%1200);
             if(sprite!=null && nextFrame!=frame){
                 int[] pixels=EditorActivity.petPixels(phase,nextFrame);
-                if(pixels!=null&&pixels.length==4096)sprite.setPixels(pixels,0,64,0,0,64,64);
+                if(pixels!=null&&pixels.length==SPRITE_SIDE*SPRITE_SIDE)sprite.setPixels(pixels,0,SPRITE_SIDE,0,0,SPRITE_SIDE,SPRITE_SIDE);
                 frame=nextFrame;
             }
-            float w=getWidth(),h=getHeight(),sz=dp(70);
+            float w=getWidth(),h=getHeight(),sz=dp(84);
             paint.setColor(Color.argb(240,17,32,24));
-            canvas.drawRoundRect(new RectF(0,dp(58),w,h),dp(13),dp(13),paint);
+            canvas.drawRoundRect(new RectF(0,dp(72),w,h),dp(13),dp(13),paint);
             float bob=phase.equals("sleeping")?0:(float)Math.sin((now-epoch)/400.0)*dp(2);
             paint.setColor(Color.WHITE);paint.setFilterBitmap(false);
             if(sprite!=null)canvas.drawBitmap(sprite,null,new RectF((w-sz)/2,bob,(w+sz)/2,sz+bob),paint);
             paint.setColor(Color.rgb(163,218,95));paint.setTextSize(dp(10));paint.setTextAlign(Paint.Align.CENTER);
-            canvas.drawText("EXOMOTION FOX",w/2,dp(78),paint);
+            canvas.drawText("EXOMOTION FOX",w/2,dp(92),paint);
             paint.setColor(Color.rgb(240,247,230));paint.setTextSize(dp(11));
-            canvas.drawText(label(),w/2,dp(94),paint);
+            canvas.drawText(label(),w/2,dp(108),paint);
             paint.setColor(Color.argb(230,27,43,34));canvas.drawCircle(w-dp(12),dp(12),dp(10),paint);
             paint.setColor(Color.WHITE);paint.setTextSize(dp(15));canvas.drawText("×",w-dp(12),dp(17),paint);
             // Slow idle rendering uses less power; visible motion is display-paced.

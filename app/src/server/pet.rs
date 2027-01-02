@@ -229,112 +229,134 @@ pub(crate) fn set_visible(value:bool)->Result<(),String>{
     Ok(())
 }
 
-// Original 64 x 64 indexed pixel art. Each pose is drawn from geometry,
-// without copied sprite sheets, network calls or a model dependency.
-pub(crate) const SIDE:usize=64;
-const INK:u32=0xff152219;
-const SHADE:u32=0xff183d2d;
-const DARK:u32=0xff234632;
-const HOOD:u32=0xff33583c;
-const LIME:u32=0xff9fd952;
-const LIGHT:u32=0xffd9f5a6;
-const CREAM:u32=0xfff4f8df;
-const WHITE:u32=0xfffbfff0;
-const MINT:u32=0xff77c673;
-const GOLD:u32=0xffffd86e;
+// Reference-aligned native sprite with new procedurally animated expressions.
+// The source artwork is a compact indexed trace of the owner-provided Kitsu
+// image, so the silhouette, wink, hoodie and fluffy tail stay faithful.
+mod reference { include!("fox_reference_data.rs"); }
+pub(crate) const SIDE:usize=144;
+const INK:u32=0xff14200d;
+const CREAM:u32=0xfffbfafb;
+const LIME:u32=0xffa9ed43;
+const LIGHT:u32=0xffd7f8a9;
+const MINT:u32=0xff80bc43;
+const GOLD:u32=0xffffdf72;
+const HOOD:u32=0xff25351a;
+const SHADOW:u32=0xff102014;
+const RED:u32=0xfffa957d;
 
-struct Sprite([u32;SIDE*SIDE]);
+fn reference_pixels()->&'static [u32] {
+    static BASE:std::sync::OnceLock<Vec<u32>>=std::sync::OnceLock::new();
+    BASE.get_or_init(|| {
+        let mut pixels=Vec::with_capacity(reference::SOURCE_SIDE*reference::SOURCE_SIDE);
+        for pair in reference::RLE.chunks_exact(2){
+            pixels.extend(std::iter::repeat(reference::PALETTE[pair[1]as usize]).take(pair[0]as usize));
+        }
+        debug_assert_eq!(pixels.len(),reference::SOURCE_SIDE*reference::SOURCE_SIDE);
+        pixels
+    })
+}
+struct Sprite{pixels:Vec<u32>, y:i32}
 impl Sprite{
+    fn new(bob:i32)->Self{
+        let mut g=Self{pixels:vec![0;SIDE*SIDE],y:5+bob};
+        for (i,&col) in reference_pixels().iter().enumerate(){
+            if col>>24!=0{
+                g.px(7+(i%reference::SOURCE_SIDE)as i32,g.y+(i/reference::SOURCE_SIDE)as i32,col);
+            }
+        }
+        g
+    }
     fn px(&mut self,x:i32,y:i32,c:u32){
-        if (0..SIDE as i32).contains(&x)&&(0..SIDE as i32).contains(&y){
-            self.0[y as usize*SIDE+x as usize]=c;
+        if (0..SIDE as i32).contains(&x)&&(0..SIDE as i32).contains(&y) {
+            self.pixels[y as usize*SIDE+x as usize]=c;
         }
     }
     fn rect(&mut self,x:i32,y:i32,w:i32,h:i32,c:u32){
-        for j in y..y+h {for i in x..x+w {self.px(i,j,c);}}
+        for j in y..y+h{for i in x..x+w{self.px(i,j,c);}}
     }
-    fn poly(&mut self,p:&[(i32,i32)],c:u32){
-        let minx=p.iter().map(|p|p.0).min().unwrap_or(0).max(0);
-        let maxx=p.iter().map(|p|p.0).max().unwrap_or(0).min(63);
-        let miny=p.iter().map(|p|p.1).min().unwrap_or(0).max(0);
-        let maxy=p.iter().map(|p|p.1).max().unwrap_or(0).min(63);
-        for y in miny..=maxy{for x in minx..=maxx{
-            let (xx,yy)=(x as f32+0.5,y as f32+0.5);let mut inside=false;
-            for i in 0..p.len(){let(a,b)=(p[i],p[(i+1)%p.len()]);
-                if (a.1 as f32>yy)!=(b.1 as f32>yy) && xx<(b.0-a.0)as f32*(yy-a.1 as f32)/(b.1-a.1)as f32+a.0 as f32 {inside=!inside;}
+    fn source_rect(&mut self,x:i32,y:i32,w:i32,h:i32,c:u32){self.rect(x+7,y+self.y,w,h,c)}
+    // Keep the reference muzzle and blush pixels unchanged. Only the eye
+    // regions are cleared for alternate expressions.
+    fn eyes(&mut self,closed:bool,gaze:i32){
+        self.source_rect(59,55,14,17,CREAM);
+        self.source_rect(89,49,18,22,CREAM);
+        for x in [62,96] {
+            if closed {
+                self.source_rect(x-3,63,3,2,INK);
+                self.source_rect(x,65,8,2,INK);
+                self.source_rect(x+8,63,3,2,INK);
+            }else{
+                self.source_rect(x+gaze,57,7,12,INK);
+                self.source_rect(x+gaze+1,55,5,2,INK);
+                self.source_rect(x+gaze+1,69,5,1,INK);
+                self.source_rect(x+gaze+1,57,2,2,CREAM);
             }
-            if inside {self.px(x,y,c);}
-        }}
+        }
     }
-    fn ellipse(&mut self,x:i32,y:i32,rx:i32,ry:i32,c:u32){
-        for j in y-ry..=y+ry{for i in x-rx..=x+rx{
-            let a=(i-x)as f32/rx as f32;let b=(j-y)as f32/ry as f32;
-            if a*a+b*b<=1. {self.px(i,j,c);}
-        }}
+    fn sparkle(&mut self,x:i32,y:i32,c:u32){
+        self.rect(x-1,y-6,3,13,c);
+        self.rect(x-6,y-1,13,3,c);
+        self.rect(x-2,y-2,5,5,c);
+        self.px(x,y,CREAM);
+    }
+    fn laptop(&mut self,frame:u32) {
+        // Keep the oversized paws, hoodie drawstrings and tail visible.
+        self.source_rect(67,93,39,23,INK);
+        self.source_rect(69,95,35,17,SHADOW);
+        self.source_rect(71,97,31,13,HOOD);
+        self.source_rect(74,100,7+(frame%5)as i32,2,LIME);
+        self.source_rect(77,105,17-(frame%4)as i32,2,MINT);
+        self.source_rect(64,113,45,3,INK);
+        self.source_rect(67,113,40,1,LIGHT);
+        // Typing paws above the keyboard, alternating at the sprite cadence.
+        self.source_rect(70,111+((frame/3)%2)as i32,8,3,CREAM);
+        self.source_rect(96,112-((frame/3)%2)as i32,8,3,CREAM);
     }
 }
 pub(crate) fn pixels(phase:&str,frame:u32)->Vec<u32>{
-    let mut g=Sprite([0;SIDE*SIDE]);
-    let sleep=phase=="sleeping";
-    let active=matches!(phase,"coding"|"editing"|"rendering");
-    let bob=if sleep{((frame/5)%2)as i32}else{((frame/3)%2)as i32};
-    let tail=((frame/3)%3)as i32-1;
-    // Tail curls around the left hip.
-    g.poly(&[(29,55),(13,57),(5,51),(2,40+tail),(5,32+tail),(12,29+tail),(17,32+tail),(17,39),(28,42),(32,51)],INK);
-    g.poly(&[(28,53),(13,55),(7,49),(4,40+tail),(7,34+tail),(12,32+tail),(15,35+tail),(15,41),(26,44),(30,51)],LIME);
-    g.poly(&[(4,40+tail),(7,34+tail),(12,32+tail),(15,35+tail),(15,41),(11,45),(5,44)],CREAM);
-    g.poly(&[(8,48),(15,51),(24,50),(28,53),(13,55)],MINT);
-    // Hoodie, sleeves and paws.
-    g.poly(&[(21,35),(46,35),(53,42),(55,56),(50,61),(18,61),(16,56),(18,43)],INK);
-    g.poly(&[(23,37),(44,37),(50,43),(52,55),(48,59),(20,59),(18,55),(20,44)],HOOD);
-    g.poly(&[(21,44),(27,43),(28,53),(20,55),(20,59),(19,56)],DARK);
-    g.poly(&[(44,44),(50,43),(51,56),(47,59),(42,55)],DARK);
-    g.poly(&[(23,40),(29,41),(34,46),(40,41),(45,40),(43,47),(34,50),(26,47)],SHADE);
-    g.rect(31,47,1,9,LIME);g.rect(37,47,1,9,LIME);g.rect(32,56,5,1,DARK);
-    g.ellipse(23,59,7,4,INK);g.ellipse(23,58,5,3,CREAM);
-    g.ellipse(46,59,7,4,INK);g.ellipse(46,58,5,3,CREAM);
-    // Face and oversized ears; independently lifted breathing pose.
-    let mut face=|p:&[(i32,i32)],c| {let q=p.iter().map(|&(x,y)|(x,y+bob)).collect::<Vec<_>>();g.poly(&q,c);};
-    face(&[(12,25),(11,14),(14,3),(17,1),(24,11),(28,17),(34,14),(40,17),(48,5),(51,2),(54,6),(57,19),(56,27),(60,33),(55,41),(47,46),(34,48),(20,44),(12,38),(10,31)],INK);
-    face(&[(14,24),(14,14),(16,5),(18,4),(23,13),(25,20),(29,17),(38,17),(42,20),(49,8),(51,5),(53,9),(55,19),(53,27),(57,33),(53,39),(46,43),(34,46),(21,42),(14,36),(13,30)],CREAM);
-    face(&[(16,7),(18,9),(23,20),(15,19)],LIGHT);
-    face(&[(51,8),(53,17),(52,23),(44,20)],LIGHT);
-    face(&[(18,11),(20,15),(22,20),(16,19)],MINT);
-    face(&[(51,12),(52,19),(47,21)],MINT);
-    face(&[(14,25),(17,23),(19,26),(15,31),(13,30)],LIGHT);
-    face(&[(54,25),(50,23),(48,27),(54,31),(56,30)],LIGHT);
-    face(&[(14,34),(22,38),(29,36),(34,40),(39,36),(47,38),(54,34),(50,41),(34,45),(21,41)],WHITE);
-    let blink=sleep||(frame%48>=45);
-    let gaze=if phase=="watching"{-1}else if phase=="thinking"{1}else{0};
-    if blink{
-        g.rect(22,29+bob,6,2,INK);g.rect(42,29+bob,6,2,INK);
-        g.px(22,28+bob,INK);g.px(47,28+bob,INK);
-    }else{
-        g.rect(23+gaze,26+bob,4,8,INK);g.rect(43+gaze,26+bob,4,8,INK);
-        g.px(24+gaze,27+bob,WHITE);g.px(44+gaze,27+bob,WHITE);
+    let sleeping=phase=="sleeping";
+    let bob=if sleeping{((frame/5)%2)as i32}else{((frame/3)%3)as i32};
+    let mut g=Sprite::new(bob);
+    // Preserve the iconic wink as the normal expression. Eye changes are
+    // short intentional actions, never a replacement face.
+    if sleeping||frame%48>=45{
+        g.eyes(true,0);
+    }else if phase=="thinking"{
+        g.eyes(false,1);
+    }else if phase=="watching" && frame/10%2==1 {
+        g.eyes(false,-1);
     }
-    g.rect(32,35+bob,5,2,INK);g.px(34,37+bob,INK);g.px(33,38+bob,INK);g.px(35,38+bob,INK);
-    g.rect(17,34+bob,3,2,LIME);g.rect(51,34+bob,3,2,LIME);
-    if active{
-        // Small dark laptop, two changing green code rows, alternating paws.
-        g.poly(&[(25,46),(53,46),(54,59),(23,59)],INK);
-        g.rect(27,48,24,9,DARK);
-        g.rect(29,50,5+(frame%4)as i32,1,LIME);g.rect(31,53,12-(frame%3)as i32,1,MINT);
-        g.rect(24,58,29,1,LIGHT);g.rect(26,46+((frame/2)%2)as i32,6,3,CREAM);
+    match phase{
+        "coding"=>g.laptop(frame),
+        "editing"=>{
+            let k=(frame/3%3)as i32;
+            for i in 0..3{
+                let color=if i==k{LIGHT}else{MINT};
+                g.rect(5+i*5,13-i*3,4,2,color);
+                g.rect(6+i*5,11-i*3,2,5,color);
+            }
+        },
+        "rendering"=>{
+            for i in 0..3{g.rect(5+i*6,16,4,4,if i==(frame/3%3)as i32{LIME}else{HOOD});}
+        },
+        "thinking"=>{
+            let k=(frame/3%3)as i32;
+            for i in 0..3{g.rect(4+i*6,16-i*3,3,3,if i==k{CREAM}else{MINT});}
+        },
+        "idea"|"done"=>{
+            g.sparkle(12,10+((frame/3)%3)as i32,if phase=="idea"{GOLD}else{LIGHT});
+            if frame/4%2==0{g.sparkle(4,24,MINT);}
+        },
+        "sleeping"=>{
+            let y=5+((frame/5)%4)as i32;
+            g.rect(5,y,13,2,MINT);
+            for i in 0..9{g.px(16-i,y+2+i,MINT);g.px(15-i,y+2+i,MINT);}
+            g.rect(5,y+11,13,2,MINT);
+        },
+        "error"=>{g.rect(11,7,3,10,RED);g.rect(11,20,3,3,RED);},
+        _=>(),
     }
-    if phase=="idea"||phase=="done"{
-        let y=6+((frame/3)%2)as i32;
-        g.rect(57,y,3,8,GOLD);g.rect(54,y+3,9,2,GOLD);g.px(58,y+3,WHITE);
-    }
-    if phase=="thinking"{
-        let k=(frame/2%3)as i32;
-        for i in 0..3 {g.ellipse(6+i*5,11-i*2,1,1,if i==k{WHITE}else{MINT});}
-    }
-    if sleep{
-        let y=4+((frame/5)%3)as i32;
-        g.rect(4,y,6,1,MINT);g.rect(8,y+1,1,3,MINT);g.rect(6,y+3,2,1,MINT);g.rect(4,y+4,6,1,MINT);
-    }
-    g.0.to_vec()
+    g.pixels
 }
 fn color(argb:u32)->Color32 {
     Color32::from_rgba_unmultiplied((argb>>16)as u8,(argb>>8)as u8,argb as u8,(argb>>24)as u8)
@@ -375,7 +397,7 @@ pub(crate) fn paint(ctx:&egui::Context,rect:Rect,project:&str,remote:bool,reduce
     let frame=if reduced{0}else{(time*12.)as u32%1200};
     let tex=sprite_texture(ctx,phase,frame);
     let mobile=rect.width()<620.;
-    let size=if mobile{64.}else{76.};
+    let size=if mobile{82.}else{94.};
     let width=if mobile{142.}else{190.};
     let x=rect.right()-width-8.;
     // Leave the editor tabs, camera/zoom controls and top toolbar visible.
@@ -433,6 +455,9 @@ mod tests{
         begin("project_get",&p,None,false).unwrap().finish(false);
         assert_eq!(snapshot(Some("fox-qa"))["phase"],"error");
         assert!(call("pet_update",&json!({"phase":"coding","message":"https://example.com"}),None,false).is_err());
+        // Exact opaque silhouette population of the 130 x 129 reference with one transparent padding row.
+        assert_eq!(reference_pixels().len(),130*130);
+        assert_eq!(reference_pixels().iter().filter(|&&p|p>>24!=0).count(),12440);
         let poses=["sleeping","thinking","idea","coding","watching","done"];
         for phase in poses {
             let pixels0=pixels(phase,0);
@@ -503,7 +528,7 @@ pub(crate) fn desktop_overlay(ctx:&egui::Context,remote:bool,reduced:bool){
     let phase=value["phase"].as_str().unwrap_or("sleeping").to_owned();
     ctx.show_viewport_immediate(
         egui::ViewportId::from_hash_of("exo-fox-external"),
-        egui::ViewportBuilder::default().with_title("ExoMotion Fox").with_inner_size([185.,112.])
+        egui::ViewportBuilder::default().with_title("ExoMotion Fox").with_inner_size([190.,128.])
             .with_resizable(false).with_always_on_top().with_active(false),
         |ui,class|{
             if class==egui::ViewportClass::EmbeddedWindow{return;}
@@ -514,9 +539,9 @@ pub(crate) fn desktop_overlay(ctx:&egui::Context,remote:bool,reduced:bool){
             ui.painter().rect_filled(rect,9,Color32::from_rgb(17,32,24));
             let frame=if reduced{0}else{(time*12.)as u32%1200};
             let texture=sprite_texture(&c,&phase,frame);
-            ui.painter().image(texture,Rect::from_min_size(rect.center_top()-Vec2::new(32.,0.),Vec2::splat(64.)),
+            ui.painter().image(texture,Rect::from_min_size(rect.center_top()-Vec2::new(40.,0.),Vec2::splat(80.)),
                 Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);
-            ui.painter().text(rect.center_top()+Vec2::new(0.,70.),egui::Align2::CENTER_TOP,
+            ui.painter().text(rect.center_top()+Vec2::new(0.,88.),egui::Align2::CENTER_TOP,
                 safe_phase_label(&phase),egui::FontId::proportional(12.),Color32::from_rgb(224,248,200));
             c.request_repaint_after(Duration::from_millis(if reduced||phase=="sleeping"{250}else{33}));
         });

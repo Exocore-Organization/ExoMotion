@@ -208,7 +208,7 @@ pub(crate) fn display_request() -> Value {
     DISPLAY.lock().ok().and_then(|d|d.clone()).unwrap_or(Value::Null)
 }
 pub(crate) fn sync_display(value:&Value) {
-    if value.is_object() && let Ok(mut d)=DISPLAY.lock() { *d=Some(value.clone()); }
+    if value.is_object() { if let Ok(mut d)=DISPLAY.lock() { *d=Some(value.clone()); } }
 }
 pub(super) fn view_snapshot(request:&Value,project:Option<&str>)->Option<Value>{
     let current=snapshot(project);
@@ -402,6 +402,8 @@ mod tests{
     #[test]
     fn fox_pixels_and_state_transitions_are_real(){
         crate::server::with_temporary_library(||{
+        // The scope helper removes its temporary library after the test.
+        fs::create_dir_all(projects_dir()).unwrap();
         EVENTS.lock().unwrap().clear();
         let p=json!({"project_id":"fox-qa"});
         assert_eq!(snapshot(Some("fox-qa"))["phase"],"sleeping");

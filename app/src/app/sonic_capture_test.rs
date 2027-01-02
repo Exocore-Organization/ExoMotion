@@ -1221,3 +1221,5 @@ fn workspace_editor_fox_3d_native_capture() {
         drop(rpc);socket.close(None).unwrap();drop(server);
     });
 }
+
+include!("mixed_capture_test.rs");

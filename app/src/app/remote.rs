@@ -128,7 +128,7 @@ impl MotionApp {
             || self.library.has_prompt()
             || self.editor.as_ref().is_some_and(|s| {
                 s.dirty
-                    || s.studio.is_some()
+                    || s.studio.as_ref().is_some_and(|st|!st.mcp_follow_ready())
                     || s.timeline_drag_start.is_some()
                     || s.holding_track()
                     || s.media_browser.busy()
@@ -255,6 +255,7 @@ impl MotionApp {
         let Some(s) = &mut self.editor else {
             return false;
         };
+        if s.studio.is_some() {return false;}
         let patch = &reply["patch"];
         if patch["id"] != s.project.id || patch["base"] != self.remote.document {
             return false;
@@ -277,10 +278,16 @@ impl MotionApp {
         true
     }
 
+    fn verify_clean_studio(&mut self)->bool{
+        self.editor.as_mut().and_then(|s|s.studio.as_mut()).is_none_or(|st|st.mcp_verify_clean())
+    }
     pub(crate) fn apply_view(&mut self, ctx: &egui::Context, mut reply: Value) {
         if reply.is_null() || self.view_busy(ctx) {
             return;
         }
+        let changed=reply["sync"].as_str().is_some_and(|v|v!=self.remote.sync)
+            || reply["revision"].as_str().is_some_and(|v|v!=self.remote.revision);
+        if changed && !self.verify_clean_studio(){return;}
         if let Some(stamp) = reply["sync"]
             .as_str()
             .filter(|s| *s != self.remote.sync)
@@ -294,6 +301,7 @@ impl MotionApp {
                     // An explicit seek is meaningful even when it points at the
                     // same saved frame after the user scrubbed locally.
                     s.seek(frame as f32 / s.fps());
+                    if let Some(st)=&mut s.studio {st.mcp_seek(frame as i64);}
                 }
             }
             if reply.get("view").is_none() {
@@ -458,6 +466,9 @@ impl MotionApp {
                 s.toggle_playback();
             }
             set!(s.looping, "looping");
+            if s.studio.as_ref().is_some_and(|st|st.mcp_target()!=s.selected().map(|l|l.id.as_str())) {
+                s.studio=None;
+            }
             if v["open_studio"] == true && s.studio.is_none() {
                 crate::spatial::edit(s);
             }
@@ -509,7 +520,7 @@ impl MotionApp {
         mut reply: Value,
         result: Result<(Project, String), String>,
     ) {
-        if self.view_busy(ctx) {
+        if self.view_busy(ctx) || !self.verify_clean_studio() {
             return;
         }
         match result {
@@ -566,7 +577,10 @@ impl MotionApp {
                                 .first()
                                 .is_some_and(|top| s.layers.iter().all(|l| top["id"] != l.id))
                     });
+                let moved=s.project.metadata.get(state::PLAYHEAD_METADATA_KEY)!=project.metadata.get(state::PLAYHEAD_METADATA_KEY);
+                let studio=s.studio.take();
                 s.apply_shared(project);
+                if let Some(st)=studio {st.mcp_refresh(s,moved);}
                 if added_above && s.selected_layer.is_none() && s.group_path.is_empty() {
                     ctx.data_mut(|data| {
                         data.insert_temp(egui::Id::unique("remote-reveal-top"), true)

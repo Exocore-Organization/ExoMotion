@@ -132,6 +132,10 @@ pub(crate) struct Studio {
     name: String,
     target: Option<String>,
     source: Option<Arc<Model>>,
+    // Baseline of the saved scene as actually opened in Studio. This is
+    // independent of the dirty flag used to invalidate the preview texture.
+    mcp_base: Option<(Model, Vec<f32>, Vec<super::motion::Key>, Point, f32, Option<Point>, [f32;2])>,
+    mcp_hold: bool,
     model: Model,
     view: Point,
     pose: Point,
@@ -178,6 +182,7 @@ pub(crate) fn edit(s: &mut EditorState) {
     studio.view = layer.orbit;
     studio.pose = layer.orbit;
     studio.initialize(s);
+    studio.mcp_base=Some((studio.model.clone(),studio.seq.marks.clone(),studio.seq.camera_keys.clone(),studio.pose,studio.seq.roll,studio.seq.eye,studio.seq.position));
     s.studio = Some(Box::new(studio));
     s.playing = false;
 }
@@ -763,6 +768,72 @@ impl Studio {
         }
         false
     }
+    /// Passive viewing/scrubbing of a saved scene may follow shared edits.
+    /// A new scene, local editing gesture, import, fly mode, or unsaved draft
+    /// must never be replaced by an incoming network/IPC snapshot.
+    pub(crate) fn mcp_follow_ready(&self)->bool {
+        !self.mcp_hold && self.target.is_some() && self.source.is_some() && self.mcp_base.is_some()
+            && !self.seq.camera_dirty && self.kit_clean_for_mcp() && !self.entering()
+            && self.axis.is_none() && self.joint_drag.is_none() && self.views.fly.is_none()
+            && self.close_error.is_none() && !self.discard_confirm
+    }
+    pub(crate) fn mcp_verify_clean(&mut self)->bool{
+        if !self.mcp_follow_ready(){return false;}
+        let Some((base,marks,keys,pose,roll,eye,position))=&self.mcp_base else{return false;};
+        let m=&self.model;
+        // Keyed parts are sampled for display as the local playhead moves.
+        // Compare their authored tracks and all other fields, not sampled pose.
+        let parts=base.parts.len()==m.parts.len() && base.parts.iter().zip(&m.parts).all(|(a,b)|{
+            if a.keys.is_empty(){a==b}else{let mut a=a.clone();a.set_pose(b.pose());a==*b}
+        });
+        let same=parts && base.faces==m.faces && base.light==m.light && base.look==m.look
+            && base.sky==m.sky && base.practical==m.practical && base.finish==m.finish
+            && base.camera_frame==m.camera_frame && base.camera_move==m.camera_move
+            && base.textures.keys().eq(m.textures.keys())
+            && (match (&base.shot,&m.shot){(None,None)=>true,(Some(a),Some(b))=>Arc::ptr_eq(a,b),_=>false})
+            && serde_json::to_value(&base.import_normalization).ok()==serde_json::to_value(&m.import_normalization).ok()
+            && *marks==self.seq.marks && *keys==self.seq.camera_keys
+            && (!keys.is_empty() || (*pose==self.pose && *roll==self.seq.roll && *eye==self.seq.eye && *position==self.seq.position));
+        if !same {
+            self.mcp_hold=true;
+            self.message="Local 3D draft protected; saved MCP edits are waiting.".into();
+        }
+        same
+    }
+    /// Rebuild the Studio from the latest saved layer, without closing it or
+    /// retaining stale geometry, texture caches, or object indices. Keep the
+    /// inspection viewport and playhead, unless the remote explicitly sought.
+    pub(crate) fn mcp_refresh(self:Box<Self>,s:&mut EditorState,moved:bool){
+        let Some(target)=self.target.clone() else{return;};
+        if s.select_siblings(vec![target]).is_err()||s.selected().and_then(|l|l.model.as_ref()).is_none(){
+            s.status=Some("The shared 3D scene was removed or replaced".into());
+            return;
+        }
+        edit(s);
+        let Some(next)=s.studio.as_mut() else{return;};
+        let old_name=self.model.parts.get(self.active).map(|p|p.name.as_str());
+        if let Some(name)=old_name{
+            if let Some(i)=next.model.parts.iter().position(|p|p.name==name){
+                next.select(i);
+            }
+        }
+        next.zoom=self.zoom;next.pan=self.pan;next.ortho=self.ortho;next.grid=self.grid;
+        next.xray=self.xray;next.panel=self.panel;next.folded=self.folded;next.search=self.search.clone();
+        next.seq.zoom=self.seq.zoom;
+        next.seq.view_start=self.seq.view_start.clamp(next.seq.first,next.seq.last);
+        if !moved{next.seek(self.seq.frame);}
+        next.seq.camera=self.seq.camera;next.seq.camera_view=self.seq.camera_view;next.views.main=self.views.main;
+        next.view=if !self.seq.camera_view && self.view!=self.pose {self.view}else{next.pose};
+        next.message="Live MCP scene updated".into();
+    }
+    pub(crate) fn mcp_seek(&mut self,frame:i64){self.seek(frame);}
+    pub(crate) fn mcp_target(&self)->Option<&str>{ self.target.as_deref() }
+    #[cfg(test)]
+    pub(crate) fn mcp_geometry_stats(&self)->serde_json::Value{ bridge::stats(&self.model) }
+    #[cfg(test)]
+    pub(crate) fn mcp_test_local_edit(&mut self){self.model.light=Some([0.,1.,0.]);}
+    #[cfg(test)]
+    pub(crate) fn mcp_test_pose(&self,part:usize)->(Point,Option<Point>){(self.pose,self.model.parts.get(part).map(|p|p.angles))}
     fn target_is_current(&self, s: &EditorState) -> bool {
         self.target.is_none()
             || s.selected().is_some_and(|l| {
@@ -791,6 +862,8 @@ impl Studio {
             name,
             target: None,
             source: None,
+            mcp_base: None,
+            mcp_hold: false,
             model,
             view: initial,
             pose: initial,

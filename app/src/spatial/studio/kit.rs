@@ -145,6 +145,12 @@ fn action(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
     resp
 }
 impl Studio {
+    pub(super) fn kit_clean_for_mcp(&self)->bool{
+        self.kit.level.is_none() && self.kit.style.is_none() && self.kit.pending.is_none()
+            && self.kit.undo.is_empty() && self.kit.redo.is_empty()
+            && self.kit.editor.is_none() && self.kit.job.is_none() && self.kit.page.is_empty()
+            && !self.kit.font.busy()
+    }
     pub(super) fn before_import(&mut self) {
         self.kit.pending = Some(Snapshot::capture(self));
     }

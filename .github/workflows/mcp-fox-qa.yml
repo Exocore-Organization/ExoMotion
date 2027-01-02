@@ -32,6 +32,7 @@ jobs:
           export EXO_FOX_CAPTURE="$PWD/target/fox-qa"
           export EXO_FOX_3D_CAPTURE="$PWD/target/fox-qa"
           cargo test --locked -p exomotion-app --lib fox -- --test-threads=1 --nocapture
+          cargo test --locked -p exomotion-app --lib studio -- --test-threads=1
           cargo test --locked -p exomotion-app --lib mixed_transport_presence_sessions_and_cleanup -- --test-threads=1 --nocapture
           cargo test --locked -p exomotion-app --lib mcp_all_tools_over_http -- --test-threads=1
           ffmpeg -v error -y -framerate 30 -i target/fox-qa/fox-frame-%04d.jpg -c:v libx264 -pix_fmt yuv420p -crf 20 -movflags +faststart target/fox-qa/ExoMotion-Fox-Native.mp4

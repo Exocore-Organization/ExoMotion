@@ -1064,10 +1064,9 @@ fn workspace_editor_fox_native_capture(){
     });
 }
 
-/// Separate visual proof: real local HTTP and WebSocket MCP sessions create
-/// and modify a saved native 3D project. Open the actual Studio on each new
-/// saved revision (its existing draft guard deliberately defers other writes).
-/// No production code or private art is added by this QA recording.
+/// Visual regression: real local HTTP and WebSocket sessions update the same
+/// open native 3D Studio through the production project/view sync bridge.
+/// The native capture also checks that an unsaved draft is protected.
 #[test]
 fn workspace_editor_fox_3d_native_capture() {
     let Some(out)=std::env::var_os("EXO_FOX_3D_CAPTURE").map(PathBuf::from) else{return;};
@@ -1121,23 +1120,29 @@ fn workspace_editor_fox_3d_native_capture() {
         app.apply_theme(&capture.ctx);
         app.page=ProjectPage::Editor;
         app.project_name="Kitsu 3D Park".into();
-        // Refresh only clean, read-only Studio snapshots; the product's current
-        // Studio protects open local drafts from being overwritten by MCP.
-        let open=|app:&mut MotionApp|{
-            let (p,_)=crate::server::snapshot(crate::server::active_project).unwrap();
-            let mut state=EditorState::new(p,None);
-            state.select_siblings(vec![layer.clone()]).unwrap();
-            crate::spatial::edit(&mut state);
-            assert!(state.studio.is_some(),"native Studio did not open");
-            app.editor=Some(state);
+        // Open exactly once, then exercise the real project/view sync path.
+        let (p,doc)=crate::server::snapshot(crate::server::active_project).unwrap();
+        let mut state=EditorState::new(p,None);
+        state.select_siblings(vec![layer.clone()]).unwrap();
+        crate::spatial::edit(&mut state);
+        assert!(state.studio.is_some());
+        app.editor=Some(state);
+        app.remote.document=doc;app.session_sync_enabled=true;
+        let sync=|app:&mut MotionApp,ctx:&egui::Context|{
+            let report=json!({"revision":app.remote.revision,"sync":app.remote.sync,
+                "document":app.remote.document,"editor":{"project_id":project},
+                "separate_project":true,"busy":false});
+            let reply=crate::server::poll_view(report).unwrap();
+            app.receive_view(ctx,reply);
         };
-        open(&mut app);
+        sync(&mut app,&capture.ctx);
         capture.render(&mut app,false,vec![],None);
         capture.render(&mut app,false,vec![],None);
         capture.deferred=Some(Vec::new());capture.frame_dt=1./30.;
         let start=Instant::now();let mut frame=0usize;let mut timings=Vec::new();
         let mut shots=Vec::new();
         let mut triangles=first_triangles;
+        let mut arm=0usize;
         for phase in 0..4 {
             match phase {
                 0=>{rpc(true,"pet_update",json!({"project_id":project,"phase":"editing","message":"Park geometry created"}));},
@@ -1145,20 +1150,26 @@ fn workspace_editor_fox_3d_native_capture() {
                     let result=rpc(false,"scene3d_build",json!({"project_id":project,"layer_id":layer,"preset":"bench","asset_name":"Garden bench","position":[0.35,0.0,0.22],"scale":0.65}));
                     assert_eq!(result["committed"],true);
                     let n=result["stats"]["triangles"].as_u64().unwrap();assert!(n>triangles);triangles=n;
-                    open(&mut app);
+                    sync(&mut app,&capture.ctx);
+                    assert_eq!(app.editor.as_ref().unwrap().studio.as_ref().unwrap().mcp_geometry_stats()["triangles"],triangles,"live Studio bench was stale");
                     rpc(false,"pet_update",json!({"project_id":project,"phase":"editing","message":"Added editable garden bench"}));
                 },
                 2=>{
-                    let result=rpc(true,"scene3d_build",json!({"project_id":project,"layer_id":layer,"preset":"tree","asset_name":"New shade tree","position":[-0.35,0.0,-0.18],"scale":0.5}));
+                    let result=rpc(true,"scene3d_build",json!({"project_id":project,"layer_id":layer,"preset":"person","asset_name":"Garden visitor","position":[-0.32,0.14,0.23],"scale":0.45}));
                     assert_eq!(result["committed"],true);
                     let n=result["stats"]["triangles"].as_u64().unwrap();assert!(n>triangles);triangles=n;
-                    open(&mut app);
-                    rpc(true,"pet_update",json!({"project_id":project,"phase":"idea","message":"Added a second shade tree"}));
+                    arm=result["parts"].as_array().unwrap().iter().find(|p|p["name"]=="Upper arm L").unwrap()["part"].as_u64().unwrap() as usize;
+                    sync(&mut app,&capture.ctx);
+                    assert_eq!(app.editor.as_ref().unwrap().studio.as_ref().unwrap().mcp_geometry_stats()["triangles"],triangles,"live Studio character was stale");
+                    rpc(true,"pet_update",json!({"project_id":project,"phase":"idea","message":"Added a jointed visitor"}));
                 },
                 _=>{
-                    let result=rpc(false,"scene3d_edit",json!({"project_id":project,"layer_id":layer,"actions":[{"op":"camera","frame":0,"rotation":[-25,-25,0],"lens":55}]}));
+                    let result=rpc(false,"scene3d_edit",json!({"project_id":project,"layer_id":layer,"actions":[{"op":"camera","frame":0,"rotation":[-25,-25,0],"lens":55},{"op":"transform","part":arm,"frame":0,"rotation":[25,0,-25]}]}));
                     assert_eq!(result["committed"],true);
-                    open(&mut app);
+                    sync(&mut app,&capture.ctx);
+                    let (camera,joint)=app.editor.as_ref().unwrap().studio.as_ref().unwrap().mcp_test_pose(arm);
+                    assert_eq!(&camera[..2],&[-25.,-25.],"live Studio camera was stale");
+                    assert_eq!(joint,Some([25.,0.,-25.]),"live Studio joint was stale");
                     let checked=rpc(true,"scene3d_get",json!({"project_id":project,"layer_id":layer,"frame":0}));
                     assert_eq!(checked["stats"]["triangles"],triangles);
                     rpc(false,"pet_update",json!({"project_id":project,"phase":"done","message":"Verified native 3D scene"}));
@@ -1186,6 +1197,15 @@ fn workspace_editor_fox_3d_native_capture() {
                 std::thread::sleep(Duration::from_millis(33).saturating_sub(time.elapsed()));
             }
         }
+        // Prove an unsaved human edit is not silently replaced by a remote write.
+        app.editor.as_mut().unwrap().studio.as_mut().unwrap().mcp_test_local_edit();
+        let later=rpc(true,"scene3d_build",json!({"project_id":project,"layer_id":layer,"preset":"crate","asset_name":"Later remote edit","scale":0.3}));
+        assert_eq!(later["committed"],true);
+        assert!(later["stats"]["triangles"].as_u64().unwrap()>triangles);
+        sync(&mut app,&capture.ctx);
+        let protected=app.editor.as_ref().unwrap().studio.as_ref().unwrap();
+        assert_eq!(protected.mcp_geometry_stats()["triangles"],triangles,"unsaved local scene was replaced");
+        assert!(!protected.mcp_follow_ready(),"local draft must defer remote refresh");
         capture.flush_deferred();
         for (from,to) in shots{std::fs::copy(from,to).unwrap();}
         let mut list=String::from("ffconcat version 1.0\n");
@@ -1195,7 +1215,7 @@ fn workspace_editor_fox_3d_native_capture() {
         }
         list.push_str(&format!("file 'studio-frame-{:04}.jpg'\n",frame-1));
         std::fs::write(out.join("studio-frames.ffconcat"),list).unwrap();
-        let report=json!({"native_ui_frames":frame,"captured_seconds":timings.last().unwrap()-timings[0],"first_triangles":first_triangles,"final_triangles":triangles,"clients":["HTTP","WebSocket"],"studio_open_each_stage":true,"studio_refresh":"reopen clean saved scene after MCP edits; no live replacement of open drafts"});
+        let report=json!({"native_ui_frames":frame,"captured_seconds":timings.last().unwrap()-timings[0],"first_triangles":first_triangles,"final_triangles":triangles,"clients":["HTTP","WebSocket"],"studio_open_each_stage":true,"studio_refresh":"same open clean Studio via real view bridge; camera and joints verified; manual draft protected"});
         std::fs::write(out.join("studio-report.json"),report.to_string()).unwrap();
         println!("3D STUDIO RECORDING {report}");
         drop(rpc);socket.close(None).unwrap();drop(server);

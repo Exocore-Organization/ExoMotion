@@ -78,7 +78,7 @@ role name and the exact active project ID, and use `presence_move` with
 normalized x/y coordinates when pointing to a particular editor location.
 Each agent owns its own token; never share tokens or impersonate another
 agent. Normal editing calls commit immediately and update the corresponding
-session's activity pointer. Use the existing WS/WSS connection or
+session's smoothly curved activity pointer. Five visible pointers are supported; layer, split, cut and trim actions anchor to actual visible timeline geometry when available. Use the existing WS/WSS connection or
 HTTP/HTTPS MCP session header, or pass the private token as
 `params._meta.exomotionPresence` for stateless HTTP. Call `presence_leave`
 when finished. Presence is only a viewer overlay, not mouse input, editing,

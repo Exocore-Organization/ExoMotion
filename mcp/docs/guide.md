@@ -519,9 +519,8 @@ WS/WSS clients initialize normally; the persistent socket has its own
 presence identity. HTTP/HTTPS clients should keep the optional
 `Mcp-Session-Id` returned in the initialize response and send it on later
 requests. Both transports commit normal editing tools immediately. Each real
-project editing operation moves the pointer toward an illustrative tool
-region; it does not emulate OS mouse movement or clicks. For precise animated
-pointer positioning use the following tools, passing the exact active project ID:
+project editing operation animates the pointer along a smooth, eased curve.
+For visible timeline clips, layer operations target the actual live clip geometry: split and cut target the requested frame, trims target the changed edge, and ordinary layer edits target the clip center. Off-screen layers use an activity-region fallback rather than a false exact marker. This never emulates OS mouse movement or clicks. At most five pointers are visible at once. For explicit positioning use the following tools, passing the exact active project ID:
 
 - `presence_join`: set a short role name (Director, Editor, Motion Designer).
   Returns an opaque private `presence_token`. A stateless HTTP client can
@@ -535,7 +534,7 @@ pointer positioning use the following tools, passing the exact active project ID
 - `presence_leave`: remove your pointer. HTTP clients can also DELETE their
   session; socket disconnect removes its automatic identity.
 
-There are at most 16 transient identities per MCP server and 8 persistent
+There are at most five visible pointers, 16 transient identities per MCP server and 8 persistent
 WebSocket clients per listener; ordinary edits remain available if a cursor
 slot cannot be allocated. A pointer disappears after 35 seconds of
 inactivity; idle presence tokens expire after 120 seconds. Rejoin if

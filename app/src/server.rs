@@ -1441,17 +1441,38 @@ fn rpc_response(request: Value, port: u16, remote: bool, session: Option<&str>) 
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let peer=params.pointer("/_meta/exomotionPresence").and_then(Value::as_str).or(session);
+            // Prefer a valid explicit token, then the actual transport session.
+            // An invalid hint must not erase a genuine session's identity.
+            let peer=params.pointer("/_meta/exomotionPresence").and_then(Value::as_str)
+                .filter(|key|presence::exists(key,remote))
+                .or(session.filter(|key|presence::exists(key,remote)));
             let response = if presence::handles(name) {
                 presence::call(name,args,peer,remote)
             } else if pet::handles(name) {
                 pet::call(name,args,peer,remote)
             } else {
-                let operation=pet::begin(name,args,peer,remote);
-                presence::observe(peer,remote,name,args,None);
+                let switched=presence::switches_project(name);
+                let initial=(!switched).then(||presence::active_scope(args)).flatten();
+                let operation=initial.as_deref().and_then(|scope|{
+                    presence::observe(peer,remote,name,args,scope,presence::Activity::Start);
+                    pet::begin(name,&json!({"project_id":scope}),peer,remote)
+                });
                 let result=live::run(name,args);
-                if let Ok(ref value)=result{presence::observe(peer,remote,name,args,Some(value));}
-                if let Some(op)=operation{op.finish(result.is_ok());}
+                // Do not attribute a rejected/stale request to the wrong
+                // project. A successful explicit project switch may acquire
+                // the NEW active scope, but failed switches emit no pointer.
+                let current=if switched&&result.is_ok(){presence::active_scope(&json!({}))}
+                    else{presence::active_scope(args).filter(|id|initial.as_deref()==Some(id.as_str()))};
+                if let Some(scope)=current.as_deref(){
+                    let outcome=match &result{Ok(v)=>presence::Activity::Success(v),Err(_)=>presence::Activity::Failure};
+                    presence::observe(peer,remote,name,args,scope,outcome);
+                    if let Some(op)=operation{op.finish(result.is_ok());}
+                    else if switched&&result.is_ok(){
+                        if let Some(op)=pet::begin(name,&json!({"project_id":scope}),peer,remote){op.finish(true);}
+                    }
+                }
+                // If scope changed mid-operation, Drop clears the old
+                // transient event without announcing failure in the new scope.
                 result
             };
             let response = if remote {

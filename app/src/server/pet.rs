@@ -156,7 +156,11 @@ pub(super) fn tools() -> Vec<Value> {
     ]
 }
 pub(super) fn call(name: &str, args: &Value, peer: Option<&str>, remote: bool) -> Result<Value,String> {
-    if name=="pet_status" { return Ok(snapshot(Some(&scope(args)))); }
+    if name=="pet_status" {
+        let explicit=scope(args);
+        let effective=if explicit.is_empty(){presence::active_scope(args).unwrap_or_default()}else{explicit};
+        return Ok(snapshot(Some(&effective)));
+    }
     let project=active_scope(args);
     let peer=args["presence_token"].as_str().or(peer);
     if peer.is_some_and(|p| !presence::exists(p, remote)) {
@@ -189,7 +193,7 @@ pub(super) fn call(name: &str, args: &Value, peer: Option<&str>, remote: bool) -
 pub(crate) fn snapshot(project: Option<&str>) -> Value {
     let Ok(mut events)=EVENTS.lock() else{return idle()};
     prune(&mut events);
-    let matching=|e:&&Event|project.is_none_or(|id|id.is_empty()||e.project.is_empty()||e.project==id);
+    let matching=|e:&&Event|project.is_none_or(|id|!id.is_empty()&&e.project==id);
     let count=events.iter().filter(matching).filter(|e|e.active).count();
     let newer_work=events.iter().filter(matching)
         .filter(|e|!e.readback&&!matches!(e.phase,"sleeping"|"done"|"error"))
@@ -211,7 +215,8 @@ pub(crate) fn sync_display(value:&Value) {
     if value.is_object() { if let Ok(mut d)=DISPLAY.lock() { *d=Some(value.clone()); } }
 }
 pub(super) fn view_snapshot(request:&Value,project:Option<&str>)->Option<Value>{
-    let current=snapshot(project);
+    let mut current=match project{Some(id)=>snapshot(Some(id)),None=>snapshot(None)};
+    current["project_id"]=json!(project.unwrap_or(""));
     (request!=&current).then_some(current)
 }
 static VISIBLE:std::sync::OnceLock<AtomicBool>=std::sync::OnceLock::new();
@@ -378,8 +383,8 @@ fn sprite_texture(ctx:&egui::Context,phase:&str,frame:u32)->egui::TextureId{
     tex
 }
 fn display_value(remote:bool,project:&str)->Value {
-    if remote {let v=display_request();if v.is_object(){v}else{idle()}}
-    else {snapshot(Some(project))}
+    if remote {let v=display_request();if v.is_object()&&(project.is_empty()||v["project_id"]==project){v}else{idle()}}
+    else {snapshot((!project.is_empty()).then_some(project))}
 }
 // Studio publishes its actual laid-out viewport every frame. The fox may be
 // dragged within that viewport, not across the inspector/timeline or their

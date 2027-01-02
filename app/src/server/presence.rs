@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 const MAX_PEERS: usize = 16;
 const TTL: Duration = Duration::from_secs(120);
-const SHOW_FOR: Duration = Duration::from_secs(35);
+// Keep genuine recent activity visible across normal agent thinking/IO gaps.
+const SHOW_FOR: Duration = Duration::from_secs(90);
+const SHARED_LABEL_LOCAL: &str = "MCP shared · local";
+const SHARED_LABEL_REMOTE: &str = "MCP shared · remote";
 const SLIDE: Duration = Duration::from_millis(420);
 const MAX_VISIBLE: usize = 5;
 const COLORS: [[u8; 3]; MAX_PEERS] = [
@@ -141,6 +144,7 @@ pub(crate) fn sync_display(value: &Value) {
         let age = Duration::from_millis(row["age_ms"].as_u64().unwrap_or(0).min(120000));
         d.peers.push(Peer {
             key: String::new(),
+            shared: row["identity"] == "shared_activity",
             id,
             slot: slot as usize,
             name: clean_label(name, 28),
@@ -166,6 +170,7 @@ struct Anchor {
 #[derive(Clone)]
 struct Peer {
     key: String,
+    shared: bool,
     id: u64,
     slot: usize,
     name: String,
@@ -201,7 +206,7 @@ impl Peer {
         let [r, g, b] = COLORS[self.slot];
         json!({"id":self.id,"name":self.name,"color":format!("#{r:02x}{g:02x}{b:02x}"),
             "project_id":self.project,"position":self.target,"action":self.action,
-            "position_source":if self.explicit {"agent"} else {"activity"}, "timeline_anchor":self.anchor})
+             "identity":if self.shared {"shared_activity"} else {"session"}, "position_source":if self.explicit {"agent"} else {"activity"}, "timeline_anchor":self.anchor})
     }
 }
 fn prune(peers: &mut Vec<Peer>, now: Instant) {
@@ -230,8 +235,9 @@ pub(super) fn join(remote: bool, name: &str) -> Result<String, String> {
     let now = Instant::now();
     let mut peers = PEERS.lock().map_err(|_| "Presence unavailable")?;
     prune(&mut peers, now);
-    let slot = (0..MAX_PEERS)
-        .find(|i| !peers.iter().any(|p| p.slot == *i))
+    // Never displace a genuine session for a shared cursor. Conversely, a
+    // session may reclaim the oldest shared fallback if all colors are used.
+    let slot = free_slot(&mut peers, true)
         .ok_or("All 16 presence slots are in use. Existing editing tools remain available.")?;
     let id = SERIAL.fetch_add(1, Ordering::Relaxed);
     let name = clean_label(name, 28);
@@ -241,6 +247,7 @@ pub(super) fn join(remote: bool, name: &str) -> Result<String, String> {
     ];
     peers.push(Peer {
         key: key.clone(),
+        shared: false,
         id,
         slot,
         name: if name.is_empty() {
@@ -267,12 +274,12 @@ pub(super) fn exists(key: &str, remote: bool) -> bool {
         return false;
     };
     prune(&mut peers, Instant::now());
-    peers.iter().any(|p| p.key == key && p.remote == remote)
+    peers.iter().any(|p| !p.shared && p.key == key && p.remote == remote)
 }
 pub(super) fn remove(key: &str, remote: bool) {
     super::pet::remove(key,remote);
     if let Ok(mut peers) = PEERS.lock() {
-        peers.retain(|p| !(p.remote == remote && p.key == key));
+        peers.retain(|p| p.shared || !(p.remote == remote && p.key == key));
     }
     changed();
 }
@@ -341,7 +348,7 @@ pub(super) fn call(
         let mut peers = PEERS.lock().map_err(|_| "Presence unavailable")?;
         let p = peers
             .iter_mut()
-            .find(|p| p.remote == remote && p.key == key)
+            .find(|p| !p.shared && p.remote == remote && p.key == key)
             .ok_or("Presence expired")?;
         p.name = clean_label(label, 28);
         if let Some(id) = id {
@@ -376,7 +383,7 @@ pub(super) fn call(
     let mut peers = PEERS.lock().map_err(|_| "Presence unavailable")?;
     let p = peers
         .iter_mut()
-        .find(|p| p.remote == remote && p.key == key)
+        .find(|p| !p.shared && p.remote == remote && p.key == key)
         .ok_or("Presence expired")?;
     if p.project != id {
         p.from = xy;
@@ -395,6 +402,46 @@ pub(super) fn call(
     Ok(result)
 }
 
+fn free_slot(peers: &mut Vec<Peer>, prefer_session: bool) -> Option<usize> {
+    if let Some(slot)=(0..MAX_PEERS).find(|i| !peers.iter().any(|p|p.slot==*i)) {
+        return Some(slot);
+    }
+    let now=Instant::now();
+    let i=peers.iter().enumerate().filter(|(_,p)|p.shared &&
+        (prefer_session || now.saturating_duration_since(p.seen)>=SHOW_FOR))
+        .min_by_key(|(_,p)|p.seen)?.0;
+    Some(peers.remove(i).slot)
+}
+
+// Resolve ONLY the actual active project. Old/malformed explicit project
+// IDs cannot paint a cursor or error on a different editor. Never initialize
+// an empty project just to display presence.
+pub(super) fn active_scope(args:&Value)->Option<String>{
+    let id=live::presence_project().or_else(|| {
+        if !project_path().is_file() {return None;}
+        load_project(&project_path()).ok().map(|p|p.id)
+    }).filter(|p|!p.is_empty()&&!p.starts_with("empty-")&&p.len()<=128)?;
+    if args.get("project_id").is_some() && project_id(&args["project_id"])!=Some(id.as_str()) {return None;}
+    Some(id)
+}
+fn real_edit(name:&str,args:&Value)->bool{
+    if args["validate_only"]==true || name.ends_with("_get") || name.ends_with("_list") ||
+       name.ends_with("_status") || name.contains("preview") || name.contains("inspect") ||
+       name.ends_with("_review") || name.ends_with("_validate") || name.ends_with("_read") {return false;}
+    matches!(name,"project_create"|"project_import"|"project_archive_import"|"project_open"|"project_resume"|
+        "project_settings"|"project_set_title"|"project_duplicate"|"scene_cut"|"media_layer_add"|"media3d_import"|
+        "model_import"|"audio_add"|"audio_track_add"|"audio_clip_add"|"audio_extract"|"video_add"|"image_add"|
+        "effect_apply"|"effect_parameter_set"|"effect_keyframe_set"|"layer_add") ||
+    name.starts_with("layer_") || name.starts_with("timeline_") || name.starts_with("marker_") ||
+    name.starts_with("scene3d_") || name.starts_with("rig2d_") || name.starts_with("sprite_") ||
+    name.starts_with("portrait_") || name.starts_with("sky_") || name.starts_with("image_") ||
+    name.starts_with("camera_") || name.starts_with("text3d_")
+}
+pub(super) fn switches_project(name:&str)->bool{
+    matches!(name,"project_create"|"project_import"|"project_archive_import"|"project_open"|"project_resume"|"project_duplicate")
+}
+#[derive(Clone,Copy)]
+pub(super) enum Activity<'a>{Start,Success(&'a Value),Failure}
 // Real MCP calls get an activity pointer even if a client doesn't explicitly
 // send mouse coordinates. These positions are illustrative tool-region
 // anchors, not fabricated OS mouse input, and never change the project.
@@ -403,13 +450,18 @@ pub(super) fn observe(
     remote: bool,
     name: &str,
     args: &Value,
-    result: Option<&Value>,
+    scope: &str,
+    outcome: Activity<'_>,
 ) {
-    let success = result.is_some();
-    let Some(key) = key else { return };
-    if handles(name) || !exists(key, remote) {
-        return;
-    }
+    if scope.is_empty() || handles(name){return;}
+    let success=matches!(outcome,Activity::Success(_));
+    let failure=matches!(outcome,Activity::Failure);
+    let result=match outcome {Activity::Success(value)=>Some(value),_=>None};
+    let session=key.filter(|k|exists(k,remote));
+    // Stateless calls are authenticated by the existing transport boundary,
+    // but do not identify distinct humans/agents. Only actual edit operations
+    // can create/refresh one shared activity cursor per scope/project.
+    if session.is_none()&&!real_edit(name,args){return;}
     let region = if name.starts_with("timeline_")
         || name.starts_with("marker_")
         || name == "scene_cut"
@@ -437,34 +489,29 @@ pub(super) fn observe(
     } else {
         return;
     };
-    // Use the already guarded ID where supplied. Legacy clients receive
-    // actual active-project scope only after a successful tool call.
-    let scope = project_id(&args["project_id"])
-        .map(str::to_owned)
-        .or_else(|| {
-            if success && project_path().is_file() {
-                live::presence_project()
-                    .or_else(|| load_project(&project_path()).ok().map(|p| p.id))
-                    .filter(|id| id.len() <= 128)
-            } else {
-                None
-            }
-        });
-    let now = Instant::now();
-    let Ok(mut peers) = PEERS.lock() else { return };
-    let Some(p) = peers
-        .iter_mut()
-        .find(|p| p.remote == remote && p.key == key)
-    else {
-        return;
+    let now=Instant::now();
+    let Ok(mut peers)=PEERS.lock()else{return;};
+    prune(&mut peers,now);
+    let i=if let Some(key)=session {
+        let Some(i)=peers.iter().position(|p|!p.shared&&p.remote==remote&&p.key==key)else{return;};
+        i
+    }else if let Some(i)=peers.iter().position(|p|p.shared&&p.remote==remote&&p.project==scope){
+        i
+    }else{
+        let Some(slot)=free_slot(&mut peers,false)else{return;};
+        let pos=[0.3,0.3];
+        peers.push(Peer{key:String::new(),shared:true,id:SERIAL.fetch_add(1,Ordering::Relaxed),slot,
+            name:if remote{SHARED_LABEL_REMOTE}else{SHARED_LABEL_LOCAL}.into(),
+            remote,project:scope.into(),from:pos,target:pos,moved:now,seen:now,
+            action:"Editing activity".into(),explicit:false,anchor:None});
+        peers.len()-1
     };
-    if let Some(project) = scope {
-        p.project = project;
+    let p=&mut peers[i];
+    if p.project!=scope {
+        p.project=scope.into();
+        p.anchor=None;
     }
-    p.seen = now;
-    if p.project.is_empty() {
-        return;
-    }
+    p.seen=now;
     let spread = (p.slot % 4) as f32 * 0.09;
     let row = (p.slot / 4) as f32 * 0.045;
     // The location follows the real tool and phase, not a random path.
@@ -497,10 +544,10 @@ pub(super) fn observe(
     let label = clean_label(&name.replace('_', " "), 32);
     p.move_to(
         dest,
-        if success {
-            label
+        if success { label } else if failure {
+            format!("Failed {label}")
         } else {
-            format!("Checking {label}")
+            format!("Working {label}")
         },
         false,
         now,
@@ -838,7 +885,7 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
     };
     // Stable first five currently active identities: keep a phone usable
     // even with more sessions connected. Listing peers is still independent.
-    peers.sort_by_key(|p| p.slot);
+    peers.sort_by_key(|p| (p.shared,p.slot));
     peers.truncate(MAX_VISIBLE);
     if peers.is_empty() {
         return;
@@ -1067,6 +1114,25 @@ mod tests {
         assert_eq!(next.at(retarget_t), q);
         assert!((next.velocity(retarget_t) - v).length() < 0.1);
         assert_eq!(next.at(retarget_t + next.duration), next.destination());
+    }
+
+    #[test]
+    fn shared_activity_has_no_session_capability_and_keeps_scopes_separate() {
+        let args=json!({"project_id":"shared-scope-fixture"});
+        observe(None,false,"project_get",&args,"shared-scope-fixture",Activity::Start);
+        let rows=||call("presence_list",&args,None,false).unwrap()["agents"].as_array().unwrap().clone();
+        assert!(rows().is_empty());
+        observe(None,false,"layer_add",&args,"shared-scope-fixture",Activity::Start);
+        let first=rows();assert_eq!(first.len(),1);
+        assert_eq!(first[0]["identity"],"shared_activity");
+        observe(None,false,"layer_update",&args,"shared-scope-fixture",Activity::Failure);
+        assert_eq!(rows()[0]["id"],first[0]["id"]);
+        observe(None,true,"scene3d_build",&args,"shared-scope-fixture",Activity::Start);
+        assert_eq!(rows().len(),2);
+        assert!(!exists("",false));assert!(!exists("",true));
+        assert!(call("presence_move",&json!({"project_id":"shared-scope-fixture","x":0.1,"y":0.2}),Some(""),false).is_err());
+        PEERS.lock().unwrap().retain(|p|p.project!="shared-scope-fixture");
+        changed();assert!(rows().is_empty());
     }
 
     #[test]

@@ -297,6 +297,7 @@ pub(crate) fn workspace(ui: &mut egui::Ui, s: &mut EditorState, controls: &mut F
         return;
     };
     let ctx = ui.ctx().clone();
+    crate::server::pet::set_studio_view(&ctx, None);
     // Close requests are not permission to silently lose a Studio draft.
     // The main editor's normal dirty-project save/exit pipeline runs after this.
     if ctx.input(|i| i.viewport().close_requested()) {
@@ -1549,6 +1550,7 @@ impl Studio {
         self.model.at_time(self.seq.time(), false)
     }
     fn viewport(&mut self, ui: &mut egui::Ui, r: Rect) {
+        crate::server::pet::set_studio_view(ui.ctx(), Some(r.intersect(ui.clip_rect())));
         self.draw_view(ui, r, None);
     }
     fn draw_view(&mut self, ui: &mut egui::Ui, r: Rect, flight: Option<bool>) {

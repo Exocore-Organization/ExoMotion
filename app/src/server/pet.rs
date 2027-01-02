@@ -381,8 +381,33 @@ fn display_value(remote:bool,project:&str)->Value {
     if remote {let v=display_request();if v.is_object(){v}else{idle()}}
     else {snapshot(Some(project))}
 }
+// Studio publishes its actual laid-out viewport every frame. The fox may be
+// dragged within that viewport, not across the inspector/timeline or their
+// numeric-entry controls. A frame stamp prevents stale layout after closing
+// Studio; a Studio subpage without a viewport reserves no interactive area.
+fn studio_view_id() -> egui::Id { egui::Id::new("editor-fox-studio-viewport") }
+pub(crate) fn set_studio_view(ctx: &egui::Context, view: Option<Rect>) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| d.insert_temp(studio_view_id(), (frame, view)));
+}
+fn studio_view(ctx: &egui::Context) -> Option<Option<Rect>> {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data(|d| d.get_temp::<(u64, Option<Rect>)>(studio_view_id()))
+        .filter(|(seen, _)| *seen == frame)
+        .map(|(_, view)| view)
+}
 pub(crate) fn paint(ctx:&egui::Context,rect:Rect,project:&str,remote:bool,reduced:bool){
     if !visible()||rect.width()<160.||rect.height()<240.||ctx.memory(|m|m.top_modal_layer().is_some())||egui::Popup::is_any_open(ctx){return;}
+    let mobile=rect.width()<620.;
+    let studio=studio_view(ctx);
+    let in_studio=studio.is_some();
+    let rect=match studio {
+        // Keep the camera/zoom tool rows visible, and use only the stage.
+        Some(Some(view))=>rect.intersect(view).shrink2(Vec2::new(4.,40.)),
+        Some(None)=>return,
+        None=>rect,
+    };
+    if rect.width()<160.||rect.height()<120. {return;}
     let mut value=display_value(remote,project);
     let time=ctx.input(|i|i.time);
     let state_id=egui::Id::new("editor-fox-local-input");
@@ -396,20 +421,26 @@ pub(crate) fn paint(ctx:&egui::Context,rect:Rect,project:&str,remote:bool,reduce
     let line=value["message"].as_str().unwrap_or("Taking a nap…");
     let frame=if reduced{0}else{(time*12.)as u32%1200};
     let tex=sprite_texture(ctx,phase,frame);
-    let mobile=rect.width()<620.;
     let size=if mobile{82.}else{94.};
     let width=if mobile{142.}else{190.};
     let x=rect.right()-width-8.;
     // Leave the editor tabs, camera/zoom controls and top toolbar visible.
-    let y=rect.top()+if mobile{(rect.height()*0.17).clamp(128.,164.)}else{132.};
+    let y=rect.top()+if in_studio{8.}else if mobile{(rect.height()*0.17).clamp(128.,164.)}else{132.};
     let font=egui::FontId::proportional(if mobile{10.}else{11.});
     let galley=ctx.fonts_mut(|f|f.layout(line.to_owned(),font,Color32::from_rgb(240,247,230),width-13.));
     // A real movable Area owns pointer input only inside the pet card. The
     // colored presence pointers remain paint-only and can update independently.
     let height=size-6.+(galley.size().y+24.).clamp(37.,90.);
-    let area_id=egui::Id::new(("editor-fox-drag",mobile));
+    // On small/compact stages, an oversized drag area would overlap controls.
+    if rect.width()<width+2.||rect.height()<height+2. {return;}
+    let area_id=egui::Id::new(("editor-fox-drag",mobile,in_studio));
     let initial_id=area_id.with("initial");
-    let file=projects_dir().join(if mobile{".fox-position-mobile"}else{".fox-position-desktop"});
+    let file=projects_dir().join(match (mobile,in_studio) {
+        (true,true)=>".fox-position-studio-mobile",
+        (false,true)=>".fox-position-studio-desktop",
+        (true,false)=>".fox-position-mobile",
+        (false,false)=>".fox-position-desktop",
+    });
     let initial=ctx.data(|d|d.get_temp::<[f32;2]>(initial_id)).unwrap_or_else(||{
         let v=fs::read_to_string(&file).ok().and_then(|s|serde_json::from_str::<[f32;2]>(&s).ok())
             .filter(|v|v.iter().all(|x|x.is_finite())).unwrap_or([
@@ -454,6 +485,21 @@ pub(crate) fn paint(ctx:&egui::Context,rect:Rect,project:&str,remote:bool,reduce
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn studio_view_scope_never_leaks_into_the_next_editor_frame() {
+        let ctx=egui::Context::default();
+        let stage=Rect::from_min_max(Pos2::new(0.,80.),Pos2::new(980.,600.));
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            assert_eq!(studio_view(&ctx),None);
+            set_studio_view(&ctx,None);
+            assert_eq!(studio_view(&ctx),Some(None));
+            set_studio_view(&ctx,Some(stage));
+            assert_eq!(studio_view(&ctx),Some(Some(stage)));
+        }).drop_without_applying_deltas();
+        ctx.run_ui(egui::RawInput::default(), |_| {
+            assert_eq!(studio_view(&ctx),None,"Closing Studio must leave the regular editor position untouched");
+        }).drop_without_applying_deltas();
+    }
     #[test]
     fn fox_pixels_and_state_transitions_are_real(){
         crate::server::with_temporary_library(||{

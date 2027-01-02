@@ -518,7 +518,13 @@ fn workspace_live_agent_presence_capture() {
             app.editor=Some(EditorState::new(p.clone(),None));
             // Exercise Android's separate-process read-only view packet too.
             let bridge=crate::server::poll_view(json!({"presence_request":{},"editor":{"project_id":project},"busy":true})).unwrap();
-            assert_eq!(bridge["presence"]["agents"].as_array().unwrap().len(),4);
+            // The real stateless MCP setup above now correctly contributes
+            // one shared (not a fifth named agent) cursor. Four explicit
+            // collaborators remain individually identified and visible.
+            let rows=bridge["presence"]["agents"].as_array().unwrap();
+            assert_eq!(rows.len(),5);
+            assert_eq!(rows.iter().filter(|r|r["identity"]=="session").count(),4);
+            assert_eq!(rows.iter().filter(|r|r["identity"]=="shared_activity"&&r["name"]=="MCP shared · local").count(),1);
             crate::server::presence::sync_display(&bridge["presence"]);
             app.remote.reused_port=Some(20343);
             let shot=out.as_ref().map(|path|path.join(format!("live-agent-cursors-{}.jpg",size.x as u32)));

@@ -3052,6 +3052,7 @@ impl MotionApp {
 
     fn editor_ui(&mut self, root_ui: &mut egui::Ui, ctx: &egui::Context, dt: f32) {
         let rect=root_ui.max_rect().intersect(ctx.content_rect());
+        crate::server::presence::clear_geometry(ctx);
         self.editor_ui_inner(root_ui,ctx,dt);
         if self.page==ProjectPage::Editor {
             if let Some(state)=&self.editor {

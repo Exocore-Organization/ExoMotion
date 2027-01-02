@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 const MAX_PEERS: usize = 16;
 const TTL: Duration = Duration::from_secs(120);
 const SHOW_FOR: Duration = Duration::from_secs(35);
-const SLIDE: Duration = Duration::from_millis(220);
+const SLIDE: Duration = Duration::from_millis(420);
+const MAX_VISIBLE: usize = 5;
 const COLORS: [[u8; 3]; MAX_PEERS] = [
     [86, 210, 162],
     [96, 165, 250],
@@ -151,10 +152,17 @@ pub(crate) fn sync_display(value: &Value) {
             seen: now.checked_sub(age).unwrap_or(now),
             action: clean_label(row["action"].as_str().unwrap_or(""), 42),
             explicit: row["position_source"] == "agent",
+            anchor: serde_json::from_value(row["timeline_anchor"].clone()).ok(),
         });
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Anchor {
+    layer_id: String,
+    kind: String,
+    frame: Option<u64>,
+}
 #[derive(Clone)]
 struct Peer {
     key: String,
@@ -169,6 +177,7 @@ struct Peer {
     seen: Instant,
     action: String,
     explicit: bool,
+    anchor: Option<Anchor>,
 }
 impl Peer {
     fn position(&self, now: Instant) -> [f32; 2] {
@@ -184,12 +193,15 @@ impl Peer {
         self.seen = now;
         self.action = action;
         self.explicit = explicit;
+        if explicit {
+            self.anchor = None;
+        }
     }
     fn public(&self) -> Value {
         let [r, g, b] = COLORS[self.slot];
         json!({"id":self.id,"name":self.name,"color":format!("#{r:02x}{g:02x}{b:02x}"),
             "project_id":self.project,"position":self.target,"action":self.action,
-            "position_source":if self.explicit {"agent"} else {"activity"}})
+            "position_source":if self.explicit {"agent"} else {"activity"}, "timeline_anchor":self.anchor})
     }
 }
 fn prune(peers: &mut Vec<Peer>, now: Instant) {
@@ -244,6 +256,7 @@ pub(super) fn join(remote: bool, name: &str) -> Result<String, String> {
         seen: now,
         action: "Connected".into(),
         explicit: false,
+        anchor: None,
     });
     drop(peers);
     changed();
@@ -383,7 +396,14 @@ pub(super) fn call(
 // Real MCP calls get an activity pointer even if a client doesn't explicitly
 // send mouse coordinates. These positions are illustrative tool-region
 // anchors, not fabricated OS mouse input, and never change the project.
-pub(super) fn observe(key: Option<&str>, remote: bool, name: &str, args: &Value, success: bool) {
+pub(super) fn observe(
+    key: Option<&str>,
+    remote: bool,
+    name: &str,
+    args: &Value,
+    result: Option<&Value>,
+) {
+    let success = result.is_some();
     let Some(key) = key else { return };
     if handles(name) || !exists(key, remote) {
         return;
@@ -391,9 +411,10 @@ pub(super) fn observe(key: Option<&str>, remote: bool, name: &str, args: &Value,
     let region = if name.starts_with("timeline_")
         || name.starts_with("marker_")
         || name == "scene_cut"
-        || name == "layer_trim"
-        || name == "layer_move"
-    {
+        || matches!(
+            name,
+            "layer_trim" | "layer_move" | "layer_split" | "layer_cut"
+        ) {
         0
     } else if name.contains("effect") || name.starts_with("camera_") || name == "layer_update" {
         1
@@ -482,8 +503,160 @@ pub(super) fn observe(key: Option<&str>, remote: bool, name: &str, args: &Value,
         false,
         now,
     );
+    // Resolve stable layer IDs from real request and mutation receipt. The
+    // UI samples actual laid-out timeline rectangles every frame, including
+    // zoom, scroll and split boundaries.
+    let req = args["layer_id"]
+        .as_str()
+        .or_else(|| args["layer_ids"].as_array()?.first()?.as_str());
+    let receipt = result.and_then(|r| {
+        r.pointer("/layer/id")
+            .or_else(|| r.get("layer_id"))
+            .or_else(|| r.get("id"))
+            .and_then(Value::as_str)
+    });
+    let layer = if matches!(
+        name,
+        "layer_add" | "image_add" | "video_add" | "audio_add" | "image_remove_background"
+    ) {
+        if success {
+            receipt
+        } else {
+            None
+        }
+    } else if name == "layer_split" && success {
+        result
+            .and_then(|r| r.pointer("/left/id"))
+            .and_then(Value::as_str)
+            .or(req)
+    } else {
+        req
+    };
+    let kind = match name {
+        "layer_trim"
+            if args["action"]
+                .as_str()
+                .is_some_and(|a| a.ends_with("start")) =>
+        {
+            "start"
+        }
+        "layer_trim" => "end",
+        "layer_split" | "layer_cut" => "frame",
+        _ => "center",
+    };
+    let timeline_action = matches!(
+        name,
+        "layer_add"
+            | "image_add"
+            | "video_add"
+            | "audio_add"
+            | "image_remove_background"
+            | "layer_split"
+            | "layer_cut"
+            | "layer_trim"
+            | "layer_move"
+            | "layer_update"
+            | "layer_effect_add"
+            | "layer_effect_update"
+    );
+    p.anchor = if timeline_action {
+        layer
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .map(|id| Anchor {
+                layer_id: id.into(),
+                kind: kind.into(),
+                frame: args["frame"].as_u64(),
+            })
+    } else {
+        None
+    };
     drop(peers);
     changed();
+}
+
+#[derive(Clone, Copy)]
+struct TrackGeometry {
+    visible: Rect,
+    full: Rect,
+    frame_origin: f32,
+    pixels_per_frame: f32,
+}
+type Tracks = std::collections::HashMap<String, TrackGeometry>;
+fn tracks_id() -> egui::Id {
+    egui::Id::unique("mcp-presence-track-geometry")
+}
+pub(crate) fn clear_geometry(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(tracks_id(), Tracks::new()));
+}
+pub(crate) fn track_geometry(
+    ctx: &egui::Context,
+    id: &str,
+    full: Rect,
+    visible: Rect,
+    frame_origin: f32,
+    pixels_per_frame: f32,
+) {
+    if !visible.is_positive() || !visible.is_finite() {
+        return;
+    }
+    ctx.data_mut(|d| {
+        let tracks = d.get_temp_mut_or_default::<Tracks>(tracks_id());
+        if tracks.len() < 256 {
+            tracks.insert(
+                id.into(),
+                TrackGeometry {
+                    visible,
+                    full,
+                    frame_origin,
+                    pixels_per_frame,
+                },
+            );
+        }
+    });
+}
+fn anchor_tip(anchor: &Anchor, tracks: &Tracks) -> Option<(Pos2, bool)> {
+    let g = tracks.get(&anchor.layer_id)?;
+    let x = match anchor.kind.as_str() {
+        "start" => g.full.left(),
+        "end" => g.full.right(),
+        "frame" => anchor.frame.map_or(g.full.center().x, |frame| {
+            g.frame_origin + frame as f32 * g.pixels_per_frame
+        }),
+        _ => g.visible.center().x,
+    };
+    let on_screen = g.visible.x_range().contains(x);
+    Some((
+        Pos2::new(
+            x.clamp(g.visible.left(), g.visible.right()),
+            g.visible.center().y,
+        ),
+        on_screen,
+    ))
+}
+#[derive(Clone, Copy)]
+struct PointerMotion {
+    from: Pos2,
+    to: Pos2,
+    started: Instant,
+}
+impl PointerMotion {
+    fn at(self, now: Instant) -> Pos2 {
+        let t = (now.saturating_duration_since(self.started).as_secs_f32() / SLIDE.as_secs_f32())
+            .clamp(0., 1.);
+        let t = t * t * (3. - 2. * t);
+        let delta = self.to - self.from;
+        let distance = delta.length();
+        let normal = if distance > 1. {
+            Vec2::new(-delta.y, delta.x) / distance
+        } else {
+            Vec2::ZERO
+        };
+        let control = self.from + delta * 0.52 + normal * (distance * 0.20).min(46.);
+        // Quadratic Bezier along a curved path with smooth acceleration/deceleration.
+        let a = self.from + (control - self.from) * t;
+        let b = control + (self.to - control) * t;
+        a + (b - a) * t
+    }
 }
 
 pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool) {
@@ -496,7 +669,7 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
         return;
     }
     let now = Instant::now();
-    let peers = if from_bridge {
+    let mut peers = if from_bridge {
         DISPLAY
             .lock()
             .map(|d| {
@@ -516,9 +689,22 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
     } else {
         return;
     };
+    // Stable first five currently active identities: keep a phone usable
+    // even with more sessions connected. Listing peers is still independent.
+    peers.sort_by_key(|p| p.slot);
+    peers.truncate(MAX_VISIBLE);
     if peers.is_empty() {
         return;
     }
+    let tracks = ctx
+        .data(|d| d.get_temp::<Tracks>(tracks_id()))
+        .unwrap_or_default();
+    let motion_key = egui::Id::unique(("mcp-pointer-motion", id));
+    let mut motions = ctx
+        .data(|d| d.get_temp::<std::collections::HashMap<u64, PointerMotion>>(motion_key))
+        .unwrap_or_default();
+    motions.retain(|key, _| peers.iter().any(|p| p.id == *key));
+    let mut moving = false;
     let painter = ctx
         .layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -530,11 +716,39 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
     for p in &peers {
         let [r, g, b] = COLORS[p.slot];
         let color = Color32::from_rgb(r, g, b);
-        let [x, y] = p.position(now);
-        let tip = Pos2::new(
-            (rect.left() + x * rect.width()).clamp(rect.left() + 5., rect.right() - 22.),
-            (rect.top() + y * rect.height()).clamp(rect.top() + 5., rect.bottom() - 22.),
+        let [x, y] = p.target;
+        let fallback = Pos2::new(
+            rect.left() + x * rect.width(),
+            rect.top() + y * rect.height(),
         );
+        let target = p.anchor.as_ref().and_then(|a| anchor_tip(a, &tracks));
+        let (dest, onscreen) = target.unwrap_or((fallback, p.anchor.is_none()));
+        let dest = Pos2::new(
+            dest.x.clamp(rect.left() + 5., rect.right() - 22.),
+            dest.y.clamp(rect.top() + 5., rect.bottom() - 22.),
+        );
+        let motion = motions.entry(p.id).or_insert(PointerMotion {
+            from: dest,
+            to: dest,
+            started: now,
+        });
+        if (motion.to - dest).length() > 1. {
+            *motion = PointerMotion {
+                from: motion.at(now),
+                to: dest,
+                started: now,
+            };
+        }
+        let raw = motion.at(now);
+        let tip = Pos2::new(
+            raw.x.clamp(rect.left() + 5., rect.right() - 22.),
+            raw.y.clamp(rect.top() + 5., rect.bottom() - 22.),
+        );
+        moving |= now.saturating_duration_since(motion.started) < SLIDE;
+        // Exact anchored tip has a small colored halo at a trim/split target.
+        if target.is_some() && onscreen && p.anchor.as_ref().is_some_and(|a| a.kind != "center") {
+            painter.circle_stroke(dest, 5., Stroke::new(1.3, color));
+        }
 
         // Familiar pointer silhouette, outlined for legibility on any footage.
         let points = vec![
@@ -597,11 +811,9 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
         painter.rect_filled(badge, 5, color);
         painter.galley(badge.min + Vec2::new(6., 3.5), name, Color32::BLACK);
     }
-    // Smooth short transitions; otherwise idle repaint only at expiry.
-    if peers
-        .iter()
-        .any(|p| now.saturating_duration_since(p.moved) < SLIDE)
-    {
+    ctx.data_mut(|d| d.insert_temp(motion_key, motions));
+    // Smooth screen-space paths across layout and target changes.
+    if moving {
         ctx.request_repaint_after(Duration::from_millis(16));
     } else {
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -611,6 +823,51 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accurate_timeline_edge_and_curve() {
+        let now = Instant::now();
+        let mut tracks = Tracks::new();
+        tracks.insert(
+            "layer-a".into(),
+            TrackGeometry {
+                visible: Rect::from_min_max(Pos2::new(80., 100.), Pos2::new(280., 124.)),
+                full: Rect::from_min_max(Pos2::new(60., 100.), Pos2::new(280., 124.)),
+                frame_origin: 40.,
+                pixels_per_frame: 2.,
+            },
+        );
+        assert_eq!(
+            anchor_tip(
+                &Anchor {
+                    layer_id: "layer-a".into(),
+                    kind: "frame".into(),
+                    frame: Some(70)
+                },
+                &tracks
+            ),
+            Some((Pos2::new(180., 112.), true))
+        );
+        assert_eq!(
+            anchor_tip(
+                &Anchor {
+                    layer_id: "layer-a".into(),
+                    kind: "start".into(),
+                    frame: None
+                },
+                &tracks
+            ),
+            Some((Pos2::new(80., 112.), false))
+        );
+        let motion = PointerMotion {
+            from: Pos2::new(100., 100.),
+            to: Pos2::new(300., 100.),
+            started: now,
+        };
+        let middle = motion.at(now + SLIDE / 2);
+        assert!((middle.y - 100.).abs() > 10.);
+        assert_eq!(motion.at(now + SLIDE), motion.to);
+    }
+
     #[test]
     fn presence_tokens_scope_colors_and_coordinates() {
         let one = join(false, "Director").unwrap();

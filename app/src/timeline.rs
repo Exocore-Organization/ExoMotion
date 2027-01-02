@@ -1267,6 +1267,11 @@ pub(crate) fn draw_layers(
                     Rect::from_min_max(Pos2::new(left, cy - half), Pos2::new(right, cy + half));
                 let visible = Rect::from_x_y_ranges(ruler.x_range(), row.y_range());
                 let clip = full.intersect(visible);
+                // Observational geometry only. No interaction or edit path
+                // for remote pointers; actual visible track/clip coordinates.
+                crate::server::presence::track_geometry(ui.ctx(),&layer.id,full,
+                    clip.intersect(ui.clip_rect()),x(0.),(x(1.)-x(0.))/state.fps().max(1.));
+
                 let focus = selected && !state.is_multi();
                 let grip = stacked && !focus && !state.editing_keys() && !layer.is_group;
                 let grip_rect =

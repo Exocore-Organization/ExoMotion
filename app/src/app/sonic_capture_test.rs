@@ -10,18 +10,19 @@ struct Capture {
     size: Vec2,
     textures: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
     clock: f64,
+    frame_dt:f32,
 }
 impl Capture {
     fn new(size: Vec2) -> Self {
         let ctx=egui::Context::default();
         if size.x<500. {ctx.set_os(egui::os::OperatingSystem::Android);}
-        Self {ctx,size,textures:HashMap::new(),clock:0.}
+        Self {ctx,size,textures:HashMap::new(),clock:0.,frame_dt:0.016}
     }
     fn render(&mut self, app:&mut MotionApp, home:bool, events:Vec<egui::Event>, path:Option<&Path>) -> Vec<(String,egui::Pos2)> {
         self.clock += 0.12;
         let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,self.size);
         let out=self.ctx.run_ui(egui::RawInput {screen_rect:Some(screen),time:Some(self.clock),events,..Default::default()}, |ui| {
-            if home {app.home_ui(ui,&self.ctx)} else {app.editor_ui(ui,&self.ctx,0.016)}
+            if home {app.home_ui(ui,&self.ctx)} else {app.editor_ui(ui,&self.ctx,self.frame_dt)}
         });
         let labels=out.shapes.iter().filter_map(|s|match &s.shape {
             egui::Shape::Text(text)=>{
@@ -655,7 +656,247 @@ fn workspace_live_multi_agent_recording() {
         assert_eq!(joined.load(Ordering::Relaxed),12);
         assert_eq!(commits.load(Ordering::Relaxed),35);
         assert_eq!(final_count,12);assert!(max_layers>=12,"Native UI did not receive live layers");
-        assert!(max_visible>=10,"Not enough live named cursors displayed");
+        assert_eq!(max_visible,5,"Display exactly five while all twelve clients remain connected");
+        drop(server);
+    });
+}
+
+/// Private references are passed only to this local native harness. CI never
+/// receives the owner's product photos. Every composition operation uses MCP.
+#[test]
+fn workspace_five_agent_milkshake_promo(){
+    let Some(out)=std::env::var_os("EXO_PROMO_RECORDING").map(PathBuf::from)else{return;};
+    let ube=PathBuf::from(std::env::var_os("EXO_PROMO_UBE").expect("Ube reference required"));
+    let matcha=PathBuf::from(std::env::var_os("EXO_PROMO_MATCHA").expect("Matcha reference required"));
+    std::fs::create_dir_all(&out).unwrap();
+    let frames=out.join("frames");std::fs::create_dir_all(&frames).unwrap();
+    use base64::{Engine,engine::general_purpose::STANDARD};
+    use std::{io::{Read,Write},net::{TcpListener,TcpStream},sync::{atomic::{AtomicBool,AtomicUsize,Ordering},Arc},time::{Duration,Instant}};
+    use tungstenite::{Message,WebSocket};
+    fn http(port:u16,method:&str,body:&str,session:&str)->String {
+        let mut stream=TcpStream::connect(("127.0.0.1",port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let session=if session.is_empty(){String::new()}else{format!("Mcp-Session-Id: {session}\r\n")};
+        write!(stream,"{method} /mcp HTTP/1.1\r\nHost: localhost:{port}\r\n{session}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        let mut reply=String::new(); stream.read_to_string(&mut reply).unwrap();reply
+    }
+    enum Agent { Ws(Box<WebSocket<TcpStream>>), Http(u16,String) }
+    impl Agent {
+        fn new(port:u16,name:&str,ws:bool)->Self{
+            let init=json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":name,"version":"qa"}}});
+            if ws{
+                let stream=TcpStream::connect(("127.0.0.1",port)).unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+                let (mut socket,_)=tungstenite::client(format!("ws://127.0.0.1:{port}/mcp/ws"),stream).unwrap();
+                socket.send(Message::Text(init.to_string().into())).unwrap();
+                let v:Value=serde_json::from_str(socket.read().unwrap().into_text().unwrap().as_str()).unwrap();
+                assert_eq!(v["id"],1);Self::Ws(Box::new(socket))
+            }else{
+                let reply=http(port,"POST",&init.to_string(),"");
+                let key=reply.lines().find_map(|l|l.strip_prefix("Mcp-Session-Id: ")).unwrap().to_owned();
+                Self::Http(port,key)
+            }
+        }
+        fn call(&mut self,name:&str,args:Value)->Value{
+            let rpc=json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}});
+            let raw=match self{
+                Self::Ws(socket)=>{socket.send(Message::Text(rpc.to_string().into())).unwrap();socket.read().unwrap().into_text().unwrap().to_string()},
+                Self::Http(port,key)=>http(*port,"POST",&rpc.to_string(),key).split_once("\r\n\r\n").unwrap().1.to_owned(),
+            };
+            let v:Value=serde_json::from_str(&raw).unwrap();assert_eq!(v["result"]["isError"],false,"{name}: {v}");
+            v["result"]["structuredContent"].clone()
+        }
+        fn leave(self){match self{
+            Self::Ws(mut socket)=>{let _=socket.close(None);},
+            Self::Http(port,key)=>{let _=http(port,"DELETE","",&key);}
+        }}
+    }
+
+    fn tool(name:&str,args:Value)->Value{
+        let r=crate::server::test_mcp(name,args);
+        assert_eq!(r["isError"],false,"{name}: {}",r["content"][0]["text"]);r["structuredContent"].clone()
+    }
+    fn cutout(path:&Path,label:&str,points:&[[f32;2]],out:&Path)->String{
+        let raw=std::fs::read(path).unwrap();
+        let image=image::load_from_memory(&raw).unwrap();
+        let w=image.width() as f32;let h=image.height() as f32;
+        let project=tool("project_create",json!({"title":format!("Native cutout / {label}"),"width":720,"height":1280,"fps":24}))["id"].as_str().unwrap().to_owned();
+        let url=format!("data:image/jpeg;base64,{}",STANDARD.encode(raw));
+        let id=tool("image_add",json!({"project_id":project,"name":label,"data_url":url}))["layer_id"].clone();
+        let outline=points.iter().map(|v|[v[0]/w,v[1]/h]).collect::<Vec<_>>();
+        let cut=tool("image_remove_background",json!({"project_id":project,"layer_id":id,"outline":outline}));
+        let layer=tool("layer_get",json!({"project_id":project,"layer_id":cut["layer_id"]}));
+        let data=STANDARD.decode(layer["source"].as_str().unwrap().split_once(',').unwrap().1).unwrap();
+        let mut rgba=image::load_from_memory(&data).unwrap().into_rgba8();
+        let (mut minx,mut miny,mut maxx,mut maxy)=(rgba.width(),rgba.height(),0,0);
+        for (x,y,p) in rgba.enumerate_pixels(){if p[3]>24{minx=minx.min(x);miny=miny.min(y);maxx=maxx.max(x);maxy=maxy.max(y);}}
+        assert!(maxx>minx&&maxy>miny,"Native cutout was empty");
+        let part=image::imageops::crop(&mut rgba,minx,miny,maxx-minx+1,maxy-miny+1).to_image();
+        part.save(out.join(format!("{label}-isolated.png"))).unwrap();
+        let mut bytes=std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(part).write_to(&mut bytes,image::ImageFormat::Png).unwrap();
+        format!("data:image/png;base64,{}",STANDARD.encode(bytes.into_inner()))
+    }
+
+    fn add(c:&mut Agent,p:&str,kind:&str,name:&str,txt:&str,color:[u8;4],span:[u64;2])->String{
+        c.call("layer_add",json!({"project_id":p,"kind":kind,"name":name,"shape":"Rectangle","text":txt,"color":color,"start_frame":span[0],"end_frame":span[1]}))["layer"]["id"].as_str().unwrap().to_owned()
+    }
+    fn update(c:&mut Agent,p:&str,id:&str,props:Value){
+        c.call("layer_update",json!({"project_id":p,"layer_id":id,"properties":props}));
+    }
+    fn nap(){std::thread::sleep(Duration::from_millis(190));}
+    fn gradient(c:&mut Agent,p:&str,name:&str,a:[u8;4],b:[u8;4],span:[u64;2]){
+        let id=add(c,p,"shape",name,"",a,span);nap();
+        update(c,p,&id,json!({"position":[0.5,0.5],"scale":[1.,1.],"fill_mode":"gradient","gradient_angle":125.,"gradient_stops":[{"position":0.,"color":a},{"position":100.,"color":b}]}));nap();
+    }
+    fn shape(c:&mut Agent,p:&str,name:&str,color:[u8;4],position:[f32;2],scale:[f32;2],span:[u64;2])->String{
+        let id=add(c,p,"shape",name,"",color,span);nap();
+        update(c,p,&id,json!({"position":position,"scale":scale}));nap();id
+    }
+    fn text_layer(c:&mut Agent,p:&str,name:&str,label:&str,color:[u8;4],pos:[f32;2],scale:[f32;2],span:[u64;2],bold:bool)->String{
+        let id=add(c,p,"text",name,label,color,span);nap();
+        let s=span[0] as f32/24.;
+        update(c,p,&id,json!({"position":pos,"scale":scale,"text_style":{"face":if bold{"bold"}else{"regular"},"italic":false,"alignment":"center"},
+            "opacity_keyframes":[{"time_sec":s,"value":0.,"curve":{"Cubic":[0.20,0.10,0.20,1.0]}},{"time_sec":s+0.42,"value":1.}]}));nap();id
+    }
+    fn photo_layer(c:&mut Agent,p:&str,name:&str,url:&str,pos:[f32;2],scale:[f32;2],span:[u64;2],tilt:f32)->String{
+        let r=c.call("image_add",json!({"project_id":p,"name":name,"data_url":url}));
+        let id=r["layer_id"].as_str().unwrap().to_owned();nap();
+        let layer=c.call("layer_get",json!({"project_id":p,"layer_id":id}));
+        let shape=layer["shape"].as_str().unwrap_or("Rectangle");
+        let s=span[0] as f32/24.;let e=span[1] as f32/24.;
+        let key=|time:f32,position:[f32;2],size:[f32;2],rotation:f32|json!({"channel":"all","curve":{"Cubic":[0.18,0.72,0.22,1.0]},"time_sec":time,"shape":shape,"position":position,"z":0.,"scale":size,"rotation":rotation,"skew_x":0.,"skew_y":0.,"aspect_lock":false});
+        update(c,p,&id,json!({"start_sec":s,"end_sec":e,"position":pos,"scale":scale,"rotation":0.,
+            "transform_keyframes":[key(s,[pos[0]+tilt*0.006,pos[1]+0.18],[scale[0]*0.85,scale[1]*0.85],tilt),key(s+0.75,pos,scale,0.),key((e-0.06).max(s+0.76),[pos[0],pos[1]-0.025],scale,0.)],
+            "opacity_keyframes":[{"time_sec":s,"value":0.},{"time_sec":s+0.43,"value":1.}]}));nap();id
+    }
+    fn download(p:&str,format:&str,path:&Path){
+        let args=if format=="zip"{json!({"project_id":p,"format":format})}else{json!({"project_id":p,"format":format,"width":720,"chroma":"420"})};
+        let job=tool("project_export",args);
+        let id=&job["id"];let start=Instant::now();
+        let size=loop{let status=tool("export_status",json!({"id":id}));
+            if status["progress"]==100{break status["bytes"].as_u64().unwrap();}
+            assert!(start.elapsed()<Duration::from_secs(220),"{format} export timed out {status}");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let mut buf=Vec::new();
+        loop{let r=tool("export_download",json!({"id":id,"offset":buf.len(),"length":262144}));
+            buf.extend(STANDARD.decode(r["data_base64"].as_str().unwrap()).unwrap());if r["eof"]==true{break;}}
+        assert_eq!(buf.len() as u64,size);std::fs::write(path,buf).unwrap();
+    }
+    crate::server::with_temporary_library(||{
+        // Exact, owner-supplied originals, with hand-reviewed native polygon
+        // cutouts. No external asset download or baked banner.
+        let ube_url=cutout(&ube,"Ube", &[[90.,280.],[104.,243.],[118.,218.],[127.,191.],[153.,174.],[149.,143.],[135.,31.],[133.,25.],[171.,18.],[182.,68.],[197.,160.],[219.,128.],[236.,101.],[248.,87.],[258.,69.],[281.,58.],[299.,56.],[319.,66.],[340.,77.],[357.,94.],[382.,115.],[405.,142.],[419.,168.],[432.,205.],[440.,236.],[451.,254.],[454.,282.],[445.,315.],[437.,371.],[428.,449.],[411.,541.],[392.,618.],[130.,618.],[116.,551.],[108.,450.],[98.,360.],[92.,318.]],&out);
+        let matcha_url=cutout(&matcha,"Matcha",&[[166.,265.],[176.,235.],[198.,214.],[226.,202.],[268.,198.],[310.,202.],[341.,219.],[355.,239.],[365.,269.],[370.,290.],[369.,306.],[352.,312.],[342.,365.],[327.,444.],[313.,516.],[308.,529.],[285.,536.],[251.,538.],[219.,534.],[204.,525.],[195.,502.],[186.,444.],[179.,375.],[172.,312.],[166.,303.]],&out);
+        let p=tool("project_create",json!({"title":"Milkshake Minishop × ExoShop","width":720,"height":1280,"fps":24,"background":[24,19,37,255]}))["id"].as_str().unwrap().to_owned();
+        tool("project_settings",json!({"project_id":p,"duration_frames":216}));
+        let port=TcpListener::bind(("127.0.0.1",0)).unwrap().local_addr().unwrap().port();
+        let server=crate::server::EmbeddedServer::start(port).unwrap();
+        let mut app=MotionApp::default();let mut capture=Capture::new(Vec2::new(428.,910.));
+        app.workspace_theme=theme::WorkspaceTheme::Classic;app.theme_mode=theme::ThemeMode::Dark;
+        app.apply_theme(&capture.ctx);
+        app.install_project(&capture.ctx,crate::server::snapshot(crate::server::active_project).unwrap(),None,"Five-agent live production");
+        app.remote.reused_port=Some(port);
+        if let Some(s)=&mut app.editor {s.show_grid=false;s.inspector_open=false;}
+        capture.render(&mut app,false,vec![],None);
+        let done=Arc::new(AtomicBool::new(false));let editing=Arc::new(AtomicBool::new(true));
+        let edit_count=Arc::new(AtomicUsize::new(0));let origin=Instant::now();
+        let mut frame_times=Vec::new();let mut max_visible=0usize;let mut max_layers=0usize;
+        let roles=["Director","Ube artist","Matcha artist","Typography","Editor"];
+        let mut timing_report=None;
+        std::thread::scope(|scope|{
+            let worker_done=done.clone();let worker_editing=editing.clone();let worker_count=edit_count.clone();let p=p.clone();
+            let worker=scope.spawn(move||{
+                let mut agents=roles.iter().enumerate().map(|(i,role)|{
+                    let mut c=Agent::new(port,role,i%2==0);
+                    c.call("presence_join",json!({"name":role,"project_id":p}));c
+                }).collect::<Vec<_>>();
+                let plum=[47,25,76,255];let cream=[255,244,215,255];let mint=[218,240,166,255];let deep=[23,53,47,255];
+                // Work on each shot in chronological order, making scene
+                // layers and product moves individually in the real timeline.
+                gradient(&mut agents[0],&p,"01 / Ube gradient",plum,[112,68,162,255],[0,72]);
+                shape(&mut agents[0],&p,"01 / frosted accent",[181,139,233,100],[0.5,0.59],[0.98,0.46],[0,72]);
+                photo_layer(&mut agents[1],&p,"01 / Original ube cutout",&ube_url,[0.5,0.63],[0.70,0.60],[0,72],-7.);
+                text_layer(&mut agents[3],&p,"01 / Flavor headline","UBE",cream,[0.5,0.19],[0.88,0.15],[0,72],true);
+                text_layer(&mut agents[3],&p,"01 / Flavor description","CREAMY • PURPLE • CHILLED",cream,[0.5,0.30],[0.89,0.045],[0,72],false);
+                agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":72}));nap();
+                gradient(&mut agents[0],&p,"02 / Matcha gradient",deep,[111,148,64,255],[72,144]);
+                shape(&mut agents[0],&p,"02 / frosted accent",[206,242,154,110],[0.5,0.60],[0.96,0.45],[72,144]);
+                photo_layer(&mut agents[2],&p,"02 / Original matcha cutout",&matcha_url,[0.5,0.61],[0.69,0.58],[72,144],7.);
+                text_layer(&mut agents[3],&p,"02 / Flavor headline","MATCHA",mint,[0.5,0.19],[0.92,0.13],[72,144],true);
+                text_layer(&mut agents[3],&p,"02 / Flavor description","EARTHY • CREAMY • COOL",cream,[0.5,0.29],[0.88,0.045],[72,144],false);
+                agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":144}));nap();
+                gradient(&mut agents[0],&p,"03 / Signature gradient",[55,35,81,255],[33,67,53,255],[144,216]);
+                photo_layer(&mut agents[1],&p,"03 / Ube hero",&ube_url,[0.27,0.60],[0.48,0.46],[144,216],-9.);
+                photo_layer(&mut agents[2],&p,"03 / Matcha hero",&matcha_url,[0.73,0.61],[0.45,0.45],[144,216],8.);
+                text_layer(&mut agents[3],&p,"03 / Main title","MILKSHAKE",cream,[0.5,0.23],[0.94,0.12],[144,216],true);
+                text_layer(&mut agents[3],&p,"03 / CTA","CHOOSE YOUR FLAVOR",mint,[0.5,0.88],[0.90,0.06],[144,216],true);
+                // Brand and bottom stripe stay independently editable across
+                // scenes. Split then trim shorter/longer and cut/paste.
+                text_layer(&mut agents[3],&p,"Brand / collaboration","MILKSHAKE MINISHOP × EXOSHOP",cream,[0.5,0.065],[0.94,0.037],[0,216],true);
+                let rule=shape(&mut agents[4],&p,"Timing / brand rule",mint,[0.5,0.10],[0.82,0.006],[0,216]);
+                agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":72}));std::thread::sleep(Duration::from_millis(450));
+                let split=agents[4].call("layer_split",json!({"project_id":p,"layer_id":rule,"frame":72}));
+                let left=split["left"]["id"].as_str().unwrap().to_owned();let middle=split["right"]["id"].as_str().unwrap().to_owned();
+                std::thread::sleep(Duration::from_millis(700));
+                agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":144}));nap();
+                let split2=agents[4].call("layer_split",json!({"project_id":p,"layer_id":middle,"frame":144}));
+                let right=split2["right"]["id"].as_str().unwrap().to_owned();
+                std::thread::sleep(Duration::from_millis(700));
+                agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":120}));nap();
+                let shorter=agents[4].call("layer_trim",json!({"project_id":p,"layer_id":middle,"action":"trim_end","frame":120}));
+                std::thread::sleep(Duration::from_millis(800));
+                let longer=agents[4].call("layer_trim",json!({"project_id":p,"layer_id":middle,"action":"trim_end","frame":144}));
+                std::thread::sleep(Duration::from_millis(700));
+                agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":76}));nap();
+                let cut=agents[4].call("layer_cut",json!({"project_id":p,"layer_ids":[middle],"frame":76}));
+                std::thread::sleep(Duration::from_millis(800));
+                agents[4].call("layer_cut",json!({"project_id":p,"layer_ids":[middle],"frame":72}));
+                std::thread::sleep(Duration::from_millis(700));
+                assert_eq!(shorter["end_frame"],120);assert_eq!(longer["end_frame"],144);
+                // Restore playback start using actual MCP, then let the native
+                // editor play the composition while all five agents remain.
+                agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":0}));nap();
+                worker_count.store(1,Ordering::Release);
+                worker_editing.store(false,Ordering::Release);
+                while !worker_done.load(Ordering::Acquire)&&origin.elapsed()<Duration::from_secs(100){std::thread::sleep(Duration::from_millis(50));}
+                for c in agents{c.leave();}
+                json!({"split_left":left,"split_middle":middle,"split_right":right,"trim_short":shorter,"trim_long":longer,"cut":cut})
+            });
+            let mut playback_start=None;let mut last=Instant::now();
+            loop{
+                let now=Instant::now();app.poll_view(&capture.ctx);
+                if !editing.load(Ordering::Acquire)&&playback_start.is_none(){
+                    if let Some(s)=&mut app.editor{s.seek(0.);s.inspector_open=false;s.toggle_playback();}
+                    playback_start=Some(now);
+                }
+                capture.frame_dt=now.saturating_duration_since(last).as_secs_f32().clamp(0.001,0.2);last=now;
+                let index=frame_times.len()+1;let file=frames.join(format!("frame-{index:04}.jpg"));
+                frame_times.push(origin.elapsed().as_secs_f64());
+                let labels=capture.render(&mut app,false,vec![],Some(&file));
+                max_visible=max_visible.max(roles.iter().filter(|role|labels.iter().any(|(s,_)|s==*role)).count());
+                max_layers=max_layers.max(app.editor.as_ref().map_or(0,|s|s.layers.len()));
+                if playback_start.is_some_and(|t|t.elapsed()>Duration::from_secs(10)) || origin.elapsed()>Duration::from_secs(85){break;}
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            done.store(true,Ordering::Release);
+            timing_report=Some(worker.join().unwrap());
+        });
+        let elapsed=origin.elapsed().as_secs_f64();
+        let mut list=String::new();
+        for (i,t) in frame_times.iter().enumerate(){let duration=frame_times.get(i+1).copied().unwrap_or(elapsed)-t;
+            list.push_str(&format!("file 'frame-{:04}.jpg'\nduration {:.6}\n",i+1,duration.max(0.001)));}
+        list.push_str(&format!("file 'frame-{:04}.jpg'\n",frame_times.len()));
+        std::fs::write(frames.join("frames.ffconcat"),format!("ffconcat version 1.0\n{list}")).unwrap();
+        let snapshot=crate::server::active_project().unwrap();
+        let total=snapshot.metadata["exoalign.editor.layers"].as_array().unwrap().len();
+        assert_eq!(edit_count.load(Ordering::Acquire),1,"Editing did not finish");
+        assert_eq!(max_visible,5);assert!(total>=17);assert!(max_layers>=17);
+        let report=json!({"role_sessions":5,"max_visible_cursors":max_visible,"max_native_layers":max_layers,"saved_layers":total,"actual_timing":timing_report,"frames":frame_times.len(),"wall_clock_seconds":elapsed,"duration_frames":snapshot.duration_frames,"theme":"Classic native mobile","product_assets":"native guided cutouts of exact owner photos"});
+        std::fs::write(out.join("report.json"),report.to_string()).unwrap();println!("PROMO RECORDING {report}");
+        download(&p,"mp4",&out.join("Milkshake-Minishop-x-ExoShop.mp4"));
+        download(&p,"zip",&out.join("Milkshake-Minishop-x-ExoShop-editable.zip"));
         drop(server);
     });
 }

@@ -1440,9 +1440,9 @@ fn rpc_response(request: Value, port: u16, remote: bool, session: Option<&str>) 
             let response = if presence::handles(name) {
                 presence::call(name,args,peer,remote)
             } else {
-                presence::observe(peer,remote,name,args,false);
+                presence::observe(peer,remote,name,args,None);
                 let result=live::run(name,args);
-                if result.is_ok(){presence::observe(peer,remote,name,args,true);}
+                if let Ok(ref value)=result{presence::observe(peer,remote,name,args,Some(value));}
                 result
             };
             let response = if remote {

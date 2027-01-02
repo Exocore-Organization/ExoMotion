@@ -757,7 +757,7 @@ fn workspace_five_agent_milkshake_promo(){
         let id=add(c,p,"text",name,label,color,span);nap();
         let s=span[0] as f32/24.;
         update(c,p,&id,json!({"position":pos,"scale":scale,"text_style":{"face":if bold{"bold"}else{"regular"},"italic":false,"alignment":"center"},
-            "opacity_keyframes":[{"time_sec":s,"value":0.,"curve":{"Cubic":[0.20,0.10,0.20,1.0]}},{"time_sec":s+0.42,"value":1.}]}));nap();id
+            "opacity_keyframes":[{"time_sec":s,"opacity":0.,"curve":{"Cubic":[0.20,0.10,0.20,1.0]}},{"time_sec":s+0.42,"opacity":1.}]}));nap();id
     }
     fn photo_layer(c:&mut Agent,p:&str,name:&str,url:&str,pos:[f32;2],scale:[f32;2],span:[u64;2],tilt:f32)->String{
         let r=c.call("image_add",json!({"project_id":p,"name":name,"data_url":url}));
@@ -768,7 +768,7 @@ fn workspace_five_agent_milkshake_promo(){
         let key=|time:f32,position:[f32;2],size:[f32;2],rotation:f32|json!({"channel":"all","curve":{"Cubic":[0.18,0.72,0.22,1.0]},"time_sec":time,"shape":shape,"position":position,"z":0.,"scale":size,"rotation":rotation,"skew_x":0.,"skew_y":0.,"aspect_lock":false});
         update(c,p,&id,json!({"start_sec":s,"end_sec":e,"position":pos,"scale":scale,"rotation":0.,
             "transform_keyframes":[key(s,[pos[0]+tilt*0.006,pos[1]+0.18],[scale[0]*0.85,scale[1]*0.85],tilt),key(s+0.75,pos,scale,0.),key((e-0.06).max(s+0.76),[pos[0],pos[1]-0.025],scale,0.)],
-            "opacity_keyframes":[{"time_sec":s,"value":0.},{"time_sec":s+0.43,"value":1.}]}));nap();id
+            "opacity_keyframes":[{"time_sec":s,"opacity":0.},{"time_sec":s+0.43,"opacity":1.}]}));nap();id
     }
     fn download(p:&str,format:&str,path:&Path){
         let args=if format=="zip"{json!({"project_id":p,"format":format})}else{json!({"project_id":p,"format":format,"width":720,"chroma":"420"})};
@@ -818,23 +818,23 @@ fn workspace_five_agent_milkshake_promo(){
                 gradient(&mut agents[0],&p,"01 / Ube gradient",plum,[112,68,162,255],[0,72]);
                 shape(&mut agents[0],&p,"01 / frosted accent",[181,139,233,100],[0.5,0.59],[0.98,0.46],[0,72]);
                 photo_layer(&mut agents[1],&p,"01 / Original ube cutout",&ube_url,[0.5,0.63],[0.70,0.60],[0,72],-7.);
-                text_layer(&mut agents[3],&p,"01 / Flavor headline","UBE",cream,[0.5,0.19],[0.88,0.15],[0,72],true);
+                text_layer(&mut agents[3],&p,"01 / Flavor headline","UBE",cream,[0.5,0.19],[2.6,0.32],[0,72],true);
                 text_layer(&mut agents[3],&p,"01 / Flavor description","CREAMY • PURPLE • CHILLED",cream,[0.5,0.30],[0.89,0.045],[0,72],false);
                 agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":72}));nap();
                 gradient(&mut agents[0],&p,"02 / Matcha gradient",deep,[111,148,64,255],[72,144]);
                 shape(&mut agents[0],&p,"02 / frosted accent",[206,242,154,110],[0.5,0.60],[0.96,0.45],[72,144]);
                 photo_layer(&mut agents[2],&p,"02 / Original matcha cutout",&matcha_url,[0.5,0.61],[0.69,0.58],[72,144],7.);
-                text_layer(&mut agents[3],&p,"02 / Flavor headline","MATCHA",mint,[0.5,0.19],[0.92,0.13],[72,144],true);
+                text_layer(&mut agents[3],&p,"02 / Flavor headline","MATCHA",mint,[0.5,0.19],[2.25,0.29],[72,144],true);
                 text_layer(&mut agents[3],&p,"02 / Flavor description","EARTHY • CREAMY • COOL",cream,[0.5,0.29],[0.88,0.045],[72,144],false);
                 agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":144}));nap();
                 gradient(&mut agents[0],&p,"03 / Signature gradient",[55,35,81,255],[33,67,53,255],[144,216]);
                 photo_layer(&mut agents[1],&p,"03 / Ube hero",&ube_url,[0.27,0.60],[0.48,0.46],[144,216],-9.);
                 photo_layer(&mut agents[2],&p,"03 / Matcha hero",&matcha_url,[0.73,0.61],[0.45,0.45],[144,216],8.);
-                text_layer(&mut agents[3],&p,"03 / Main title","MILKSHAKE",cream,[0.5,0.23],[0.94,0.12],[144,216],true);
+                text_layer(&mut agents[3],&p,"03 / Main title","MILKSHAKE",cream,[0.5,0.23],[1.65,0.25],[144,216],true);
                 text_layer(&mut agents[3],&p,"03 / CTA","CHOOSE YOUR FLAVOR",mint,[0.5,0.88],[0.90,0.06],[144,216],true);
                 // Brand and bottom stripe stay independently editable across
                 // scenes. Split then trim shorter/longer and cut/paste.
-                text_layer(&mut agents[3],&p,"Brand / collaboration","MILKSHAKE MINISHOP × EXOSHOP",cream,[0.5,0.065],[0.94,0.037],[0,216],true);
+                text_layer(&mut agents[3],&p,"Brand / collaboration","MILKSHAKE MINISHOP × EXOSHOP",cream,[0.5,0.065],[1.5,0.058],[0,216],true);
                 let rule=shape(&mut agents[4],&p,"Timing / brand rule",mint,[0.5,0.10],[0.82,0.006],[0,216]);
                 agents[4].call("timeline_set_playhead",json!({"project_id":p,"frame":72}));std::thread::sleep(Duration::from_millis(450));
                 let split=agents[4].call("layer_split",json!({"project_id":p,"layer_id":rule,"frame":72}));

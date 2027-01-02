@@ -789,7 +789,7 @@ fn workspace_five_agent_milkshake_promo(){
         // cutouts. No external asset download or baked banner.
         let ube_url=cutout(&ube,"Ube", &[[90.,280.],[104.,243.],[118.,218.],[127.,191.],[153.,174.],[149.,143.],[135.,31.],[133.,25.],[171.,18.],[182.,68.],[197.,160.],[219.,128.],[236.,101.],[248.,87.],[258.,69.],[281.,58.],[299.,56.],[319.,66.],[340.,77.],[357.,94.],[382.,115.],[405.,142.],[419.,168.],[432.,205.],[440.,236.],[451.,254.],[454.,282.],[445.,315.],[437.,371.],[428.,449.],[411.,541.],[392.,618.],[130.,618.],[116.,551.],[108.,450.],[98.,360.],[92.,318.]],&out);
         let matcha_url=cutout(&matcha,"Matcha",&[[166.,265.],[176.,235.],[198.,214.],[226.,202.],[268.,198.],[310.,202.],[341.,219.],[355.,239.],[365.,269.],[370.,290.],[369.,306.],[352.,312.],[342.,365.],[327.,444.],[313.,516.],[308.,529.],[285.,536.],[251.,538.],[219.,534.],[204.,525.],[195.,502.],[186.,444.],[179.,375.],[172.,312.],[166.,303.]],&out);
-        let p=tool("project_create",json!({"title":"Milkshake Minishop × ExoShop","width":720,"height":1280,"fps":24,"background":[24,19,37,255]}))["id"].as_str().unwrap().to_owned();
+        let p=tool("project_create",json!({"title":"Milkshake Minishop × ExoShop","width":720,"height":1280,"fps":24}))["id"].as_str().unwrap().to_owned();
         tool("project_settings",json!({"project_id":p,"duration_frames":216}));
         let port=TcpListener::bind(("127.0.0.1",0)).unwrap().local_addr().unwrap().port();
         let server=crate::server::EmbeddedServer::start(port).unwrap();

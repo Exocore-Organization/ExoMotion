@@ -1063,3 +1063,141 @@ fn workspace_editor_fox_native_capture(){
         socket.close(None).unwrap();drop(server);
     });
 }
+
+/// Separate visual proof: real local HTTP and WebSocket MCP sessions create
+/// and modify a saved native 3D project. Open the actual Studio on each new
+/// saved revision (its existing draft guard deliberately defers other writes).
+/// No production code or private art is added by this QA recording.
+#[test]
+fn workspace_editor_fox_3d_native_capture() {
+    let Some(out)=std::env::var_os("EXO_FOX_3D_CAPTURE").map(PathBuf::from) else{return;};
+    std::fs::create_dir_all(&out).unwrap();
+    crate::server::with_temporary_library(||{
+        use std::{io::{Read,Write},net::{TcpListener,TcpStream},time::{Duration,Instant}};
+        use tungstenite::Message;
+        let port=TcpListener::bind(("127.0.0.1",0)).unwrap().local_addr().unwrap().port();
+        let server=crate::server::EmbeddedServer::start(port).unwrap();
+        let stream=TcpStream::connect(("127.0.0.1",port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        let (mut socket,_)=tungstenite::client(format!("ws://127.0.0.1:{port}/mcp/ws"),stream).unwrap();
+        let init=json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","clientInfo":{"name":"Native 3D QA","version":"test"}}});
+        socket.send(Message::Text(init.to_string().into())).unwrap();
+        let _:Value=serde_json::from_str(socket.read().unwrap().into_text().unwrap().as_str()).unwrap();
+        let http=|body:&str,session:&str|{
+            let mut stream=TcpStream::connect(("127.0.0.1",port)).unwrap();stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+            write!(stream,"POST /mcp HTTP/1.1\r\nHost: localhost:{port}\r\nContent-Type: application/json\r\n{session}Content-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+            let mut text=String::new();stream.read_to_string(&mut text).unwrap();text
+        };
+        let http_init=http(&init.to_string(),"");
+        let header=http_init.lines().find(|l|l.starts_with("Mcp-Session-Id: ")).unwrap();
+        let session=format!("{header}\r\n");
+        let mut serial=2u64;
+        let mut rpc=|ws:bool,name:&str,args:Value|{
+            let req=json!({"jsonrpc":"2.0","id":serial,"method":"tools/call","params":{"name":name,"arguments":args}});
+            serial+=1;
+            let data=if ws{
+                socket.send(Message::Text(req.to_string().into())).unwrap();
+                socket.read().unwrap().into_text().unwrap().to_string()
+            }else{http(&req.to_string(),&session).split_once("\r\n\r\n").unwrap().1.to_owned()};
+            let response:Value=serde_json::from_str(&data).unwrap();
+            assert_eq!(response["result"]["isError"],false,"{name}: {response}");
+            response["result"]["structuredContent"].clone()
+        };
+        let p=rpc(true,"project_create",json!({"title":"Kitsu 3D Park","width":540,"height":540,"fps":30}));
+        let project=p["id"].as_str().unwrap().to_owned();
+        rpc(true,"presence_join",json!({"project_id":project,"name":"Scene artist · WS"}));
+        rpc(false,"presence_join",json!({"project_id":project,"name":"Camera · HTTP"}));
+        rpc(true,"pet_update",json!({"project_id":project,"phase":"editing","message":"Building the native park"}));
+        let built=rpc(true,"scene3d_build",json!({"project_id":project,"preset":"park","name":"Kitsu Park","end_frame":120,"actions":[{"op":"camera","frame":0,"rotation":[-15,20,0],"lens":55}]}));
+        assert_eq!(built["committed"],true);
+        let layer=built["layer_id"].as_str().unwrap().to_owned();
+        let first_triangles=built["stats"]["triangles"].as_u64().unwrap();
+
+        crate::server::pet::set_visible(true).unwrap();
+        crate::server::presence::set_visible(true).unwrap();
+        let mut app=MotionApp::default();
+        let mut capture=Capture::new(Vec2::new(390.,844.));
+        app.workspace_theme=theme::WorkspaceTheme::Exocore;app.theme_mode=theme::ThemeMode::Dark;
+        app.apply_theme(&capture.ctx);
+        app.page=ProjectPage::Editor;
+        app.project_name="Kitsu 3D Park".into();
+        // Refresh only clean, read-only Studio snapshots; the product's current
+        // Studio protects open local drafts from being overwritten by MCP.
+        let open=|app:&mut MotionApp|{
+            let (p,_)=crate::server::snapshot(crate::server::active_project).unwrap();
+            let mut state=EditorState::new(p,None);
+            state.select_siblings(vec![layer.clone()]).unwrap();
+            crate::spatial::edit(&mut state);
+            assert!(state.studio.is_some(),"native Studio did not open");
+            app.editor=Some(state);
+        };
+        open(&mut app);
+        capture.render(&mut app,false,vec![],None);
+        capture.render(&mut app,false,vec![],None);
+        capture.deferred=Some(Vec::new());capture.frame_dt=1./30.;
+        let start=Instant::now();let mut frame=0usize;let mut timings=Vec::new();
+        let mut shots=Vec::new();
+        let mut triangles=first_triangles;
+        for phase in 0..4 {
+            match phase {
+                0=>{rpc(true,"pet_update",json!({"project_id":project,"phase":"editing","message":"Park geometry created"}));},
+                1=>{
+                    let result=rpc(false,"scene3d_build",json!({"project_id":project,"layer_id":layer,"preset":"bench","asset_name":"Garden bench","position":[0.35,0.0,0.22],"scale":0.65}));
+                    assert_eq!(result["committed"],true);
+                    let n=result["stats"]["triangles"].as_u64().unwrap();assert!(n>triangles);triangles=n;
+                    open(&mut app);
+                    rpc(false,"pet_update",json!({"project_id":project,"phase":"editing","message":"Added editable garden bench"}));
+                },
+                2=>{
+                    let result=rpc(true,"scene3d_build",json!({"project_id":project,"layer_id":layer,"preset":"tree","asset_name":"New shade tree","position":[-0.35,0.0,-0.18],"scale":0.5}));
+                    assert_eq!(result["committed"],true);
+                    let n=result["stats"]["triangles"].as_u64().unwrap();assert!(n>triangles);triangles=n;
+                    open(&mut app);
+                    rpc(true,"pet_update",json!({"project_id":project,"phase":"idea","message":"Added a second shade tree"}));
+                },
+                _=>{
+                    let result=rpc(false,"scene3d_edit",json!({"project_id":project,"layer_id":layer,"actions":[{"op":"camera","frame":0,"rotation":[-25,-25,0],"lens":55}]}));
+                    assert_eq!(result["committed"],true);
+                    open(&mut app);
+                    let checked=rpc(true,"scene3d_get",json!({"project_id":project,"layer_id":layer,"frame":0}));
+                    assert_eq!(checked["stats"]["triangles"],triangles);
+                    rpc(false,"pet_update",json!({"project_id":project,"phase":"done","message":"Verified native 3D scene"}));
+                }
+            }
+            // The two pointers are actual MCP presence clients, not simulated
+            // overlays. Both are visible while the real native Studio is open.
+            for j in 0..36 {
+                if j%9==0 {
+                    let x=if j%18==0{0.25}else{0.48};
+                    rpc(true,"presence_move",json!({"project_id":project,"x":x,"y":0.36+(phase as f32)*0.025,"action":"Checking geometry"}));
+                    rpc(false,"presence_move",json!({"project_id":project,"x":0.75-x*0.25,"y":0.60-(phase as f32)*0.035,"action":"Camera review"}));
+                }
+                let time=Instant::now();
+                let path=out.join(format!("studio-frame-{frame:04}.jpg"));
+                let labels=capture.render(&mut app,false,vec![],Some(&path));
+                assert!(app.editor.as_ref().unwrap().studio.is_some());
+                if j==30 {
+                    assert!(labels.iter().any(|(s,_)|s=="Scene artist · WS"),"WS cursor not visible in Studio");
+                    assert!(labels.iter().any(|(s,_)|s=="Camera · HTTP"),"HTTP cursor not visible in Studio");
+                    assert!(labels.iter().any(|(s,_)|s.starts_with("FOX · ")),"Kitsu missing from Studio");
+                    shots.push((path,out.join(format!("studio-proof-{phase}.jpg"))));
+                }
+                timings.push(start.elapsed().as_secs_f64());frame+=1;
+                std::thread::sleep(Duration::from_millis(33).saturating_sub(time.elapsed()));
+            }
+        }
+        capture.flush_deferred();
+        for (from,to) in shots{std::fs::copy(from,to).unwrap();}
+        let mut list=String::from("ffconcat version 1.0\n");
+        for i in 0..frame {
+            let dt=if i+1<frame{timings[i+1]-timings[i]}else{1./30.};
+            list.push_str(&format!("file 'studio-frame-{i:04}.jpg'\nduration {:.6}\n",dt.max(0.001)));
+        }
+        list.push_str(&format!("file 'studio-frame-{:04}.jpg'\n",frame-1));
+        std::fs::write(out.join("studio-frames.ffconcat"),list).unwrap();
+        let report=json!({"native_ui_frames":frame,"captured_seconds":timings.last().unwrap()-timings[0],"first_triangles":first_triangles,"final_triangles":triangles,"clients":["HTTP","WebSocket"],"studio_open_each_stage":true,"studio_refresh":"reopen clean saved scene after MCP edits; no live replacement of open drafts"});
+        std::fs::write(out.join("studio-report.json"),report.to_string()).unwrap();
+        println!("3D STUDIO RECORDING {report}");
+        drop(rpc);socket.close(None).unwrap();drop(server);
+    });
+}

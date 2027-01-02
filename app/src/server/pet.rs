@@ -19,6 +19,8 @@ struct Event {
     text: String,
     at: Instant,
     active: bool,
+    reported: bool,
+    readback: bool,
     ttl: Duration,
 }
 static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -32,11 +34,24 @@ fn prune(events: &mut Vec<Event>) {
 fn push(event: Event) {
     if let Ok(mut events) = EVENTS.lock() {
         prune(&mut events);
+        let same_scope=|e:&Event|e.owner==event.owner&&e.remote==event.remote&&e.project==event.project;
+        let same_project=|e:&Event|!event.project.is_empty()&&e.project==event.project;
         if !event.active {
-            events.retain(|e| e.active || e.owner != event.owner || e.remote != event.remote);
+            // Explicit task reports and ordinary step results have separate
+            // lifetimes, scoped to project and session.
+            events.retain(|e| e.active || !same_scope(e) || e.reported!=event.reported || e.readback!=event.readback);
+            if (event.phase=="error"&&!event.reported) ||
+                (event.reported&&!matches!(event.phase,"done"|"error"|"sleeping")) {
+                events.retain(|e| !((same_scope(e)||same_project(e))&&e.reported&&matches!(e.phase,"done"|"error")));
+            }
+        } else if !event.readback {
+            // A real new write starts work again. Readback/preview cannot
+            // erase a verified agent-reported completion.
+            events.retain(|e| !((same_scope(e)||same_project(e))&&e.reported&&matches!(e.phase,"done"|"error")));
         }
         if events.len() >= MAX_EVENTS {
-            if let Some(i) = events.iter().position(|e| !e.active) {
+            if let Some(i) = events.iter().position(|e| !e.active&&!e.reported)
+                .or_else(||events.iter().position(|e| !e.active)) {
                 events.remove(i);
             } else {
                 return;
@@ -70,6 +85,15 @@ fn phase_for(name: &str) -> Option<(&'static str, &'static str)> {
 fn scope(args: &Value) -> String {
     args["project_id"].as_str().filter(|s| s.len() <= 128).unwrap_or("").to_owned()
 }
+fn active_scope(args:&Value)->String{
+    let id=scope(args);
+    if id.is_empty(){live::presence_project().filter(|s|s.len()<=128).unwrap_or_default()}else{id}
+}
+fn is_readback(name:&str)->bool{
+    name.ends_with("_get")||name.ends_with("_list")||name.ends_with("_status")||
+        name.contains("preview")||name.contains("inspect")||name.ends_with("_review")||
+        matches!(name,"project_contact_sheet"|"skill_read"|"editor_view"|"layer_locate")
+}
 fn owner(peer: Option<&str>, remote: bool) -> String {
     peer.filter(|s| presence::exists(s, remote)).unwrap_or("stateless").to_owned()
 }
@@ -78,8 +102,8 @@ pub(super) struct Operation { id: u64, done: bool }
 pub(super) fn begin(name: &str, args: &Value, peer: Option<&str>, remote: bool) -> Option<Operation> {
     let (phase, label) = phase_for(name)?;
     let id = ID.fetch_add(1, Ordering::Relaxed);
-    push(Event { id, owner: owner(peer,remote), remote, project: scope(args), phase, text: label.into(),
-        at: Instant::now(), active: true, ttl: ACTIVE_TTL });
+    push(Event { id, owner: owner(peer,remote), remote, project: active_scope(args), phase, text: label.into(),
+        at: Instant::now(), active: true, reported:false,readback:is_readback(name), ttl: ACTIVE_TTL });
     Some(Operation { id, done: false })
 }
 impl Operation {
@@ -132,8 +156,8 @@ pub(super) fn tools() -> Vec<Value> {
     ]
 }
 pub(super) fn call(name: &str, args: &Value, peer: Option<&str>, remote: bool) -> Result<Value,String> {
-    let project=scope(args);
-    if name=="pet_status" { return Ok(snapshot(Some(&project))); }
+    if name=="pet_status" { return Ok(snapshot(Some(&scope(args)))); }
+    let project=active_scope(args);
     let peer=args["presence_token"].as_str().or(peer);
     if peer.is_some_and(|p| !presence::exists(p, remote)) {
         return Err("Unknown MCP session; initialize or use your own presence token".into());
@@ -158,8 +182,8 @@ pub(super) fn call(name: &str, args: &Value, peer: Option<&str>, remote: bool) -
         // Explicit text is marked as an agent report, never a verified conclusion.
         format!("Agent: {}",message.trim())
     };
-    let ttl=if matches!(phase,"done"|"error"|"sleeping"){Duration::from_secs(12)}else{MESSAGE_TTL};
-    push(Event {id:ID.fetch_add(1,Ordering::Relaxed),owner:owner(peer,remote),remote,project:project.clone(),phase,text,at:Instant::now(),active:false,ttl});
+    let ttl=match phase{"done"=>Duration::from_secs(60),"error"=>Duration::from_secs(30),"sleeping"=>Duration::from_secs(12),_=>MESSAGE_TTL};
+    push(Event {id:ID.fetch_add(1,Ordering::Relaxed),owner:owner(peer,remote),remote,project:project.clone(),phase,text,at:Instant::now(),active:false,reported:true,readback:false,ttl});
     Ok(snapshot(Some(&project)))
 }
 pub(crate) fn snapshot(project: Option<&str>) -> Value {
@@ -167,10 +191,15 @@ pub(crate) fn snapshot(project: Option<&str>) -> Value {
     prune(&mut events);
     let matching=|e:&&Event|project.is_none_or(|id|id.is_empty()||e.project.is_empty()||e.project==id);
     let count=events.iter().filter(matching).filter(|e|e.active).count();
-    let latest=events.iter().filter(matching).filter(|e|e.active).max_by_key(|e|e.id)
+    let newer_work=events.iter().filter(matching)
+        .filter(|e|!e.readback&&!matches!(e.phase,"sleeping"|"done"|"error"))
+        .map(|e|e.id).max().unwrap_or(0);
+    let latest=events.iter().filter(matching).filter(|e|e.active&&!e.readback).max_by_key(|e|e.id)
+        .or_else(||events.iter().filter(matching).filter(|e|e.reported&&matches!(e.phase,"done"|"error")&&e.id>=newer_work).max_by_key(|e|e.id))
+        .or_else(||events.iter().filter(matching).filter(|e|e.active).max_by_key(|e|e.id))
         .or_else(||events.iter().filter(matching).max_by_key(|e|e.id));
     match latest {
-        Some(e)=>json!({"id":e.id,"phase":e.phase,"message":e.text,"active":count,"reported":!e.active && (e.text.starts_with("Agent:")||e.phase=="done")}),
+        Some(e)=>json!({"id":e.id,"phase":e.phase,"message":e.text,"active":count,"reported":e.reported}),
         None=>idle()
     }
 }
@@ -384,6 +413,22 @@ mod tests{
         let done=call("pet_update",&json!({"phase":"done","message":"Verified export","project_id":"fox-qa"}),None,false).unwrap();
         assert_eq!(done["phase"],"done");
         assert_eq!(done["reported"],true);
+        // Verify and read back the same project without consuming its task report.
+        let read=begin("project_get",&p,None,false).unwrap();
+        assert_eq!(snapshot(Some("fox-qa"))["phase"],"done");
+        read.finish(true);
+        assert_eq!(snapshot(Some("fox-qa"))["phase"],"done");
+        let other=json!({"project_id":"second-project"});
+        begin("layer_add",&other,None,false).unwrap().finish(true);
+        assert_eq!(snapshot(Some("fox-qa"))["phase"],"done");
+        assert_eq!(snapshot(Some("second-project"))["phase"],"editing");
+        let fresh=begin("layer_add",&p,None,false).unwrap();
+        assert_eq!(snapshot(Some("fox-qa"))["phase"],"editing");
+        fresh.finish(true);
+        assert_eq!(snapshot(Some("fox-qa"))["phase"],"editing");
+        call("pet_update",&json!({"phase":"done","project_id":"fox-qa"}),None,false).unwrap();
+        begin("project_get",&p,None,false).unwrap().finish(false);
+        assert_eq!(snapshot(Some("fox-qa"))["phase"],"error");
         assert!(call("pet_update",&json!({"phase":"coding","message":"https://example.com"}),None,false).is_err());
         let poses=["sleeping","thinking","idea","coding","watching","done"];
         for phase in poses {

@@ -83,3 +83,15 @@ HTTP/HTTPS MCP session header, or pass the private token as
 `params._meta.exomotionPresence` for stateless HTTP. Call `presence_leave`
 when finished. Presence is only a viewer overlay, not mouse input, editing,
 or exported media.
+
+
+## Fox companion progress
+
+If `pet_update` is available, send a short truthful report at meaningful task
+milestones, with the active project ID. Start with `thinking` or `idea`, then
+`editing`, `coding` or `rendering` when applicable. Report `done` only after
+checking the actual requested result; a successful individual tool call is not
+whole-task completion. Use `error` if blocked. Keep status text concise and
+never include keys, links, project content or personal details. The fox also
+reacts to actual editor requests automatically. No MCP tool can enable a local
+floating overlay permission.

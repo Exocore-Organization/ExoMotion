@@ -552,7 +552,7 @@ done, error, sleeping), optionally supplying the active project ID. Example:
 {"name":"pet_update","arguments":{"phase":"thinking","message":"Reviewing the existing layers"}}
 ```
 
-After verifying the requested work, report `done`. A successful individual
+After verifying the requested work, report `done`. Completion remains visible for one minute, including during follow-up readback and after a client disconnects. New work in the same project replaces the completion report. A successful individual
 tool is not task completion. `pet_status` reads the aggregate state; no raw
 arguments, result contents, credentials or session tokens are exposed. The
 fox sleeps after inactivity, wakes for real work, and watches local editing.

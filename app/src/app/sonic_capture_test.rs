@@ -991,7 +991,7 @@ fn workspace_editor_fox_native_capture(){
             let mut frame_number=0;
             for (index,(phase,message,label)) in states.into_iter().enumerate(){
                 let rpc=json!({"jsonrpc":"2.0","id":2+index,"method":"tools/call","params":{"name":"pet_update","arguments":{"project_id":project,"phase":phase,"message":message}}});
-                let response=if index%2==0{
+                let response=if index%2==0||phase=="sleeping"{
                     socket.send(Message::Text(rpc.to_string().into())).unwrap();
                     socket.read().unwrap().into_text().unwrap().to_string()
                 }else{http(&rpc.to_string(),&session).split_once("\r\n\r\n").unwrap().1.to_owned()};

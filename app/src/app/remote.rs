@@ -236,7 +236,7 @@ impl MotionApp {
         // return immediately, so leave the 750 ms fallback deadline in place.
         if !reply.is_null() {
             self.remote.next = Some(
-                Instant::now() + Duration::from_millis(if reply["wake"] == true { 0 } else { 90 }),
+                Instant::now() + Duration::from_millis(if reply["wake"] == true || reply.get("presence").is_some() { 0 } else { 90 }),
             );
         }
         if let Some(value)=reply.get("presence"){

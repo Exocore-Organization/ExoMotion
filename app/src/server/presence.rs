@@ -635,27 +635,63 @@ fn anchor_tip(anchor: &Anchor, tracks: &Tracks) -> Option<(Pos2, bool)> {
 }
 #[derive(Clone, Copy)]
 struct PointerMotion {
-    from: Pos2,
-    to: Pos2,
+    points: [Pos2; 6],
     started: Instant,
+    duration: Duration,
 }
 impl PointerMotion {
-    fn at(self, now: Instant) -> Pos2 {
-        let t = (now.saturating_duration_since(self.started).as_secs_f32() / SLIDE.as_secs_f32())
-            .clamp(0., 1.);
-        let t = t * t * (3. - 2. * t);
-        let delta = self.to - self.from;
+    fn new(from: Pos2, to: Pos2, now: Instant, velocity: Vec2) -> Self {
+        let delta = to - from;
         let distance = delta.length();
+        // Near targets settle quickly; long cross-screen moves have enough
+        // time to read but no fixed 420 ms latency on every tool call.
+        let duration = Duration::from_secs_f32((0.105 + distance * 0.00042).clamp(0.115, 0.285));
         let normal = if distance > 1. {
             Vec2::new(-delta.y, delta.x) / distance
         } else {
             Vec2::ZERO
         };
-        let control = self.from + delta * 0.52 + normal * (distance * 0.20).min(46.);
-        // Quadratic Bezier along a curved path with smooth acceleration/deceleration.
-        let a = self.from + (control - self.from) * t;
-        let b = control + (self.to - control) * t;
-        a + (b - a) * t
+        let bend = normal * (distance * 0.16).min(36.);
+        // Quintic Bezier: carry the previous screen-space velocity on
+        // retargets, follow a curve and settle at exactly the target.
+        let limit = distance * 2.5 / duration.as_secs_f32();
+        let velocity = if velocity.length() > limit && limit > 0. {
+            velocity.normalized() * limit
+        } else if distance <= 1. { Vec2::ZERO } else { velocity };
+        Self {
+            points: [
+                from,
+                from + velocity * (duration.as_secs_f32() / 5.),
+                from + delta * 0.30 + bend,
+                from + delta * 0.72 + bend,
+                to,
+                to,
+            ],
+            started: now, duration,
+        }
+    }
+    fn fraction(self, now: Instant) -> f32 {
+        (now.saturating_duration_since(self.started).as_secs_f32() / self.duration.as_secs_f32()).clamp(0., 1.)
+    }
+    fn destination(self) -> Pos2 { self.points[5] }
+    fn at(self, now: Instant) -> Pos2 {
+        let t = self.fraction(now);
+        let mut p = self.points;
+        for n in (1..6).rev() {
+            for i in 0..n { p[i] = p[i] + (p[i+1] - p[i]) * t; }
+        }
+        p[0]
+    }
+    fn velocity(self, now: Instant) -> Vec2 {
+        let t = self.fraction(now);
+        let mut v = std::array::from_fn::<_, 5, _>(|i| (self.points[i+1] - self.points[i]) * (5. / self.duration.as_secs_f32()));
+        for n in (1..5).rev() {
+            for i in 0..n { v[i] = v[i] + (v[i+1] - v[i]) * t; }
+        }
+        v[0]
+    }
+    fn moving(self, now: Instant) -> bool {
+        self.points[0].distance(self.destination()) > 1. && self.fraction(now) < 1.
     }
 }
 
@@ -727,24 +763,16 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
             dest.x.clamp(rect.left() + 5., rect.right() - 22.),
             dest.y.clamp(rect.top() + 5., rect.bottom() - 22.),
         );
-        let motion = motions.entry(p.id).or_insert(PointerMotion {
-            from: dest,
-            to: dest,
-            started: now,
-        });
-        if (motion.to - dest).length() > 1. {
-            *motion = PointerMotion {
-                from: motion.at(now),
-                to: dest,
-                started: now,
-            };
+        let motion = motions.entry(p.id).or_insert_with(|| PointerMotion::new(dest, dest, now, Vec2::ZERO));
+        if motion.destination().distance(dest) > 1. {
+            *motion = PointerMotion::new(motion.at(now), dest, now, motion.velocity(now));
         }
         let raw = motion.at(now);
         let tip = Pos2::new(
             raw.x.clamp(rect.left() + 5., rect.right() - 22.),
             raw.y.clamp(rect.top() + 5., rect.bottom() - 22.),
         );
-        moving |= now.saturating_duration_since(motion.started) < SLIDE;
+        moving |= motion.moving(now);
         // Exact anchored tip has a small colored halo at a trim/split target.
         if target.is_some() && onscreen && p.anchor.as_ref().is_some_and(|a| a.kind != "center") {
             painter.circle_stroke(dest, 5., Stroke::new(1.3, color));
@@ -814,7 +842,9 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
     ctx.data_mut(|d| d.insert_temp(motion_key, motions));
     // Smooth screen-space paths across layout and target changes.
     if moving {
-        ctx.request_repaint_after(Duration::from_millis(16));
+        // Present on the next compositor/vsync frame, rather than
+        // imposing a 16 ms *extra* timer that limits high-refresh displays.
+        ctx.request_repaint();
     } else {
         ctx.request_repaint_after(Duration::from_secs(1));
     }
@@ -858,14 +888,31 @@ mod tests {
             ),
             Some((Pos2::new(80., 112.), false))
         );
-        let motion = PointerMotion {
-            from: Pos2::new(100., 100.),
-            to: Pos2::new(300., 100.),
-            started: now,
-        };
-        let middle = motion.at(now + SLIDE / 2);
+        let motion = PointerMotion::new(Pos2::new(100., 100.), Pos2::new(300., 100.), now, Vec2::ZERO);
+        let middle = motion.at(now + motion.duration / 2);
         assert!((middle.y - 100.).abs() > 10.);
-        assert_eq!(motion.at(now + SLIDE), motion.to);
+        assert_eq!(motion.at(now + motion.duration), motion.destination());
+        assert!(motion.duration < Duration::from_millis(220));
+        for hz in [60., 120.] {
+            let dt = Duration::from_secs_f64(1. / hz);
+            let mut last = motion.at(now);
+            let mut samples = 0;
+            let mut t = dt;
+            while t < motion.duration {
+                let p = motion.at(now + t);
+                assert!(p.distance(last) < 60., "{hz} Hz discontinuity");
+                assert!(p.is_finite());
+                last = p; samples += 1; t += dt;
+            }
+            assert!(samples >= (motion.duration.as_secs_f64() * hz).floor() as usize - 1);
+        }
+        let retarget_t = now + motion.duration / 2;
+        let v = motion.velocity(retarget_t);
+        let q = motion.at(retarget_t);
+        let next = PointerMotion::new(q, Pos2::new(360., 200.), retarget_t, v);
+        assert_eq!(next.at(retarget_t), q);
+        assert!((next.velocity(retarget_t) - v).length() < 0.1);
+        assert_eq!(next.at(retarget_t + next.duration), next.destination());
     }
 
     #[test]

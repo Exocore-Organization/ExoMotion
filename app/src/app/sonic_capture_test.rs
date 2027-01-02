@@ -11,15 +11,16 @@ struct Capture {
     textures: HashMap<egui::TextureId, Arc<egui::ColorImage>>,
     clock: f64,
     frame_dt:f32,
+    deferred: Option<Vec<(PathBuf, Vec<egui::ClippedPrimitive>, exomotion_raster::Textures)>>,
 }
 impl Capture {
     fn new(size: Vec2) -> Self {
         let ctx=egui::Context::default();
         if size.x<500. {ctx.set_os(egui::os::OperatingSystem::Android);}
-        Self {ctx,size,textures:HashMap::new(),clock:0.,frame_dt:0.016}
+        Self {ctx,size,textures:HashMap::new(),clock:0.,frame_dt:0.016,deferred:None}
     }
     fn render(&mut self, app:&mut MotionApp, home:bool, events:Vec<egui::Event>, path:Option<&Path>) -> Vec<(String,egui::Pos2)> {
-        self.clock += 0.12;
+        self.clock += if self.deferred.is_some() { self.frame_dt as f64 } else { 0.12 };
         let screen=egui::Rect::from_min_size(egui::Pos2::ZERO,self.size);
         let out=self.ctx.run_ui(egui::RawInput {screen_rect:Some(screen),time:Some(self.clock),events,..Default::default()}, |ui| {
             if home {app.home_ui(ui,&self.ctx)} else {app.editor_ui(ui,&self.ctx,self.frame_dt)}
@@ -43,14 +44,31 @@ impl Capture {
         }
         if let Some(path)=path {
             let meshes=self.ctx.tessellate(out.shapes.clone(),out.pixels_per_point);
-            let mut pixels=RgbaImage::new(self.size.x as u32,self.size.y as u32);
-            exomotion_raster::compose(&mut pixels,[0,0,0,255],&meshes,&self.textures).unwrap();
-            image::DynamicImage::ImageRgba8(pixels).to_rgb8().save(path).unwrap();
-            println!("Native capture saved: {}",path.display());
+            if let Some(frames) = &mut self.deferred {
+                // Capture actual egui meshes and immutable texture snapshots at
+                // the UI cadence. Rasterizing JPEGs inline throttles the capture
+                // to only a few FPS; do that work afterwards, without inventing
+                // or interpolating cursor coordinates.
+                frames.push((path.to_owned(), meshes, self.textures.clone()));
+            } else {
+                let mut pixels=RgbaImage::new(self.size.x as u32,self.size.y as u32);
+                exomotion_raster::compose(&mut pixels,[0,0,0,255],&meshes,&self.textures).unwrap();
+                image::DynamicImage::ImageRgba8(pixels).to_rgb8().save(path).unwrap();
+                println!("Native capture saved: {}",path.display());
+            }
         }
         for id in &out.textures_delta.free {self.textures.remove(id);}
         out.drop_without_applying_deltas();
         labels
+    }
+    fn flush_deferred(&mut self) {
+        let Some(frames)=self.deferred.take() else { return; };
+        let size=self.size;
+        for (path,meshes,textures) in frames {
+            let mut pixels=RgbaImage::new(size.x as u32,size.y as u32);
+            exomotion_raster::compose(&mut pixels,[0,0,0,255],&meshes,&textures).unwrap();
+            image::DynamicImage::ImageRgba8(pixels).to_rgb8().save(path).unwrap();
+        }
     }
     fn await_label(&mut self, app:&mut MotionApp, label:&str)->egui::Pos2 {
         for _ in 0..240 {
@@ -569,14 +587,15 @@ fn workspace_live_multi_agent_recording() {
         assert_eq!(initial["isError"],false);
         let project=initial["structuredContent"]["id"].as_str().unwrap().to_owned();
         let state=crate::server::snapshot(crate::server::active_project).unwrap();
+        let smooth=std::env::var_os("EXO_SMOOTH_CAPTURE").is_some();
         let mut app=MotionApp::default();let mut capture=Capture::new(Vec2::new(428.,910.));
-        app.workspace_theme=theme::WorkspaceTheme::Exocore;app.theme_mode=theme::ThemeMode::Dark;
+        app.workspace_theme=if smooth {theme::WorkspaceTheme::Classic}else{theme::WorkspaceTheme::Exocore};app.theme_mode=theme::ThemeMode::Dark;
         app.apply_theme(&capture.ctx);
         app.install_project(&capture.ctx,state,None,"Live collaborative edit");
         app.remote.reused_port=Some(port);
-        crate::mobile::select_exocore_view(&capture.ctx,app.editor.as_mut().unwrap(),crate::mobile::ExocoreView::Timeline);
+        if !smooth {crate::mobile::select_exocore_view(&capture.ctx,app.editor.as_mut().unwrap(),crate::mobile::ExocoreView::Timeline);}
         capture.render(&mut app,false,vec![],None);
-        let roles=[
+        let all_roles=[
             ("Director","shape","Midnight base","",[0.5,0.5],[1.,1.],[24,35,53,255]),
             ("Colorist","shape","Horizon","",[0.5,0.19],[0.82,0.025],[70,225,174,255]),
             ("Title","text","Heading","EXOMOTION",[0.5,0.39],[0.82,0.22],[241,247,255,255]),
@@ -590,10 +609,13 @@ fn workspace_live_multi_agent_recording() {
             ("Timing","shape","Segment B","",[0.50,0.69],[0.12,0.024],[96,165,250,255]),
             ("Producer","shape","Segment C","",[0.73,0.69],[0.12,0.024],[238,122,183,255]),
         ];
+        let roles=&all_roles[..if smooth {5}else{12}];
+        let expected=roles.len()*3-1;
+        if smooth {capture.deferred=Some(Vec::new());}
         let done=Arc::new(AtomicBool::new(false));let joined=Arc::new(AtomicUsize::new(0));let commits=Arc::new(AtomicUsize::new(0));
         let origin=Instant::now(); let mut frame_times=Vec::new();let mut max_visible=0;let mut max_layers=0;
         std::thread::scope(|scope|{
-            for (index,(role,kind,label,text,pos,scale,color)) in roles.into_iter().enumerate(){
+            for (index,(role,kind,label,text,pos,scale,color)) in roles.iter().copied().enumerate(){
                 let done=done.clone();let joined=joined.clone();let commits=commits.clone();let project=project.clone();
                 scope.spawn(move||{
                     let mut client=Agent::new(port,role,index%2==0);
@@ -618,13 +640,29 @@ fn workspace_live_multi_agent_recording() {
                         client.call("layer_update",json!({"project_id":project,"layer_id":id,"properties":{"position":[pos[0]+shift,pos[1]]}}));
                         commits.fetch_add(1,Ordering::Relaxed);
                     }
+                    if smooth {
+                        // Actual MCP cursor moves in rapid succession exercise
+                        // velocity-preserving retargets, not fake recorded motion.
+                        for j in 0..8 {
+                            let x=0.18+0.12*((index+j)%5) as f32;
+                            let y=0.26+0.105*((index+2*j)%5) as f32;
+                            client.call("presence_move",json!({"project_id":project,"x":x,"y":y,"action":"Refining layout"}));
+                            std::thread::sleep(Duration::from_millis(90));
+                        }
+                    }
                     while !done.load(Ordering::Acquire) && origin.elapsed()<Duration::from_secs(22){std::thread::sleep(Duration::from_millis(50));}
                     client.leave();
                 });
             }
             // Real application poll function: handles server wake/bridge
             // replies, fetches actual saved project, and refreshes native UI.
-            while origin.elapsed()<Duration::from_secs(13) || (commits.load(Ordering::Relaxed)<35 && origin.elapsed()<Duration::from_secs(20)) {
+            let hz=if smooth {60.}else{18.};
+            let record_for=if smooth {8}else{13};
+            let mut last=Instant::now();
+            while origin.elapsed()<Duration::from_secs(record_for) || (commits.load(Ordering::Relaxed)<expected && origin.elapsed()<Duration::from_secs(20)) {
+                let now=Instant::now();
+                capture.frame_dt=now.saturating_duration_since(last).as_secs_f32().clamp(0.001,0.2);
+                last=now;
                 app.poll_view(&capture.ctx);
                 let index=frame_times.len()+1;
                 let file=out.join(format!("frame-{index:04}.jpg"));
@@ -632,12 +670,13 @@ fn workspace_live_multi_agent_recording() {
                 let labels=capture.render(&mut app,false,vec![],Some(&file));
                 max_visible=max_visible.max(roles.iter().filter(|role|labels.iter().any(|(s,_)|s==role.0)).count());
                 max_layers=max_layers.max(app.editor.as_ref().map_or(0,|s|s.layers.len()));
-                let next=origin+Duration::from_secs_f64(index as f64/18.);
+                let next=origin+Duration::from_secs_f64(index as f64/hz);
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
             }
             done.store(true,Ordering::Release);
         });
         let elapsed=origin.elapsed().as_secs_f64();
+        capture.flush_deferred();
         let mut list=String::new();
         for (i,t) in frame_times.iter().enumerate(){
             let duration=frame_times.get(i+1).copied().unwrap_or(elapsed)-t;
@@ -647,15 +686,16 @@ fn workspace_live_multi_agent_recording() {
         std::fs::write(out.join("frames.ffconcat"),format!("ffconcat version 1.0\n{list}")).unwrap();
         let final_project=crate::server::active_project().unwrap();
         let final_count=final_project.metadata["exoalign.editor.layers"].as_array().unwrap().len();
-        let report=json!({"connected_clients":joined.load(Ordering::Relaxed),"websocket_clients":6,"http_clients":6,
+        let report=json!({"connected_clients":joined.load(Ordering::Relaxed),"websocket_clients":roles.len().div_ceil(2),"http_clients":roles.len()/2,
             "real_edit_operations":commits.load(Ordering::Relaxed),"max_visible_named_cursors":max_visible,"max_native_visible_layers":max_layers,
             "saved_layers":final_count,"capture_frames":frame_times.len(),"wall_clock_seconds":elapsed,
-            "mode":"native mobile portrait / real view bridge"});
+            "captured_fps":frame_times.len() as f64/elapsed,
+            "target_fps":if smooth{60}else{18},"mode":if smooth{"Classic mobile / real MCP / deferred raster"}else{"native mobile portrait / real view bridge"}});
         std::fs::write(out.join("report.json"),report.to_string()).unwrap();
         println!("LIVE RECORDING {report}");
-        assert_eq!(joined.load(Ordering::Relaxed),12);
-        assert_eq!(commits.load(Ordering::Relaxed),35);
-        assert_eq!(final_count,12);assert!(max_layers>=12,"Native UI did not receive live layers");
+        assert_eq!(joined.load(Ordering::Relaxed),roles.len());
+        assert_eq!(commits.load(Ordering::Relaxed),expected);
+        assert_eq!(final_count,roles.len());assert!(max_layers>=roles.len(),"Native UI did not receive live layers");
         assert_eq!(max_visible,5,"Display exactly five while all twelve clients remain connected");
         drop(server);
     });

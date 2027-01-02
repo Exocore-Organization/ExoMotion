@@ -944,6 +944,7 @@ dependencies = [
  "quick-xml",
  "rbx_types",
  "rfd",
+ "ring",
  "rodio",
  "roxmltree",
  "rustix 1.1.6",

@@ -33,7 +33,7 @@ The HTTP, WS/WSS, and stdio MCP server exposes six tools:
 | `elevenlabs_models_list` | Supported available speech models and languages. |
 | `elevenlabs_tts_generate` | Generate speech and add an editable audio asset at a specific frame of the exact active project. |
 
-The agent must read [the MCP ElevenLabs skill](../mcp/skills/elevenlabs.md), use the specific enabled profile, obtain user authorization, and pass `confirmed:true` with the existing project ID and frame. It must never request the API key from the user or transmit it as a tool argument. Optional `backup_profile_ids` must contain up to four separate paid workspace profile IDs explicitly authorized for the request. The returned `profile_id_used` and `backup_used` identify the chosen account. Use response alignment, where supplied, for word-timed captions and approximate mouth cues, not as phoneme data.
+The agent must read [the MCP ElevenLabs skill](../mcp/skills/elevenlabs.md), use the specific enabled profile, obtain user authorization, and pass `confirmed:true` with the existing project ID and frame. If the owner has locally enabled **Always allow MCP voice requests** for the selected key, omit `confirmed` for that standing permission. Explicit `confirmed:false` always refuses, and backups still require explicit confirmation. It must never request the API key from the user or transmit it as a tool argument. Optional `backup_profile_ids` must contain up to four separate paid workspace profile IDs explicitly authorized for the request. The returned `profile_id_used` and `backup_used` identify the chosen account. Use response alignment, where supplied, for word-timed captions and approximate mouth cues, not as phoneme data.
 
 ## Credential protection and account limits
 
@@ -49,3 +49,8 @@ ExoMotion is not affiliated with ElevenLabs. Only the requested text is sent to 
 Generation refuses accounts unless the subscription response confirms that usage-based overages are disabled or unavailable. Disable usage-based billing in ElevenLabs before generating. External usage may still change included quota between requests.
 
 Desktop deployments may explicitly configure a trusted CA bundle through the standard process environment variable `SSL_CERT_FILE`. Without it the client uses the packaged Mozilla roots. Certificate and hostname verification remain enabled. Android uses packaged roots.
+
+
+## Portable encrypted key backup
+
+Settings → ElevenLabs → Encrypted key backup offers Export and Import. Choose a backup password of at least 12 bytes; the portable .exovoice file encrypts the saved keys using authenticated ChaCha20-Poly1305 with a random salt and nonce and PBKDF2-HMAC-SHA256 (600,000 iterations). Android uses the document picker; desktop uses the native file dialog. No key or password enters MCP, projects or logs. Import merges new keys, skips existing duplicates and rejects wrong passwords or damaged files without changes. Imported keys default to MCP disabled and Always allow off; the owner can grant them locally. Keep encrypted backups private.

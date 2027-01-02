@@ -11,6 +11,9 @@ const MAX_VAULT: usize = 64 * 1024;
 pub const MAX_PROFILES: usize = 32;
 pub const MAX_CHARS: usize = 2000;
 const VERSION: u32 = 1;
+pub const MAX_BACKUP_BYTES: usize = MAX_VAULT + 64;
+const BACKUP_MAGIC: &[u8; 8] = b"EXOVOICE";
+const BACKUP_ROUNDS: u32 = 600_000;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Profile {
@@ -18,6 +21,8 @@ pub(super) struct Profile {
     pub label: String,
     key: String,
     pub mcp_enabled: bool,
+    #[serde(default)]
+    pub mcp_always_allow: bool,
 }
 impl Profile {
     pub(super) fn key(&self) -> &str {
@@ -35,6 +40,8 @@ pub struct ProfileInfo {
     pub id: String,
     pub label: String,
     pub mcp_enabled: bool,
+    #[serde(default)]
+    pub mcp_always_allow: bool,
     pub active: bool,
 }
 
@@ -64,6 +71,7 @@ impl Vault {
                 // vault for backward compatibility; IDs and scopes never change.
                 label: format!("API Key {}", index + 1),
                 mcp_enabled: p.mcp_enabled,
+                mcp_always_allow: p.mcp_enabled && p.mcp_always_allow,
                 active: self.active.as_deref() == Some(&p.id),
             })
             .collect()
@@ -383,12 +391,14 @@ fn add_at_impl(
             label,
             key: std::mem::take(&mut key),
             mcp_enabled: enabled,
+            mcp_always_allow: false,
         });
         v.active = Some(id.clone());
         Ok(ProfileInfo {
             id,
             label: format!("API Key {ordinal}"),
             mcp_enabled: enabled,
+            mcp_always_allow: false,
             active: true,
         })
     });
@@ -415,13 +425,23 @@ pub fn set_active(id: &str) -> Result<(), String> {
 }
 pub fn set_mcp(id: &str, enabled: bool) -> Result<(), String> {
     change(&root()?, |v| {
-        v.profiles
-            .iter_mut()
-            .find(|p| p.id == id)
-            .ok_or("Unknown voice profile")?
-            .mcp_enabled = enabled;
+        let p = v.profiles.iter_mut().find(|p| p.id == id).ok_or("Unknown voice profile")?;
+        p.mcp_enabled = enabled;
+        if !enabled { p.mcp_always_allow = false; }
         Ok(())
     })
+}
+/// Only the local settings UI may grant this standing permission.
+pub fn set_mcp_always_allow(id: &str, enabled: bool) -> Result<(), String> {
+    change(&root()?, |v| {
+        let p = v.profiles.iter_mut().find(|p| p.id == id).ok_or("Unknown voice profile")?;
+        if enabled && !p.mcp_enabled { return Err("Enable MCP voice requests first".into()); }
+        p.mcp_always_allow = enabled;
+        Ok(())
+    })
+}
+pub fn mcp_always_allowed(id: &str) -> Result<bool, String> {
+    Ok(profile(id, true)?.mcp_always_allow)
 }
 pub fn remove(id: &str) -> Result<(), String> {
     change(&root()?, |v| {
@@ -454,6 +474,72 @@ pub(super) fn profile(id: &str, mcp: bool) -> Result<Profile, String> {
     Ok(profile)
 }
 
+// Portable, authenticated, password-encrypted local-only backup. Uses the
+// existing ring provider already present for TLS; never serialize keys over MCP.
+fn backup_key(password: &str, salt: &[u8]) -> Result<ring::aead::LessSafeKey, String> {
+    if !(12..=128).contains(&password.len()) {
+        return Err("Use a backup password of 12–128 bytes".into());
+    }
+    let mut key = zeroize::Zeroizing::new([0u8; 32]);
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        std::num::NonZeroU32::new(BACKUP_ROUNDS).unwrap(),
+        salt, password.as_bytes(), key.as_mut(),
+    );
+    let unbound = ring::aead::UnboundKey::new(&ring::aead::CHACHA20_POLY1305, key.as_ref())
+        .map_err(|_| "Cannot create backup encryption key")?;
+    Ok(ring::aead::LessSafeKey::new(unbound))
+}
+pub fn export_backup(password: &str) -> Result<Vec<u8>, String> {
+    let root = root()?;
+    let _guard = lock_at(&root, "profiles.lock", true)?;
+    let vault = read(&root)?;
+    if vault.profiles.is_empty() { return Err("No saved keys to export".into()); }
+    let mut clear = zeroize::Zeroizing::new(serde_json::to_vec(&vault).map_err(|_| "Backup encoding failed")?);
+    if clear.len() > MAX_VAULT { return Err("Backup exceeds its limit".into()); }
+    let mut salt=[0u8;16]; let mut nonce=[0u8;12];
+    getrandom::fill(&mut salt).map_err(|_| "Backup random salt unavailable")?;
+    getrandom::fill(&mut nonce).map_err(|_| "Backup random nonce unavailable")?;
+    let mut header = Vec::with_capacity(36);
+    header.extend_from_slice(BACKUP_MAGIC); header.extend_from_slice(&salt); header.extend_from_slice(&nonce);
+    backup_key(password, &salt)?.seal_in_place_append_tag(
+        ring::aead::Nonce::assume_unique_for_key(nonce), ring::aead::Aad::from(header.as_slice()), &mut *clear,
+    ).map_err(|_| "Backup encryption failed")?;
+    header.extend_from_slice(&clear);
+    Ok(header)
+}
+/// Import merges new keys atomically. Remote permissions are device-local:
+/// restored keys are deliberately disabled for MCP until the owner opts in.
+pub fn import_backup(bytes: &[u8], password: &str) -> Result<(usize,usize), String> {
+    if bytes.len() < 52 || bytes.len() > MAX_BACKUP_BYTES || &bytes[..8] != BACKUP_MAGIC {
+        return Err("Invalid ExoMotion voice backup".into());
+    }
+    let header = &bytes[..36];
+    let mut payload = zeroize::Zeroizing::new(bytes[36..].to_vec());
+    let nonce: [u8;12] = header[24..36].try_into().unwrap();
+    let opened = backup_key(password, &header[8..24])?.open_in_place(
+        ring::aead::Nonce::assume_unique_for_key(nonce), ring::aead::Aad::from(header), &mut payload,
+    ).map_err(|_| "Incorrect backup password or damaged file")?;
+    let imported: Vault = serde_json::from_slice(opened).map_err(|_| "Invalid voice backup contents")?;
+    if imported.version != VERSION || imported.profiles.len() > MAX_PROFILES
+        || imported.profiles.iter().any(|p| !valid_key(&p.key)) {
+        return Err("Invalid voice backup contents".into());
+    }
+    let root = root()?;
+    change(&root, |v| {
+        let mut added = 0; let mut skipped = 0;
+        for mut p in imported.profiles {
+            if v.profiles.iter().any(|old| old.key == p.key) { skipped+=1; continue; }
+            if v.profiles.len()==MAX_PROFILES { return Err("Too many keys; no changes imported".into()); }
+            let mut random=[0u8;16];getrandom::fill(&mut random).map_err(|_| "Cannot create profile identifier")?;
+            let id: String=random.iter().map(|b|format!("{b:02x}")).collect();
+            p.id=id.clone(); p.label=format!("API Key {id}");p.mcp_enabled=false;p.mcp_always_allow=false;
+            if v.active.is_none(){v.active=Some(id);}
+            v.profiles.push(p);added+=1;
+        }
+        Ok((added,skipped))
+    })
+}
 #[cfg(test)]
 pub(super) fn test_profile(key: String) -> Profile {
     Profile {
@@ -461,12 +547,41 @@ pub(super) fn test_profile(key: String) -> Profile {
         label: "Live read-only test".into(),
         key,
         mcp_enabled: false,
+        mcp_always_allow: false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn encrypted_backup_round_trip_and_standing_opt_in() {
+        let password="test-passphrase-123";
+        let mut backup=Vec::new();
+        with_test_vault(|| {
+            let p=add_key("sk_dummy_backup_0123456789".into(),true).unwrap();
+            assert!(!mcp_always_allowed(&p.id).unwrap());
+            set_mcp_always_allow(&p.id,true).unwrap();
+            assert!(mcp_always_allowed(&p.id).unwrap());
+            backup=export_backup(password).unwrap();
+            assert!(!String::from_utf8_lossy(&backup).contains("sk_dummy"));
+            assert_eq!(import_backup(&backup,password).unwrap(),(0,1));
+            assert!(import_backup(&backup,"incorrect-password").is_err());
+            assert_eq!(list().unwrap().len(),1);
+            set_mcp(&p.id,false).unwrap();
+            set_mcp(&p.id,true).unwrap();
+            assert!(!mcp_always_allowed(&p.id).unwrap());
+        });
+        with_test_vault(|| {
+            assert_eq!(import_backup(&backup,password).unwrap(),(1,0));
+            let p=list().unwrap().pop().unwrap();
+            assert!(!p.mcp_enabled && !p.mcp_always_allow);
+            assert_eq!(import_backup(&backup,password).unwrap(),(0,1));
+            let mut bad=backup.clone(); *bad.last_mut().unwrap()^=1;
+            assert!(import_backup(&bad,password).is_err());
+            assert_eq!(list().unwrap().len(),1);
+        });
+    }
     #[test]
     fn numbered_key_labels_preserve_legacy_ids_and_scopes() {
         let tmp = tempfile::tempdir().unwrap();

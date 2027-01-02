@@ -556,6 +556,14 @@ pub(crate) fn effects_install(bytes: &[u8], expected: &serde_json::Value) -> Res
         Err("Unexpected storage result".into())
     }
 }
+pub(crate) fn voice_backup_export(bytes: &[u8], name: &str) -> Result<(), String> {
+    with_activity("Voice backup document picker unavailable", |env, a| {
+        let b=env.byte_array_from_slice(bytes)?;
+        let n=env.new_string(name)?;
+        env.call_method(a,"voiceBackupExport","([BLjava/lang/String;)V",&[JValue::Object(&b),JValue::Object(&n)])?;
+        Ok(())
+    })
+}
 pub(crate) fn effects_export(bytes: &[u8], name: &str) -> Result<(), String> {
     with_activity("Effect package picker unavailable", |env, a| {
         let b = env.byte_array_from_slice(bytes)?;

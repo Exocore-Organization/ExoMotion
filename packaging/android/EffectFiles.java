@@ -28,6 +28,7 @@ final class EffectFiles {
     static final int MAX_FILE=2*1024*1024, MAX_TOTAL=16*1024*1024, MAX_EFFECTS=64;
     final Context context;
     private byte[] pendingExport;
+    private boolean pendingVoiceExport;
     private boolean storagePromptOpen;
     // Native schema/thumbnail/WGSL validator, independent of GPU and store locks.
     private static native String validateLegacy(String folder,String[] names,byte[][] payloads);
@@ -100,12 +101,18 @@ final class EffectFiles {
         });
     }
     void exportPackage(byte[] bytes,String name){
-        if(!(context instanceof Activity)||bytes.length>MAX_TOTAL||!safe(name)||!name.endsWith(".exoplugins"))return;
+        exportDocument(bytes,name,false);
+    }
+    void exportVoiceBackup(byte[] bytes,String name){
+        exportDocument(bytes,name,true);
+    }
+    private void exportDocument(byte[] bytes,String name,boolean voice){
+        if(!(context instanceof Activity)||bytes.length>(voice?131072:MAX_TOTAL)||!safe(name)||!name.endsWith(voice?".exovoice":".exoplugins"))return;
         Activity a=(Activity)context;
         a.runOnUiThread(()->{
             if(pendingExport!=null){Toast.makeText(a,"Finish the current export first",Toast.LENGTH_SHORT).show();return;}
-            pendingExport=bytes;
-            Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/zip");
+            pendingExport=bytes; pendingVoiceExport=voice;
+            Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType(voice?"application/octet-stream":"application/zip");
             i.putExtra(Intent.EXTRA_TITLE,name);
             try{a.startActivityForResult(i,EXPORT);}catch(RuntimeException e){pendingExport=null;Toast.makeText(a,"Cannot open export picker",Toast.LENGTH_LONG).show();}
         });
@@ -133,12 +140,13 @@ final class EffectFiles {
             }catch(Exception e){Toast.makeText(context,"Effects storage not connected: "+e.getMessage(),Toast.LENGTH_LONG).show();}
         }else if(request==EXPORT){
             byte[] b=pendingExport;pendingExport=null;
+            boolean voice=pendingVoiceExport;pendingVoiceExport=false;
             Uri u=data==null?null:data.getData();
             if(result!=Activity.RESULT_OK||u==null||b==null)return;
             new Thread(()->{
                 String status;
                 try(OutputStream out=resolver().openOutputStream(u,"wt")){
-                    if(out==null)throw new IOException("No output stream");out.write(b);out.flush();status="Effect package exported";
+                    if(out==null)throw new IOException("No output stream");out.write(b);out.flush();status=voice?"Encrypted voice backup exported":"Effect package exported";
                 }catch(Exception e){status="Export failed: "+e.getMessage();}
                 final String msg=status;((Activity)context).runOnUiThread(()->Toast.makeText(context,msg,Toast.LENGTH_LONG).show());
             },"Effect package export").start();

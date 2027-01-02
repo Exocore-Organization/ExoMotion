@@ -29,6 +29,8 @@ enum ResultData {
     AccountInfo(Result<api::Quota, String>),
     More(api::VoicesPage),
     Generated(Take),
+    BackupStatus(String),
+    BackupImported(usize, usize),
 }
 struct Work {
     profile: String,
@@ -42,6 +44,9 @@ pub(crate) struct Panel {
     new_key: String,
     new_mcp: bool,
     adding: bool,
+    backup_mode: Option<bool>,
+    backup_password: String,
+    backup_confirm: String,
     open: bool,
     accounts_tab: bool,
     backup_profiles: std::collections::BTreeSet<String>,
@@ -60,6 +65,8 @@ pub(crate) struct Panel {
 impl Drop for Panel {
     fn drop(&mut self) {
         self.new_key.zeroize();
+        self.backup_password.zeroize();
+        self.backup_confirm.zeroize();
     }
 }
 impl Panel {
@@ -89,6 +96,12 @@ impl Panel {
     pub(crate) fn clear_secret(&mut self) {
         self.new_key.zeroize();
         self.new_key.clear();
+        self.clear_backup();
+    }
+    fn clear_backup(&mut self) {
+        self.backup_password.zeroize(); self.backup_password.clear();
+        self.backup_confirm.zeroize(); self.backup_confirm.clear();
+        self.backup_mode=None;
     }
     fn clear_inspection(&mut self) {
         self.inspection = None;
@@ -143,6 +156,11 @@ impl Panel {
                 let profile = self.worker.take().unwrap().profile;
                 match result {
                     Err(e) => self.status = e,
+                    Ok(ResultData::BackupStatus(message)) => self.status=message,
+                    Ok(ResultData::BackupImported(added,skipped)) => {
+                        self.clear_inspection();self.load();
+                        self.status=format!("Imported {added} key(s), skipped {skipped} existing. Enable MCP locally if needed.");
+                    }
                     Ok(ResultData::Overview(overview)) => {
                         self.account_info.clear();
                         self.overview = Some(overview);
@@ -648,6 +666,78 @@ impl Panel {
             Err(e) => self.status = e,
         }
     }
+    fn backup_controls(&mut self, ui: &mut egui::Ui, busy: bool) {
+        card(ui, |ui| {
+            section(ui,"Encrypted key backup");
+            secondary(ui,"Move your saved keys between devices. The backup is password-protected and includes credentials, so keep it private.");
+            if self.backup_mode.is_none() {
+                ui.horizontal(|ui| {
+                    let width=((ui.available_width()-ui.spacing().item_spacing.x)/2.).max(45.);
+                    for (export,label) in [(true,"Export"),(false,"Import")] {
+                        if ui.add_enabled(!busy && (!export || !self.profiles.is_empty()),
+                            egui::Button::new(label).min_size(egui::vec2(width,42.)).corner_radius(9)).clicked(){
+                            self.clear_backup();self.backup_mode=Some(export);self.status.clear();
+                        }
+                    }
+                });
+            } else {
+                let export=self.backup_mode==Some(true);
+                secondary(ui,if export {"Choose a strong backup password, at least 12 characters."}else{"Enter the password used when this backup was exported."});
+                let id=ui.id().with("voice-backup-password");
+                ui.add(egui::TextEdit::singleline(&mut self.backup_password).id(id).password(true).desired_width(ui.available_width()).hint_text("Backup password"));
+                let mut valid=(12..=128).contains(&self.backup_password.len());
+                if export {
+                    let confirm_id=ui.id().with("voice-backup-repeat");
+                    ui.add(egui::TextEdit::singleline(&mut self.backup_confirm).id(confirm_id).password(true).desired_width(ui.available_width()).hint_text("Repeat password"));
+                    valid &= self.backup_password==self.backup_confirm;
+                    if let Some(mut state)=egui::TextEdit::load_state(ui.ctx(),confirm_id){state.clear_undoer();egui::TextEdit::store_state(ui.ctx(),confirm_id,state);}
+                }
+                if let Some(mut state)=egui::TextEdit::load_state(ui.ctx(),id){state.clear_undoer();egui::TextEdit::store_state(ui.ctx(),id,state);}
+                if primary(ui,if export {"Export encrypted backup"}else{"Choose backup file"},!busy&&valid).clicked(){
+                    let password=zeroize::Zeroizing::new(std::mem::take(&mut self.backup_password));
+                    self.clear_backup();
+                    self.start(ui.ctx(),move||{
+                        if export {
+                            let bytes=store::export_backup(&password)?;
+                            #[cfg(target_os="android")]
+                            {
+                                crate::android::voice_backup_export(&bytes,"ExoMotion-ElevenLabs.exovoice")?;
+                                Ok(ResultData::BackupStatus("Choose the backup destination; Android confirms when encrypted file is saved.".into()))
+                            }
+                            #[cfg(not(target_os="android"))]
+                            {
+                                use std::io::Write;
+                                let Some(path)=rfd::FileDialog::new().add_filter("Encrypted voice backup",&["exovoice"]).set_file_name("ExoMotion-ElevenLabs.exovoice").save_file() else {
+                                    return Ok(ResultData::BackupStatus("Backup export cancelled".into()));
+                                };
+                                let parent=path.parent().ok_or("Invalid backup destination")?;
+                                let mut file=tempfile::NamedTempFile::new_in(parent).map_err(|_|"Cannot save encrypted backup")?;
+                                file.write_all(&bytes).map_err(|_|"Cannot save encrypted backup")?;
+                                file.as_file().sync_all().map_err(|_|"Cannot save encrypted backup")?;
+                                file.persist(&path).map_err(|_|"Cannot save encrypted backup")?;
+                                Ok(ResultData::BackupStatus("Encrypted backup exported".into()))
+                            }
+                        } else {
+                            #[cfg(target_os="android")]
+                            let selected=crate::android::pick("voice_backup",false)?.into_iter().next();
+                            #[cfg(target_os="android")]
+                            let path=selected.as_ref().map(|f|f.path.clone());
+                            #[cfg(not(target_os="android"))]
+                            let path=rfd::FileDialog::new().add_filter("Encrypted voice backup",&["exovoice"]).pick_file();
+                            let Some(path)=path else { return Ok(ResultData::BackupStatus("Backup import cancelled".into())); };
+                            use std::io::Read;
+                            let mut bytes=Vec::new();
+                            std::fs::File::open(path).map_err(|_|"Cannot open backup file")?.take(store::MAX_BACKUP_BYTES as u64+1).read_to_end(&mut bytes).map_err(|_|"Cannot read backup file")?;
+                            let (added,skipped)=store::import_backup(&bytes,&password)?;
+                            Ok(ResultData::BackupImported(added,skipped))
+                        }
+                    });
+                    self.status="Preparing encrypted backup…".into();
+                }
+                if secondary_button(ui,"Cancel",!busy).clicked(){self.clear_backup();}
+            }
+        });
+    }
     fn profile_controls(&mut self, ui: &mut egui::Ui) {
         if !self.loaded {
             self.load();
@@ -714,6 +804,7 @@ impl Panel {
                 }
             });
         }
+        if !self.adding { self.backup_controls(ui,busy); }
         if self.adding {
             self.key_form(ui, busy);
         } else if primary(
@@ -842,11 +933,27 @@ impl Panel {
                         Ok(()) => {
                             if let Some(p) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
                                 p.mcp_enabled = mcp;
+                                if !mcp { p.mcp_always_allow = false; }
                             }
                             self.status = if mcp { "MCP enabled" } else { "MCP disabled" }.into();
                         }
                         Err(e) => self.status = e,
                     }
+                }
+                if mcp {
+                    let mut always = profile.mcp_always_allow;
+                    if ui.add_enabled(!busy, egui::Checkbox::new(&mut always, "Always allow MCP voice requests")).changed() {
+                        match store::set_mcp_always_allow(&profile.id, always) {
+                            Ok(()) => {
+                                if let Some(p) = self.profiles.iter_mut().find(|p| p.id == profile.id) {
+                                    p.mcp_always_allow = always;
+                                }
+                                self.status = if always {"Always allow enabled for this key"} else {"Per-request confirmation restored"}.into();
+                            }
+                            Err(e) => self.status=e,
+                        }
+                    }
+                    secondary(ui, "Trusted MCP clients may spend this key’s included credits without asking each time. No overage or backup routing is authorized by this switch.");
                 }
                 if self.delete_pending.as_deref() == Some(profile.id.as_str()) {
                     secondary(ui, "Remove only this saved key?");
@@ -893,7 +1000,7 @@ impl Panel {
         if !self.adding {
             self.draw_status(ui);
         }
-        secondary(ui,"MCP requests require authorization. Paid backup routing is separately opt-in. Free plan is noncommercial.");
+        secondary(ui,"Always allow is per key and can be revoked here. Included credits only. Paid backup routing is separately opt-in. Free plan is noncommercial.");
     }
     fn draw_status(&self, ui: &mut egui::Ui) {
         if self.worker.is_some() || !self.status.is_empty() {
@@ -1038,6 +1145,7 @@ impl Panel {
                 let (speech, used) = api::generate_with_backups(
                     &profile,
                     &backups,
+                    false,
                     false,
                     &text,
                     &voice,
@@ -1356,6 +1464,7 @@ mod tests {
                             id: format!("mock-{n}"),
                             label: format!("API Key {n}"),
                             mcp_enabled: n == 1,
+                            mcp_always_allow: false,
                             active: n == 1,
                         });
                     }
@@ -1472,6 +1581,7 @@ mod tests {
                 id: "mock-profile".into(),
                 label: "Primary".into(),
                 mcp_enabled: true,
+                mcp_always_allow: false,
                 active: true,
             };
             let quota = api::Quota {

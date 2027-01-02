@@ -54,6 +54,7 @@ public final class EditorActivity extends NativeActivity {
     public String effectsInstall(byte[] archive,String expected) { return effectFiles.install(archive,expected); }
     public void effectsEnsureAccess() { effectFiles.ensureAccess(); }
     public void effectsExport(byte[] archive,String name) { effectFiles.exportPackage(archive,name); }
+    public void voiceBackupExport(byte[] archive,String name) { effectFiles.exportVoiceBackup(archive,name); }
 
     public String publishExport(String path,String name) { return exports.publish(path,name); }
     static { System.loadLibrary("exomotion_app"); }
@@ -590,6 +591,7 @@ public final class EditorActivity extends NativeActivity {
             int count = items == null ? 1 : items.getItemCount();
             if (count > (multiple ? 16 : 1)) return "Too many files selected";
             final long limit = kind.equals("model") ? Long.MAX_VALUE
+                    : kind.equals("voice_backup") ? 131072L
                     : (kind.equals("zip") ? 64 : kind.equals("font") ? 12 : 20) * 1048576L;
             final long available = Math.max(0L, new File(folder).getUsableSpace() - (128L << 20));
             long total = 0;

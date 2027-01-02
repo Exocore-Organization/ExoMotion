@@ -593,6 +593,7 @@ pub fn generate_with_backups(
     profile_id: &str,
     backups: &[String],
     mcp: bool,
+    require_standing: bool,
     text: &str,
     voice_id: &str,
     model_id: &str,
@@ -613,6 +614,9 @@ pub fn generate_with_backups(
     // Hold the single-generation process lock across quota preflight and exactly one POST.
     let _lock = store::generation_lock()?;
     let mut profile = store::profile(profile_id, mcp)?;
+    if require_standing && (!mcp || !profile.mcp_always_allow || !backups.is_empty()) {
+        return Err("Always allow is not enabled for this key; confirm the voice request locally. Backups require explicit confirmation.".into());
+    }
     let a = agent();
     let quota = quota_for(&a, &profile)?;
     if !quota.overage_disabled {
@@ -737,6 +741,7 @@ mod tests {
             id: String::from(id),
             label: String::from(label),
             mcp_enabled: true,
+            mcp_always_allow: false,
             active: false,
         };
         let result = aggregate(vec![

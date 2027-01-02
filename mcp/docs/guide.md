@@ -469,7 +469,7 @@ Create separate native layers for each independently articulated part. Use the a
 
 ## ElevenLabs voice support
 
-For explicitly authorized online dialogue, use `skill_read: elevenlabs`. Local Settings manages saved keys; MCP uses profile IDs only.
+For explicitly authorized online dialogue, use `skill_read: elevenlabs`. Local Settings manages saved keys; MCP uses profile IDs only. A per-key Always allow switch authorizes requested dialogue without repeated confirmation, limited to included credits. Omit confirmed only if the profile reports mcp_always_allow=true; explicit false refuses and backups always require confirmed=true. Encrypted .exovoice key backups are local-only.
 
 
 Examples (replace IDs with actual discovered values; authorize generation before setting confirmed to true):

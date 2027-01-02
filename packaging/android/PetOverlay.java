@@ -36,8 +36,11 @@ final class PetOverlay {
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                     android.graphics.PixelFormat.TRANSLUCENT);
             params.gravity=Gravity.TOP|Gravity.START;
-            params.x=Math.max(0,service.getResources().getDisplayMetrics().widthPixels-params.width-dp(12));
-            params.y=dp(104);
+            int maxX=Math.max(0,service.getResources().getDisplayMetrics().widthPixels-params.width);
+            int maxY=Math.max(0,service.getResources().getDisplayMetrics().heightPixels-params.height);
+            android.content.SharedPreferences pos=service.getSharedPreferences("exo-fox-position",0);
+            params.x=Math.round(maxX*Math.max(0f,Math.min(1f,pos.getFloat("x",1f))));
+            params.y=Math.round(maxY*Math.max(0f,Math.min(1f,pos.getFloat("y",maxY==0?0f:(float)dp(104)/maxY))));
             view=new FoxView();
             manager.addView(view,params);
         } catch(RuntimeException e) { hide(); }
@@ -110,6 +113,13 @@ final class PetOverlay {
                     try{manager.updateViewLayout(this,params);}catch(RuntimeException ignored){}
                 }
                 return true;
+            }
+            if(e.getAction()==MotionEvent.ACTION_UP && dragged && view==this){
+                int maxX=Math.max(1,service.getResources().getDisplayMetrics().widthPixels-params.width);
+                int maxY=Math.max(1,service.getResources().getDisplayMetrics().heightPixels-params.height);
+                service.getSharedPreferences("exo-fox-position",0).edit()
+                    .putFloat("x",Math.max(0f,Math.min(1f,(float)params.x/maxX)))
+                    .putFloat("y",Math.max(0f,Math.min(1f,(float)params.y/maxY))).apply();
             }
             return true;
         }

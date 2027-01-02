@@ -382,7 +382,7 @@ fn display_value(remote:bool,project:&str)->Value {
     else {snapshot(Some(project))}
 }
 pub(crate) fn paint(ctx:&egui::Context,rect:Rect,project:&str,remote:bool,reduced:bool){
-    if !visible()||ctx.memory(|m|m.top_modal_layer().is_some())||egui::Popup::is_any_open(ctx){return;}
+    if !visible()||rect.width()<160.||rect.height()<240.||ctx.memory(|m|m.top_modal_layer().is_some())||egui::Popup::is_any_open(ctx){return;}
     let mut value=display_value(remote,project);
     let time=ctx.input(|i|i.time);
     let state_id=egui::Id::new("editor-fox-local-input");
@@ -402,18 +402,50 @@ pub(crate) fn paint(ctx:&egui::Context,rect:Rect,project:&str,remote:bool,reduce
     let x=rect.right()-width-8.;
     // Leave the editor tabs, camera/zoom controls and top toolbar visible.
     let y=rect.top()+if mobile{(rect.height()*0.17).clamp(128.,164.)}else{132.};
-    let painter=ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground,egui::Id::new("editor-fox-pet"))).with_clip_rect(rect);
-    let bounce=if reduced||phase=="sleeping"{0.}else{(time as f32*2.8).sin()*1.4};
-    let sprite=Rect::from_min_size(Pos2::new(x+width-size-7.,y+bounce),Vec2::splat(size));
-    painter.image(tex,sprite,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);
     let font=egui::FontId::proportional(if mobile{10.}else{11.});
-    let galley=painter.layout(line.to_owned(),font,Color32::from_rgb(240,247,230),width-13.);
-    let panel=Rect::from_min_size(Pos2::new(x,y+size-6.),Vec2::new(width,(galley.size().y+24.).clamp(37.,90.)));
-    painter.rect_filled(panel,8,Color32::from_rgba_unmultiplied(17,32,24,239));
-    painter.circle_filled(panel.left_top()+Vec2::new(9.,11.),3.,if phase=="error"{Color32::from_rgb(244,130,112)}else{Color32::from_rgb(163,218,95)});
-    let title=match phase{"sleeping"=>"FOX · ASLEEP","thinking"=>"FOX · THINKING","idea"=>"FOX · IDEA","coding"=>"FOX · CODING","editing"=>"FOX · EDITING","rendering"=>"FOX · RENDERING","done"=>"FOX · DONE","error"=>"FOX · CHECK","watching"=>"FOX · WATCHING",_=>"FOX"};
-    painter.text(panel.left_top()+Vec2::new(16.,5.),egui::Align2::LEFT_TOP,title,egui::FontId::proportional(9.),Color32::from_rgb(204,241,169));
-    painter.with_clip_rect(panel.shrink(3.)).galley(panel.left_top()+Vec2::new(6.,18.),galley,Color32::WHITE);
+    let galley=ctx.fonts_mut(|f|f.layout(line.to_owned(),font,Color32::from_rgb(240,247,230),width-13.));
+    // A real movable Area owns pointer input only inside the pet card. The
+    // colored presence pointers remain paint-only and can update independently.
+    let height=size-6.+(galley.size().y+24.).clamp(37.,90.);
+    let area_id=egui::Id::new(("editor-fox-drag",mobile));
+    let initial_id=area_id.with("initial");
+    let file=projects_dir().join(if mobile{".fox-position-mobile"}else{".fox-position-desktop"});
+    let initial=ctx.data(|d|d.get_temp::<[f32;2]>(initial_id)).unwrap_or_else(||{
+        let v=fs::read_to_string(&file).ok().and_then(|s|serde_json::from_str::<[f32;2]>(&s).ok())
+            .filter(|v|v.iter().all(|x|x.is_finite())).unwrap_or([
+                ((x-rect.left())/(rect.width()-width).max(1.)).clamp(0.,1.),
+                ((y-rect.top())/(rect.height()-height).max(1.)).clamp(0.,1.)]);
+        ctx.data_mut(|d|d.insert_temp(initial_id,v));
+        v
+    });
+    let default=Pos2::new(rect.left()+initial[0].clamp(0.,1.)*(rect.width()-width).max(0.),
+        rect.top()+initial[1].clamp(0.,1.)*(rect.height()-height).max(0.));
+    let area=egui::Area::new(area_id).order(egui::Order::Foreground)
+        .movable(true).interactable(true).constrain_to(rect).default_pos(default)
+        .default_size(Vec2::new(width,height)).fade_in(false).show(ctx,|ui|{
+        let (body,_)=ui.allocate_exact_size(Vec2::new(width,height),egui::Sense::hover());
+        let painter=ui.painter_at(body);
+        let bounce=if reduced||phase=="sleeping"{0.}else{(time as f32*2.8).sin()*1.4};
+        let sprite=Rect::from_min_size(body.min+Vec2::new(width-size-7.,bounce),Vec2::splat(size));
+        painter.image(tex,sprite,Rect::from_min_max(Pos2::ZERO,Pos2::new(1.,1.)),Color32::WHITE);
+        let panel=Rect::from_min_size(body.min+Vec2::new(0.,size-6.),Vec2::new(width,height-size+6.));
+        painter.rect_filled(panel,8,Color32::from_rgba_unmultiplied(17,32,24,239));
+        painter.circle_filled(panel.left_top()+Vec2::new(9.,11.),3.,if phase=="error"{Color32::from_rgb(244,130,112)}else{Color32::from_rgb(163,218,95)});
+        let title=match phase{"sleeping"=>"FOX · ASLEEP","thinking"=>"FOX · THINKING","idea"=>"FOX · IDEA","coding"=>"FOX · CODING","editing"=>"FOX · EDITING","rendering"=>"FOX · RENDERING","done"=>"FOX · DONE","error"=>"FOX · CHECK","watching"=>"FOX · WATCHING",_=>"FOX"};
+        painter.text(panel.left_top()+Vec2::new(16.,5.),egui::Align2::LEFT_TOP,title,egui::FontId::proportional(9.),Color32::from_rgb(204,241,169));
+        painter.with_clip_rect(panel.shrink(3.)).galley(panel.left_top()+Vec2::new(6.,18.),galley,Color32::WHITE);
+        for i in 0..3{
+            painter.circle_filled(panel.right_top()+Vec2::new(-8.-i as f32*4.,10.),1.1,Color32::from_rgb(142,177,128));
+        }
+    });
+    if area.response.drag_stopped(){
+        let min=area.response.rect.min;
+        let pos=[((min.x-rect.left())/(rect.width()-width).max(1.)).clamp(0.,1.),
+            ((min.y-rect.top())/(rect.height()-height).max(1.)).clamp(0.,1.)];
+        if let Ok(data)=serde_json::to_string(&pos){
+            let _=fs::write(file,data);
+        }
+    }
     if !reduced {
         ctx.request_repaint_after(Duration::from_millis(if phase=="sleeping"{250}else{33}));
     }
@@ -478,7 +510,7 @@ pub(crate) fn settings_ui(ui:&mut egui::Ui){
         if ui.checkbox(&mut show,"Show fox in editor").changed(){
             if let Err(e)=set_visible(show){ui.label(e);}
         }
-        ui.small("Animated status from real MCP edits and agent reports. Off hides the editor fox.");
+        ui.small("Drag Kitsu anywhere inside the editor. Position is remembered. Agent cursors and Kitsu can both remain on.");
         #[cfg(target_os="android")]
         {
             let previous=crate::android::outside_pet_enabled();

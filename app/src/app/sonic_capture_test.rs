@@ -977,6 +977,14 @@ fn workspace_editor_fox_native_capture(){
         let http_init=http(&init.to_string(),"");
         let header=http_init.lines().find(|l|l.starts_with("Mcp-Session-Id: ")).unwrap();
         let session=format!("{header}\r\n");
+        // Give the two actual sessions stable distinct cursor identities.
+        let join=|id,name|json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"presence_join","arguments":{"project_id":project,"name":name}}});
+        socket.send(Message::Text(join(101,"WS artist").to_string().into())).unwrap();
+        let joined:Value=serde_json::from_str(socket.read().unwrap().into_text().unwrap().as_str()).unwrap();
+        assert_eq!(joined["result"]["isError"],false);
+        let joined:Value=serde_json::from_str(http(&join(102,"HTTP editor").to_string(),&session).split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(joined["result"]["isError"],false);
+        crate::server::presence::set_visible(true).unwrap();
         let out=std::env::var_os("EXO_FOX_CAPTURE").map(PathBuf::from);
         if let Some(dir)=&out{std::fs::create_dir_all(dir).unwrap();}
         crate::server::pet::set_visible(true).unwrap();
@@ -998,6 +1006,7 @@ fn workspace_editor_fox_native_capture(){
                 let update:Value=serde_json::from_str(&response).unwrap();
                 assert_eq!(update["result"]["isError"],false,"{update}");
                 assert_eq!(update["result"]["structuredContent"]["phase"],phase);
+                capture.render(&mut app,false,vec![],None); // establish movable Area geometry
                 let labels=capture.render(&mut app,false,vec![],None);
                 assert!(labels.iter().any(|(s,_)|s==label),"pet state missing: {label}");
                 let shot=out.as_ref().map(|d|d.join(format!("fox-{}-{}.jpg",size.x as u32,phase)));
@@ -1023,6 +1032,26 @@ fn workspace_editor_fox_native_capture(){
                     capture.render(&mut app,false,vec![],Some(&path));frame_number+=1;
                 }
             }
+            // Refresh both genuine MCP cursors immediately before the drag.
+            socket.send(Message::Text(join(103,"WS artist").to_string().into())).unwrap();
+            let _:Value=serde_json::from_str(socket.read().unwrap().into_text().unwrap().as_str()).unwrap();
+            let _:Value=serde_json::from_str(http(&join(104,"HTTP editor").to_string(),&session).split_once("\r\n\r\n").unwrap().1).unwrap();
+            let labels=capture.render(&mut app,false,vec![],None);
+            let start=labels.iter().find(|(s,_)|s.starts_with("FOX · ")).expect("Fox visible before dragging").1;
+            let target=start+Vec2::new(-100.,100.);
+            let press=|pos,pressed|egui::Event::PointerButton{pos,button:egui::PointerButton::Primary,pressed,modifiers:egui::Modifiers::NONE};
+            capture.render(&mut app,false,vec![egui::Event::PointerMoved(start),press(start,true)],None);
+            for i in 1..=8{
+                capture.render(&mut app,false,vec![egui::Event::PointerMoved(start.lerp(target,i as f32/8.))],None);
+            }
+            capture.render(&mut app,false,vec![press(target,false)],None);
+            let shot=out.as_ref().map(|d|d.join(format!("fox-{}-drag-and-cursors.jpg",size.x as u32)));
+            let labels=capture.render(&mut app,false,vec![],shot.as_deref());
+            let end=labels.iter().find(|(s,_)|s.starts_with("FOX · ")).expect("Fox visible after dragging").1;
+            assert!(end.distance(start)>60.,"pet did not move: {start:?} to {end:?}");
+            assert!(labels.iter().any(|(s,_)|s=="WS artist"),"WS pointer disappeared");
+            assert!(labels.iter().any(|(s,_)|s=="HTTP editor"),"HTTP pointer disappeared");
+            assert!(crate::server::projects_dir().join(if size.x<620.{".fox-position-mobile"}else{".fox-position-desktop"}).is_file(),"Drag was not persisted");
             capture.flush_deferred();
             assert_eq!(app.editor.as_ref().unwrap().project.id,project);
         }

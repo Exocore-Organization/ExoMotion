@@ -520,7 +520,7 @@ presence identity. HTTP/HTTPS clients should keep the optional
 `Mcp-Session-Id` returned in the initialize response and send it on later
 requests. Both transports commit normal editing tools immediately. Each real
 project editing operation animates the pointer along a smooth, eased curve.
-For visible timeline clips, layer operations target the actual live clip geometry: split and cut target the requested frame, trims target the changed edge, and ordinary layer edits target the clip center. Off-screen layers use an activity-region fallback rather than a false exact marker. This never emulates OS mouse movement or clicks. At most five pointers are visible at once. For explicit positioning use the following tools, passing the exact active project ID:
+For visible timeline clips, layer operations target the actual live clip geometry: split and cut target the requested frame, trims target the changed edge, and ordinary layer edits target the clip center. Off-screen layers use an activity-region fallback rather than a false exact marker. This never emulates OS mouse movement or clicks. At most five pointers are visible at once. In the local MCP connection panel, expand Cursor motion curve for Natural, Smooth S, Gentle, and adjustable control handles. The setting is local, not a remote tool. During rapid retargets, momentum-preserving motion avoids stopping for each call. For explicit positioning use the following tools, passing the exact active project ID:
 
 - `presence_join`: set a short role name (Director, Editor, Motion Designer).
   Returns an opaque private `presence_token`. A stateless HTTP client can

@@ -633,14 +633,121 @@ fn anchor_tip(anchor: &Anchor, tracks: &Tracks) -> Option<(Pos2, bool)> {
         on_screen,
     ))
 }
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+struct CursorCurve { control: [f32; 4] }
+impl Default for CursorCurve {
+    fn default() -> Self { Self { control:[0.33,0.33,0.67,0.67] } }
+}
+impl CursorCurve {
+    fn valid(self)->bool {
+        let [x1,y1,x2,y2]=self.control;
+        [x1,y1,x2,y2].iter().all(|x|x.is_finite())
+            && (0.05..=0.95).contains(&x1) && (0.05..=0.95).contains(&x2)
+            && (0. ..=1.).contains(&y1) && (y1..=1.).contains(&y2)
+    }
+    fn at(self,u:f32)->f32 {
+        let [a,b,c,d]=self.control.map(f64::from);
+        exomotion_shared::easing::cubic_bezier(a,b,c,d,u.clamp(0.,1.) as f64).clamp(0.,1.) as f32
+    }
+    fn identity(self)->bool {
+        (self.control[0]-self.control[1]).abs()<0.0001 && (self.control[2]-self.control[3]).abs()<0.0001
+    }
+}
+static CURVE:std::sync::OnceLock<Mutex<CursorCurve>>=std::sync::OnceLock::new();
+fn curve_setting()->&'static Mutex<CursorCurve>{
+    CURVE.get_or_init(|| {
+        let path=projects_dir().join(".mcp-cursor-curve.json");
+        let c=fs::read(path).ok().filter(|b|b.len()<=256).and_then(|b|serde_json::from_slice::<CursorCurve>(&b).ok()).filter(|c|c.valid()).unwrap_or_default();
+        Mutex::new(c)
+    })
+}
+fn cursor_curve()->CursorCurve {curve_setting().lock().map(|c|*c).unwrap_or_default()}
+fn save_cursor_curve(c:CursorCurve)->Result<(),String>{
+    if !c.valid(){return Err("Invalid cursor curve".into());}
+    let path=projects_dir();fs::create_dir_all(&path).map_err(|e|e.to_string())?;
+    let mut f=tempfile::NamedTempFile::new_in(&path).map_err(|e|e.to_string())?;
+    use std::io::Write;
+    f.write_all(&serde_json::to_vec(&c).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+    f.persist(path.join(".mcp-cursor-curve.json")).map_err(|e|e.to_string())?;
+    *curve_setting().lock().map_err(|_|"Cursor curve unavailable")?=c;
+    Ok(())
+}
+/// Local-only control; graph handles never become a remote MCP permission.
+pub(crate) fn cursor_curve_ui(ui:&mut egui::Ui)->Result<(),String>{
+    cursor_curve_ui_open(ui,false)
+}
+fn cursor_curve_ui_open(ui:&mut egui::Ui,open:bool)->Result<(),String>{
+    let mut result=Ok(());
+    egui::CollapsingHeader::new("Cursor motion curve").default_open(open).show(ui,|ui|{
+        let current=cursor_curve();
+        let id=ui.id().with("cursor-curve-preview");
+        let drag_id=id.with("handle");
+        let mut c=ui.ctx().data(|d|d.get_temp::<CursorCurve>(id)).unwrap_or(current);
+        let mut commit=false;
+        ui.horizontal_wrapped(|ui|{
+            for (label, preset) in [("Natural",CursorCurve::default()),("Smooth S",CursorCurve{control:[0.76,0.,0.24,1.]}),("Gentle",CursorCurve{control:[0.35,0.12,0.65,0.88]})]{
+                if ui.selectable_label(c==preset,label).clicked(){c=preset;commit=true;}
+            }
+        });
+        let size=ui.available_width().min(210.).max(90.);
+        let (outer,response)=ui.allocate_exact_size(Vec2::splat(size),egui::Sense::click_and_drag());
+        let graph=outer.shrink(13.);
+        let p=ui.painter_at(outer);
+        let palette=crate::theme::palette();
+        p.rect_filled(outer,9.,palette.surface);
+        for i in 0..=10 {
+            let t=i as f32/10.;
+            let x=graph.left()+graph.width()*t;let y=graph.top()+graph.height()*t;
+            p.line_segment([Pos2::new(x,graph.top()),Pos2::new(x,graph.bottom())],Stroke::new(0.6,palette.border));
+            p.line_segment([Pos2::new(graph.left(),y),Pos2::new(graph.right(),y)],Stroke::new(0.6,palette.border));
+        }
+        let pos=|x:f32,y:f32| Pos2::new(graph.left()+x*graph.width(),graph.bottom()-y*graph.height());
+        let handle1=pos(c.control[0],c.control[1]);let handle2=pos(c.control[2],c.control[3]);
+        if response.drag_started() {
+            if let Some(at)=response.interact_pointer_pos(){
+                ui.ctx().data_mut(|d|d.insert_temp(drag_id,if at.distance(handle1)<at.distance(handle2){0usize}else{2usize}));
+            }
+        }
+        if response.dragged(){
+            if let (Some(at),Some(h))=(response.interact_pointer_pos(),ui.ctx().data(|d|d.get_temp::<usize>(drag_id))){
+                c.control[h]=((at.x-graph.left())/graph.width()).clamp(0.05,0.95);
+                let y=((graph.bottom()-at.y)/graph.height()).clamp(0.,1.);
+                c.control[h+1]=if h==0{y.min(c.control[3])}else{y.max(c.control[1])};
+            }
+        }
+        if response.drag_stopped(){commit=true;ui.ctx().data_mut(|d|d.remove::<usize>(drag_id));}
+        let points=(0..=90).map(|i|{let t=i as f32/90.;pos(t,c.at(t))}).collect::<Vec<_>>();
+        p.line_segment([pos(0.,0.),pos(c.control[0],c.control[1])],Stroke::new(1.4,palette.text_muted));
+        p.line_segment([pos(1.,1.),pos(c.control[2],c.control[3])],Stroke::new(1.4,palette.text_muted));
+        p.add(egui::Shape::line(points,Stroke::new(2.5,palette.mint)));
+        for h in [pos(c.control[0],c.control[1]),pos(c.control[2],c.control[3])]{
+            p.circle_filled(h,7.,palette.card);p.circle_stroke(h,7.,Stroke::new(1.5,palette.text_muted));
+        }
+        ui.label("Drag the two handles to shape acceleration. Motion follows a curved path; rapid retargets preserve momentum.");
+        if commit {
+            result=save_cursor_curve(c);
+            if result.is_err(){c=current;}
+            ui.ctx().request_repaint();
+        }
+        ui.ctx().data_mut(|d|d.insert_temp(id,c));
+    });
+    result
+}
 #[derive(Clone, Copy)]
 struct PointerMotion {
     points: [Pos2; 6],
     started: Instant,
     duration: Duration,
+    timing: CursorCurve,
 }
 impl PointerMotion {
     fn new(from: Pos2, to: Pos2, now: Instant, velocity: Vec2) -> Self {
+        Self::with_curve(from,to,now,velocity,CursorCurve::default())
+    }
+    fn with_curve(from:Pos2,to:Pos2,now:Instant,velocity:Vec2,curve:CursorCurve)->Self {
+        // Keep momentum on an in-flight retarget; custom easing applies to
+        // newly started paths rather than reintroducing a stop at every RPC.
+        let timing=if velocity.length()>1. { CursorCurve::default() } else { curve };
         let delta = to - from;
         let distance = delta.length();
         // Near targets settle quickly; long cross-screen moves have enough
@@ -667,7 +774,7 @@ impl PointerMotion {
                 to,
                 to,
             ],
-            started: now, duration,
+            started: now, duration, timing,
         }
     }
     fn fraction(self, now: Instant) -> f32 {
@@ -675,7 +782,7 @@ impl PointerMotion {
     }
     fn destination(self) -> Pos2 { self.points[5] }
     fn at(self, now: Instant) -> Pos2 {
-        let t = self.fraction(now);
+        let t = self.timing.at(self.fraction(now));
         let mut p = self.points;
         for n in (1..6).rev() {
             for i in 0..n { p[i] = p[i] + (p[i+1] - p[i]) * t; }
@@ -683,12 +790,14 @@ impl PointerMotion {
         p[0]
     }
     fn velocity(self, now: Instant) -> Vec2 {
-        let t = self.fraction(now);
+        let u=self.fraction(now);
+        let t=self.timing.at(u);
+        let rate=if self.timing.identity(){1.}else{let a=(u-0.001).max(0.);let b=(u+0.001).min(1.);(self.timing.at(b)-self.timing.at(a))/(b-a).max(0.0001)};
         let mut v = std::array::from_fn::<_, 5, _>(|i| (self.points[i+1] - self.points[i]) * (5. / self.duration.as_secs_f32()));
         for n in (1..5).rev() {
             for i in 0..n { v[i] = v[i] + (v[i+1] - v[i]) * t; }
         }
-        v[0]
+        v[0]*rate
     }
     fn moving(self, now: Instant) -> bool {
         self.points[0].distance(self.destination()) > 1. && self.fraction(now) < 1.
@@ -741,6 +850,7 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
         .unwrap_or_default();
     motions.retain(|key, _| peers.iter().any(|p| p.id == *key));
     let mut moving = false;
+    let timing=cursor_curve();
     let painter = ctx
         .layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -765,7 +875,7 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
         );
         let motion = motions.entry(p.id).or_insert_with(|| PointerMotion::new(dest, dest, now, Vec2::ZERO));
         if motion.destination().distance(dest) > 1. {
-            *motion = PointerMotion::new(motion.at(now), dest, now, motion.velocity(now));
+            *motion = PointerMotion::with_curve(motion.at(now), dest, now, motion.velocity(now),timing);
         }
         let raw = motion.at(now);
         let tip = Pos2::new(
@@ -853,6 +963,48 @@ pub(crate) fn paint(ctx: &egui::Context, rect: Rect, id: &str, from_bridge: bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_cursor_curve_settings() {
+        let Some(dir)=std::env::var_os("EXOMOTION_ELEVENLABS_CAPTURE_DIR") else{return;};
+        crate::server::with_temporary_library(||{
+            let ctx=egui::Context::default();crate::theme::apply(&ctx);
+            ctx.set_os(egui::os::OperatingSystem::Android);
+            let mut textures=exomotion_raster::Textures::new();
+            let size=Vec2::new(360.,430.);
+            save_cursor_curve(CursorCurve{control:[0.76,0.,0.24,1.]}).unwrap();
+            for step in 0..3 {
+                let out=ctx.run_ui(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,size)),..Default::default()},|ui|{
+                    ui.heading("MCP cursor settings");cursor_curve_ui_open(ui,true).unwrap();
+                });
+                for (&id,ds) in &out.textures_delta.set {
+                    for d in ds {
+                        let egui::ImageData::Color(im)=&d.image;
+                        if let Some([x,y])=d.pos{if let Some(dst)=textures.get_mut(&id){let dst=std::sync::Arc::make_mut(dst);for j in 0..im.height(){for i in 0..im.width(){dst[(x+i,y+j)]=im[(i,j)];}}}}
+                        else{textures.insert(id,im.clone());}
+                    }
+                }
+                if step==2 {
+                    let meshes=ctx.tessellate(out.shapes.clone(),out.pixels_per_point);
+                    let mut img=image::RgbaImage::new(360,430);
+                    exomotion_raster::compose(&mut img,[0,0,0,255],&meshes,&textures).unwrap();
+                    image::DynamicImage::ImageRgba8(img).into_rgb8().save(std::path::PathBuf::from(&dir).join("cursor-curve-settings.jpg")).unwrap();
+                    assert_eq!(cursor_curve().control,[0.76,0.,0.24,1.]);
+                }
+                out.drop_without_applying_deltas();
+            }
+            // Restore the default for subsequent deterministic cursor tests.
+            *curve_setting().lock().unwrap()=CursorCurve::default();
+        });
+    }
+    #[test]
+    fn custom_cursor_curve_is_bounded_and_strong_s_changes_timing() {
+        let c=CursorCurve{control:[0.76,0.,0.24,1.]};
+        assert!(c.valid());
+        assert!(c.at(0.25)<0.15 && c.at(0.75)>0.85);
+        let mut prev=0.;
+        for i in 0..=120 {let y=c.at(i as f32/120.);assert!(y>=prev-0.001 && y<=1.);prev=y;}
+        assert!(!CursorCurve{control:[1.,0.,0.,1.]}.valid());
+    }
     #[test]
     fn accurate_timeline_edge_and_curve() {
         let now = Instant::now();

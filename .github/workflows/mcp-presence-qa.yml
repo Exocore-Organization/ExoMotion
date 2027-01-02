@@ -30,6 +30,7 @@ jobs:
         run: |
           mkdir -p target/gif-select-qa/captures
           export EXO_WORKSPACE_SCREENSHOTS="$PWD/target/gif-select-qa/captures"
+          export EXOMOTION_ELEVENLABS_CAPTURE_DIR="$PWD/target/gif-select-qa/captures"
           cargo test --locked -p exomotion-app --lib presence -- --test-threads=1 --nocapture
           cargo test --locked -p exomotion-app --lib elevenlabs -- --test-threads=1 --nocapture
           cargo test --locked -p exomotion-app --lib server::voice::tests -- --test-threads=1 --nocapture
